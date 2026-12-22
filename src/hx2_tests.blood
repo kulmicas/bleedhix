@@ -1,0 +1,94 @@
+namespace bx
+
+@derive(std.Json)
+struct CaseState { text: str, sel: Vec<Vec<u64>>, primary: u64, lang: Option<str>, mode: str }
+@derive(std.Json)
+struct CaseStep { keys: Option<str>, exited: bool, after: Option<CaseState> }
+@derive(std.Json)
+struct CaseFile { path: str }
+@derive(std.Json)
+struct Case { r#test: str, start: CaseState, pairs: std.json.Value, steps: Vec<CaseStep>, files: Vec<CaseFile> }
+
+/// hx2 counts characters; we count bytes.
+priv fn byte_offsets(text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    while at < text.len() { out.push(at); at += std.text.decode_char(text, at).len }
+    out.push(at)
+    out
+}
+
+priv fn state_sel(s: CaseState) -> Sel {
+    let at = byte_offsets(s.text)
+    let out: Vec<Range> = []
+    for r in s.sel { out.push(Range { anchor: at[r[0]], head: at[r[1]] }) }
+    Sel { ranges: move out, primary: s.primary }
+}
+
+/// The text with its selections drawn in, `#[main|]#` and `#(other|)#`.
+priv fn draw(text: str, sel: Sel) -> str {
+    let out = std.bytes.Bytes.new()
+    for at in 0..text.len() + 1 {
+        for closing in [true, false] {
+            for i in 0..sel.ranges.len() {
+                let r = sel.ranges[i]
+                let main = i == sel.primary
+                let back = r.head <= r.anchor
+                if closing && at == r.to() && r.len() > 0 { if !back { out.push_str("|") }; out.push_str(if main { "]#" } else { ")#" }) }
+                if !closing && at == r.from() {
+                    out.push_str(if main { "#[" } else { "#(" })
+                    if back { out.push_str("|") }
+                    if r.len() == 0 { out.push_str(if main { "]#" } else { ")#" }) }
+                }
+            }
+        }
+        if at < text.len() { out.push_byte(text.byte(at)) }
+    }
+    std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move out))
+}
+
+test "hx2's recorded keystrokes" {
+    provide { std.sys.Host } {
+        let ran: u64 = 0
+        let same: u64 = 0
+        let report = std.bytes.Bytes.new()
+        for line in std.sys.Fs.read_text("tests/hx2/keys.jsonl")?.lines() {
+            let c = std.json.decode<Case>(line)?
+            ran += 1
+            let e = Editor.new()
+            let d = e.here()
+            e.docs[d].text = Text.from_str(c.start.text)
+            e.docs[d].lang = c.start.lang.clone() ?? ""
+            if e.docs[d].lang == "rust" { e.docs[d].indent = "    " }
+            e.set_sel(state_sel(c.start))
+            match c.pairs {
+                .Bool(on) => e.opts.auto_pairs = on
+                .Object { keys, values } => {
+                    e.opts.pairs = []
+                    for i in 0..keys.len() {
+                        if values[i] is .Str(close) { e.opts.pairs.push((scalar_at(Text.from_str(keys[i]), 0), scalar_at(Text.from_str(close), 0))) }
+                    }
+                }
+                _ => {}
+            }
+            let good = true
+            for s in c.steps {
+                if s.keys is .Some(keys) { for k in parse_keys(keys)? { e.press(k) } }
+                if s.after is .Some(want) {
+                    let got = e.sel()
+                    let text = std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec())
+                    if text != want.text || got != state_sel(want) {
+                        good = false
+                        report.push_str("${c.r#test} [${s.keys ?? ""}]\n  from ${draw(c.start.text, state_sel(c.start))}\n  want ${draw(want.text, state_sel(want))}\n  got  ${draw(text, got)}\n".replace("\r", "\\r"))
+                        break
+                    }
+                }
+            }
+            if good { same += 1 }
+        }
+        std.sys.Fs.make_dir_all("build")?
+        std.sys.Fs.write("build/hx2-differences.txt", std.bytes.Bytes.into_vec(move report))?
+        std.sys.Stdio.eprintln("hx2 cases: $same of $ran the same")
+        assert ran == 825
+    }
+}

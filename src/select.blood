@@ -1,0 +1,312 @@
+namespace bx
+
+fn select_all(mut e: Editor) { let n = e.text().len(); e.set_sel(Sel.one(Range { anchor: 0, head: n })) }
+fn collapse_selection(mut e: Editor) { e.map_sel { t, r => Range.at(r.cursor(t)) } }
+fn flip_selections(mut e: Editor) { e.map_sel { _, r => r.flip() } }
+fn ensure_selections_forward(mut e: Editor) { e.map_sel { _, r => Range { anchor: r.from(), head: r.to() } } }
+fn keep_primary_selection(mut e: Editor) { let r = e.sel().lead(); e.set_sel(Sel.one(r)) }
+fn remove_primary_selection(mut e: Editor) {
+    let s = e.sel()
+    if s.ranges.len() == 1 { e.fail("no selections remaining"); return }
+    let _ = try s.ranges.remove(s.primary)
+    e.set_sel(Sel { primary: std.num.min(s.primary, s.ranges.len() - 1), ranges: move s.ranges })
+}
+fn rotate_selections_forward(mut e: Editor) {
+    let s = e.sel()
+    s.primary = (s.primary + e.times()) % s.ranges.len()
+    e.set_sel(s)
+}
+fn rotate_selections_backward(mut e: Editor) {
+    let s = e.sel()
+    let n = s.ranges.len()
+    s.primary = (s.primary + n - e.times() % n) % n
+    e.set_sel(s)
+}
+fn merge_selections(mut e: Editor) {
+    let s = e.sel()
+    e.set_sel(Sel.one(Range { anchor: s.ranges[0].from(), head: s.ranges[s.ranges.len() - 1].to() }))
+}
+fn merge_consecutive_selections(mut e: Editor) {
+    let s = e.sel()
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    for i in 0..s.ranges.len() {
+        let r = s.ranges[i]
+        let n = out.len()
+        if n > 0 && out[n - 1].to() == r.from() { out[n - 1] = Range { anchor: out[n - 1].from(), head: r.to() } } else { out.push(r) }
+        if i == s.primary { primary = out.len() - 1 }
+    }
+    e.set_sel(Sel { ranges: move out, primary })
+}
+
+/// The lines a range touches.
+pub fn lines_of(t: Text, r: Range) -> (u64, u64) {
+    let first = t.line_of(r.from())
+    (first, if r.len() == 0 { first } else { t.line_of(r.to() - 1) })
+}
+
+fn extend_line_below(mut e: Editor) {
+    let n = e.times()
+    e.map_sel { t, r => {
+        let (first, last) = lines_of(t, r)
+        let full = r.from() == t.line_start(first) && r.to() == t.line_start(last + 1)
+        Range { anchor: t.line_start(first), head: t.line_start(last + n + (if full { 1 } else { 0 })) }
+    } }
+}
+fn extend_to_line_bounds(mut e: Editor) {
+    e.map_sel { t, r => { let (a, b) = lines_of(t, r); Range.facing(t.line_start(a), t.line_start(b + 1), r) } }
+}
+fn shrink_to_line_bounds(mut e: Editor) {
+    e.map_sel { t, r => {
+        let (a, b) = lines_of(t, r)
+        if a == b { return r }
+        let from = if t.line_start(a) == r.from() { r.from() } else { t.line_start(a + 1) }
+        let to = if t.line_start(b + 1) == r.to() { r.to() } else { t.line_start(b) }
+        if from < to { Range.facing(from, to, r) } else { r }
+    } }
+}
+
+fn split_selection_on_newline(mut e: Editor) {
+    let s = e.sel()
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    {
+        let t = e.text()
+        for i in 0..s.ranges.len() {
+            let r = s.ranges[i]
+            if i == s.primary { primary = out.len() }
+            if r.len() == 0 { out.push(r); continue }
+            let (a, b) = lines_of(t, r)
+            for l in a..b + 1 {
+                let from = std.num.max(t.line_start(l), r.from())
+                let to = std.num.min(t.line_end(l), r.to())
+                out.push(Range.facing(from, std.num.max(from, to), r))
+            }
+        }
+    }
+    e.set_sel(Sel.of(move out, primary))
+}
+
+priv fn copy_to_line(mut e: Editor, below: bool) {
+    let n = e.times()
+    let tab = e.opts.tab_width
+    let s = e.sel()
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    {
+        let t = e.text()
+        for i in 0..s.ranges.len() {
+            let r = s.ranges[i]
+            if i == s.primary { primary = out.len() }
+            out.push(r)
+            // The last character's column, so a range up to a line's end needs only that character.
+            let last = if r.len() == 0 { r.from() } else { t.prev(r.to()) }
+            let (a, b) = lines_of(t, r)
+            let tall = b - a + 1
+            let ca = column_of(t, r.from(), tab)
+            let cb = column_of(t, last, tab)
+            let made: u64 = 0
+            let k: u64 = 1
+            while made < n {
+                if below && b + k * tall > last_line(t) || !below && a < k * tall { break }
+                let la = if below { a + k * tall } else { a - k * tall }
+                let lb = la + tall - 1
+                k += 1
+                if column_of(t, t.line_end(la), tab) < ca || column_of(t, t.line_end(lb), tab) < cb { continue }
+                let from = at_column(t, la, ca, tab)
+                let to = t.next(at_column(t, lb, cb, tab))
+                if i == s.primary { primary = out.len() }
+                out.push(Range.facing(from, to, r))
+                made += 1
+            }
+        }
+    }
+    e.set_sel(Sel.of(move out, primary))
+}
+fn copy_selection_on_next_line(mut e: Editor) { copy_to_line(mut e, true) }
+fn copy_selection_on_prev_line(mut e: Editor) { copy_to_line(mut e, false) }
+
+fn trim_selections(mut e: Editor) {
+    let s = e.sel()
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    {
+        let t = e.text()
+        for i in 0..s.ranges.len() {
+            let from = s.ranges[i].from()
+            let to = s.ranges[i].to()
+            while from < to && is_space(class_at(t, from)) { from = t.next(from) }
+            while to > from && is_space(class_at(t, t.prev(to))) { to = t.prev(to) }
+            if i == s.primary { primary = out.len() }
+            if from < to { out.push(Range.facing(from, to, s.ranges[i])) }
+        }
+    }
+    if out.is_empty() { collapse_selection(mut e); keep_primary_selection(mut e); return }
+    let last = out.len() - 1
+    e.set_sel(Sel { ranges: move out, primary: std.num.min(primary, last) })
+}
+pub fn is_space(c: Class) -> bool { c == Class.Space || c == Class.Eol }
+
+/// Hand each selection the text of the one `by` places before it.
+priv fn rotate_contents(mut e: Editor, by: u64) {
+    let s = e.sel()
+    let n = s.ranges.len()
+    let texts: Vec<Vec<u8>> = []
+    for i in 0..n { let r = s.ranges[(i + n - by % n) % n]; texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+    replace_each(mut e) { _, i, _ => texts[i].clone() }
+    let now = e.sel()
+    now.primary = (now.primary + by) % n
+    e.set_sel(now)
+}
+fn rotate_selection_contents_forward(mut e: Editor) { let n = e.times(); rotate_contents(mut e, n) }
+fn rotate_selection_contents_backward(mut e: Editor) {
+    let n = e.sel().ranges.len()
+    let by = n - e.times() % n
+    rotate_contents(mut e, by)
+}
+fn reverse_selection_contents(mut e: Editor) {
+    if e.times() % 2 == 0 { return }
+    let s = e.sel()
+    let n = s.ranges.len()
+    let texts: Vec<Vec<u8>> = []
+    for i in 0..n { let r = s.ranges[n - 1 - i]; texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+    replace_each(mut e) { _, i, _ => texts[i].clone() }
+    let now = e.sel()
+    now.primary = n - 1 - now.primary
+    e.set_sel(now)
+}
+
+fn align_selections(mut e: Editor) {
+    let tab = e.opts.tab_width
+    let s = e.sel()
+    let edits: Vec<Edit> = []
+    {
+        let t = e.text()
+        // The k-th selection of every line lines up with the widest k-th one.
+        let nth: Vec<u64> = []
+        for i in 0..s.ranges.len() {
+            let (a, b) = lines_of(t, s.ranges[i])
+            if a != b { e.fail("align cannot work with multi line selections"); return }
+            nth.push(if i > 0 && t.line_of(s.ranges[i - 1].from()) == a { nth[i - 1] + 1 } else { 0 })
+        }
+        let pad: Vec<u64> = Vec.filled(s.ranges.len(), 0)
+        let k: u64 = 0
+        loop {
+            let want: u64 = 0
+            let any = false
+            for i in 0..nth.len() { if nth[i] == k { any = true; want = std.num.max(want, column_of(t, s.ranges[i].head, tab) + shift_before(nth, pad, i)) } }
+            if !any { break }
+            for i in 0..nth.len() { if nth[i] == k { pad[i] = want - column_of(t, s.ranges[i].head, tab) - shift_before(nth, pad, i) } }
+            k += 1
+        }
+        for i in 0..s.ranges.len() {
+            let at = s.ranges[i].from()
+            if pad[i] > 0 { edits.push(Edit { from: at, to: at, text: Vec.filled(pad[i], ' ') }) }
+        }
+    }
+    e.change(move edits, .None)
+}
+priv fn shift_before(nth: Vec<u64>, pad: Vec<u64>, i: u64) -> u64 {
+    let sum: u64 = 0
+    for k in 1..nth[i] + 1 { sum += pad[i - k] }
+    sum
+}
+
+/// The lines under every selection, once each and in order.
+priv fn touched_lines(e: Editor) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for r in e.sel().ranges {
+        let (a, b) = lines_of(e.text(), r)
+        for l in a..b + 1 { if out.is_empty() || out[out.len() - 1] < l { out.push(l) } }
+    }
+    out
+}
+
+fn indent(mut e: Editor) {
+    let unit = e.docs[e.here()].indent.clone()
+    let tab = e.opts.tab_width
+    let n = e.times()
+    let edits: Vec<Edit> = []
+    for l in touched_lines(e) {
+        let t = e.text()
+        let at = text_start(t, l)
+        if at == t.line_end(l) { continue }
+        let text = std.bytes.Bytes.new()
+        // Spaces round up to the next step, so uneven lines fall into place.
+        let odd = if unit == "\t" { 0 } else { column_of(t, at, tab) % unit.len() }
+        for i in 0..n { text.push_str(if i == 0 { unit[odd..unit.len()].clone() } else { unit.clone() }) }
+        let from = t.line_start(l)
+        edits.push(Edit { from, to: from, text: std.bytes.Bytes.into_vec(move text) })
+    }
+    e.change(move edits, .None)
+    exit_select_mode(mut e)
+}
+fn unindent(mut e: Editor) {
+    let unit = e.docs[e.here()].indent.clone()
+    let tab = e.opts.tab_width
+    let width = e.times() * (if unit == "\t" { tab } else { unit.len() })
+    let edits: Vec<Edit> = []
+    for l in touched_lines(e) {
+        let t = e.text()
+        let from = t.line_start(l)
+        let to = from
+        while to < text_start(t, l) && width_between(t, from, to, 0, tab) < width { to += 1 }
+        if to > from { edits.push(Edit { from, to, text: [] }) }
+    }
+    e.change(move edits, .None)
+    exit_select_mode(mut e)
+}
+
+priv fn join(mut e: Editor, keep_space: bool) {
+    let edits: Vec<Edit> = []
+    let spaces: Vec<Range> = []
+    let removed: u64 = 0
+    for r in e.sel().ranges {
+        let t = e.text()
+        let (a, b) = lines_of(t, r)
+        for l in a..std.num.max(b, a + 1) {
+            if l + 1 >= t.line_count() { break }
+            let from = t.line_end(l)
+            let to = text_start(t, l + 1)
+            if !edits.is_empty() && edits[edits.len() - 1].from >= from { continue }
+            let blank = to == t.line_end(l + 1)
+            if !blank { spaces.push(Range.at(from - removed)) }
+            removed += to - from - (if blank { 0 } else { 1 })
+            edits.push(Edit { from, to, text: if blank { [] } else { [' '] } })
+        }
+    }
+    let sel: Option<Sel> = if keep_space && !spaces.is_empty() { .Some(Sel.of(move spaces, 0)) } else { .None }
+    e.change(move edits, sel)
+}
+fn join_selections(mut e: Editor) { join(mut e, false) }
+fn join_selections_space(mut e: Editor) { join(mut e, true) }
+
+priv fn add_newlines(mut e: Editor, below: bool) {
+    let n = e.times()
+    let nl = eol(e)
+    let edits: Vec<Edit> = []
+    for r in e.sel().ranges {
+        let t = e.text()
+        let (a, b) = lines_of(t, r)
+        let at = t.line_start(if below { b + 1 } else { a })
+        let text = std.bytes.Bytes.new()
+        for _ in 0..n { text.push_str(nl) }
+        edits.push(Edit { from: at, to: at, text: std.bytes.Bytes.into_vec(move text) })
+    }
+    e.change(move edits, .None)
+}
+fn add_newline_above(mut e: Editor) { add_newlines(mut e, false) }
+fn add_newline_below(mut e: Editor) { add_newlines(mut e, true) }
+
+fn select_register(mut e: Editor) { e.wait = Wait.Register }
+fn wait_insert_register(mut e: Editor) { e.wait = Wait.InsertRegister }
+
+/// Remember where we are, for `C-o`.
+pub fn Editor.push_jump(mut e: Editor) {
+    let v = e.focus
+    let jump = Jump { doc: e.views[v].doc, sel: e.sel() }
+    e.views[v].jumps.truncate(e.views[v].jump_at)
+    e.views[v].jumps.push(move jump)
+    if e.views[v].jumps.len() > 30 { let _ = try e.views[v].jumps.remove(0) }
+    e.views[v].jump_at = e.views[v].jumps.len()
+}

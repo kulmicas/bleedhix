@@ -131,7 +131,7 @@ priv fn copy_lines(mut out: Vec<u32>, lines: [u32], at: u64, from: u64, to: u64,
 }
 
 @overflow(wrap)
-priv fn shift(mut xs: [u32], by: u32) { for i in 0..xs.len() { xs[i] = xs[i] + by } }
+priv fn shift(mut xs: [u32], by: u32) { for x in mut xs { x = x + by } }
 
 priv fn splice(mut v: Vec<u32>, at: u64, del: u64, ins: [u32]) {
     if del == 0 && ins.len() == 0 { return }
@@ -144,9 +144,12 @@ priv fn splice(mut v: Vec<u32>, at: u64, del: u64, ins: [u32]) {
 
 /// Where a position ends up after a change. Text inserted exactly at it goes before it;
 /// a position inside deleted text moves to the end of what replaced it.
-pub fn moved(edits: [Edit], at: u64) -> u64 {
-    let grown: u64 = 0
-    let shrunk: u64 = 0
+pub fn follow(edits: [Edit], at: u64) -> u64 { follow_by(edits, at, 0, 0) }
+
+/// [[follow]], after earlier edits that added `grown` bytes and removed `shrunk`.
+pub fn follow_by(edits: [Edit], at: u64, grown: u64, shrunk: u64) -> u64 {
+    let grown = grown
+    let shrunk = shrunk
     for e in edits {
         if e.from > at { break }
         if at < e.to { return e.from + grown - shrunk + e.text.len() }

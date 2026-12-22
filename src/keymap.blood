@@ -1,0 +1,164 @@
+namespace bx
+
+/// A key and where it leads: a command, or more keys.
+pub struct Node { pub key: Key, pub cmd: u32 = NO_CMD, pub kids: Vec<Node> = [] }
+pub const NO_CMD: u32 = 0xffff_ffff
+
+pub struct Keymaps { pub normal: Vec<Node>, pub select: Vec<Node>, pub insert: Vec<Node> }
+
+@derive(Copy, Eq)
+pub enum Found { Run(u32), More, Unknown }
+
+pub fn Keymaps.find(m: Keymaps, mode: Mode, keys: [Key]) -> Found {
+    match mode { .Normal => find_in(m.normal, keys), .Select => find_in(m.select, keys), .Insert => find_in(m.insert, keys) }
+}
+
+priv fn find_in(nodes: [Node], keys: [Key]) -> Found {
+    for n in nodes {
+        if n.key == keys[0] {
+            if keys.len() > 1 { return find_in(n.kids, keys[1..keys.len()]) }
+            return if n.kids.is_empty() { Found.Run(n.cmd) } else { Found.More }
+        }
+    }
+    Found.Unknown
+}
+
+/// Bind a sequence. A later binding replaces an earlier one.
+pub fn bind(mut nodes: Vec<Node>, keys: [Key], cmd: u32) {
+    let at = nodes.len()
+    for i in 0..nodes.len() { if nodes[i].key == keys[0] { at = i } }
+    if at == nodes.len() { nodes.push(Node { key: keys[0] }) }
+    if keys.len() == 1 { nodes[at].cmd = cmd; nodes[at].kids = []; return }
+    bind(mut nodes[at].kids, keys[1..keys.len()], cmd)
+}
+
+/// Each line: modes, then key sequences with `|` between alternatives, then the command.
+/// Modes are `n`, `s` and `i`.
+const STANDARD: str = """
+ns h|left move_char_left
+ns j|down move_line_down
+ns k|up move_line_up
+ns l|right move_char_right
+ns t find_till_char
+ns f find_next_char
+ns T till_prev_char
+ns F find_prev_char
+ns r replace
+ns R replace_with_yanked
+ns A-. repeat_last_motion
+ns ~ switch_case
+ns ` switch_to_lowercase
+ns A-` switch_to_uppercase
+ns home goto_line_start
+ns end goto_line_end
+ns w move_next_word_start
+ns b move_prev_word_start
+ns e move_next_word_end
+ns W move_next_long_word_start
+ns B move_prev_long_word_start
+ns E move_next_long_word_end
+n v select_mode
+s v normal_mode
+ns G goto_line
+ns g,g goto_file_start
+ns g,| goto_column
+ns g,e goto_last_line
+ns g,h goto_line_start
+ns g,l goto_line_end
+ns g,s goto_first_nonwhitespace
+ns i insert_mode
+ns I insert_at_line_start
+ns a append_mode
+ns A insert_at_line_end
+ns o open_below
+ns O open_above
+ns d delete_selection
+ns A-d delete_selection_noyank
+ns c change_selection
+ns A-c change_selection_noyank
+ns C copy_selection_on_next_line
+ns A-C copy_selection_on_prev_line
+ns A-s split_selection_on_newline
+ns A-minus merge_selections
+ns A-_ merge_consecutive_selections
+ns ; collapse_selection
+ns A-; flip_selections
+ns A-: ensure_selections_forward
+ns % select_all
+ns x extend_line_below
+ns X extend_to_line_bounds
+ns A-x shrink_to_line_bounds
+ns [,space add_newline_above
+ns ],space add_newline_below
+ns u undo
+ns U redo
+ns A-u earlier
+ns A-U later
+ns y yank
+ns p paste_after
+ns P paste_before
+ns gt indent
+ns lt unindent
+ns J join_selections
+ns A-J join_selections_space
+ns , keep_primary_selection
+ns A-, remove_primary_selection
+ns & align_selections
+ns _ trim_selections
+ns ( rotate_selections_backward
+ns ) rotate_selections_forward
+ns A-( rotate_selection_contents_backward
+ns A-) rotate_selection_contents_forward
+n esc normal_mode
+s esc exit_select_mode
+ns " select_register
+i esc normal_mode
+i C-s commit_undo_checkpoint
+i C-r insert_register
+i C-w|A-backspace delete_word_backward
+i A-d|A-del delete_word_forward
+i C-u kill_to_line_start
+i C-k kill_to_line_end
+i C-h|backspace|S-backspace delete_char_backward
+i C-d|del delete_char_forward
+i C-j|ret insert_newline
+i tab|S-tab insert_tab
+i up move_line_up
+i down move_line_down
+i left move_char_left
+i right move_char_right
+i home goto_line_start
+i end goto_line_end_newline
+"""
+
+pub struct BadBinding { pub line: str }
+
+pub fn Keymaps.standard(cmds: Vec<Cmd>) -> Keymaps {
+    let m = Keymaps { normal: [], select: [], insert: [] }
+    m.add(STANDARD, cmds) catch { BadBinding { line } => assert line == "every built-in binding is good" }
+    m
+}
+
+pub fn Keymaps.add(mut m: Keymaps, spec: str, cmds: Vec<Cmd>) fails { BadBinding } {
+    for line in spec.lines() {
+        if line.is_empty() { continue }
+        let words = line.split(" ")
+        if words.len() != 3 { fail BadBinding { line: line.clone() } }
+        let cmd = find_command(cmds, words[2]) ?? NO_CMD
+        if cmd == NO_CMD { fail BadBinding { line: line.clone() } }
+        // `|` alone is a key; between names it separates them.
+        let names: Vec<str> = if words[1].contains("|") && !words[1].ends_with("|") { words[1].split("|") } else { [words[1].clone()] }
+        for name in names {
+            let keys: Vec<Key> = []
+            let parts: Vec<str> = if name == "," || name.ends_with("-,") { [name.clone()] } else { name.split(",") }
+            for part in parts { keys.push(Key.parse(part) catch { BadKey { .. } => fail BadBinding { line: line.clone() } }) }
+            for i in 0..words[0].len() {
+                match words[0].byte(i) {
+                    'n' => bind(mut m.normal, keys, cmd)
+                    's' => bind(mut m.select, keys, cmd)
+                    _ => bind(mut m.insert, keys, cmd)
+                }
+            }
+        }
+    }
+}

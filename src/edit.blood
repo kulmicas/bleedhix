@@ -1,0 +1,436 @@
+namespace bx
+
+pub fn eol(e: Editor) -> str { if e.docs[e.here()].crlf { "\r\n" } else { "\n" } }
+
+/// Replace each range with what `f(text, index, range)` gives.
+priv fn replace_each(mut e: Editor, f: (Text, u64, Range) -> Vec<u8>) {
+    let sel = e.sel()
+    let edits: Vec<Edit> = []
+    let ranges: Vec<Range> = []
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    for i in 0..sel.ranges.len() {
+        let r = sel.ranges[i]
+        let text = f(e.text(), i, r)
+        let from = r.from() + grown - shrunk
+        ranges.push(Range.facing(from, from + text.len(), r))
+        grown += text.len()
+        shrunk += r.len()
+        edits.push(Edit { from: r.from(), to: r.to(), text: move text })
+    }
+    e.change(move edits, .Some(Sel { ranges: move ranges, primary: sel.primary }))
+}
+
+/// One cursor's edit in insert mode: replace `from..to`, leaving the cursor `ahead` bytes past `from`.
+pub struct Typed { pub from: u64, pub to: u64, pub text: Vec<u8> = [], pub ahead: u64 = 0 }
+
+pub fn typed(at: u64, text: str) -> Typed { Typed { from: at, to: at, text: std.bytes.of_str(text), ahead: text.len() } }
+
+/// Edit at every cursor. A selection of one character follows its cursor; a longer one keeps
+/// its anchor, so text typed after `a` joins the selection and text typed after `i` stays out.
+pub fn type_at_cursors(mut e: Editor, f: (Editor, u64, u64) -> Typed) {
+    let sel = e.sel()
+    let edits: Vec<Edit> = []
+    let ends: Vec<u64> = []
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    let floor: u64 = 0
+    for i in 0..sel.ranges.len() {
+        let one = f(e, i, sel.ranges[i].cursor(e.text()))
+        let from = std.num.max(one.from, floor)
+        let to = std.num.max(one.to, from)
+        ends.push(from + grown - shrunk + one.ahead)
+        grown += one.text.len()
+        shrunk += to - from
+        floor = to
+        if to > from || !one.text.is_empty() { edits.push(Edit { from, to, text: one.text.clone() }) }
+    }
+    let anchors: Vec<u64> = []
+    for r in sel.ranges { anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { follow(edits, r.anchor) }) }
+    if !edits.is_empty() { e.change(move edits, .None) }
+    let ranges: Vec<Range> = []
+    for i in 0..ends.len() {
+        let at = ends[i]
+        let next = e.text().next(at)
+        let back = sel.ranges[i].is_backward()
+        let anchor = if anchors[i] != NO_ANCHOR { anchors[i] } else if back { next } else { at }
+        ranges.push(Range { anchor, head: if back { at } else { next } })
+    }
+    e.set_sel(Sel.of(move ranges, sel.primary))
+}
+priv const NO_ANCHOR: u64 = 0xffff_ffff_ffff_ffff
+
+pub fn insert_char(mut e: Editor, code: u32) {
+    e.fresh_indent = false
+    let c = std.text.from_scalar(code)
+    type_at_cursors(mut e) { e, _, at => pair_typed(e, at, code) ?? typed(at, c) }
+}
+
+/// What typing `code` does when it opens, closes or spreads a pair.
+priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
+    if !e.opts.auto_pairs { return .None }
+    let t = e.text()
+    let next = scalar_at(t, at)
+    let last = if at > 0 { scalar_at(t, t.prev(at)) } else { 0 }
+    let c = std.text.from_scalar(code)
+    if code == ' ' && is_pair(e, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
+    for (open, close) in e.opts.pairs {
+        if code == close && next == close { return .Some(Typed { from: at, to: at, ahead: c.len() }) }
+        if code == open {
+            if class_at(t, at) == Class.Word || open == close && at > 0 && class_at(t, t.prev(at)) == Class.Word { return .None }
+            return .Some(Typed { from: at, to: at, text: std.bytes.of_str("$c${std.text.from_scalar(close)}"), ahead: c.len() })
+        }
+    }
+    .None
+}
+
+priv fn is_pair(e: Editor, open: u32, close: u32) -> bool {
+    if !e.opts.auto_pairs { return false }
+    for p in e.opts.pairs { if p.0 == open && p.1 == close { return true } }
+    false
+}
+
+pub fn insert_register(mut e: Editor, reg: u32) {
+    let values = e.reg(reg)
+    let n = values.len()
+    if n == 0 { return }
+    type_at_cursors(mut e) { _, i, at => {
+        let text = values[std.num.min(i, n - 1)].clone()
+        Typed { from: at, to: at, ahead: text.len(), text: move text }
+    } }
+}
+
+fn select_mode(mut e: Editor) { e.mode = Mode.Select }
+fn exit_select_mode(mut e: Editor) { if e.mode == Mode.Select { e.mode = Mode.Normal } }
+
+fn normal_mode(mut e: Editor) {
+    if e.mode == Mode.Insert {
+        drop_trailing_indent(mut e)
+        if e.append {
+            e.map_sel { t, r => if r.head > r.anchor { Range { anchor: r.anchor, head: t.prev(r.head) } } else { r } }
+            e.append = false
+        }
+    }
+    e.mode = Mode.Normal
+}
+
+/// Leaving insert mode right after a new line takes back the indentation it was given.
+priv fn drop_trailing_indent(mut e: Editor) {
+    if !e.fresh_indent { return }
+    e.fresh_indent = false
+    let edits: Vec<Edit> = []
+    for r in e.sel().ranges {
+        let t = e.text()
+        let at = r.cursor(t)
+        let line = t.line_of(at)
+        let from = t.line_start(line)
+        if text_start(t, line) == at && t.line_end(line) == at && from < at { edits.push(Edit { from, to: at, text: [] }) }
+    }
+    e.change(move edits, .None)
+}
+
+priv fn start_insert(mut e: Editor) { e.mode = Mode.Insert }
+
+fn insert_mode(mut e: Editor) {
+    start_insert(mut e)
+    e.map_sel { _, r => Range { anchor: r.to(), head: r.from() } }
+}
+fn append_mode(mut e: Editor) {
+    let sel = e.sel()
+    let end = e.text().len()
+    let last = sel.ranges[sel.ranges.len() - 1]
+    if last.to() == end && last.len() > 0 {
+        let nl = eol(e)
+        e.change([Edit { from: end, to: end, text: std.bytes.of_str(nl) }], .Some(sel.clone()))
+    }
+    start_insert(mut e)
+    e.append = true
+    e.map_sel { t, r => Range { anchor: r.from(), head: t.next(r.to()) } }
+}
+
+/// Put cursors at each line's text start or end; an empty line first gets its indentation.
+priv fn insert_at_line(mut e: Editor, end: bool) {
+    start_insert(mut e)
+    let edits: Vec<Edit> = []
+    e.map_sel { t, r => {
+        let line = t.line_of(r.cursor(t))
+        let p = text_start(t, line)
+        let at = if end { t.line_end(line) } else if p == t.line_end(line) { t.line_start(line) } else { p }
+        Range { anchor: at, head: t.next(at) }
+    } }
+    for r in e.sel().ranges {
+        let t = e.text()
+        let line = t.line_of(r.from())
+        if t.line_start(line) == t.line_end(line) && line > 0 {
+            let indent = indent_after(e, line - 1, t.line_end(line - 1))
+            if !indent.is_empty() { edits.push(Edit { from: r.from(), to: r.from(), text: std.bytes.of_str(indent) }) }
+        }
+    }
+    if !edits.is_empty() { e.fresh_indent = true; e.change(move edits, .None) }
+}
+fn insert_at_line_start(mut e: Editor) { insert_at_line(mut e, false) }
+fn insert_at_line_end(mut e: Editor) { insert_at_line(mut e, true) }
+
+/// The indentation for a line that follows `line`, broken off at `at`.
+pub fn indent_after(e: Editor, line: u64, at: u64) -> str {
+    let t = e.text()
+    let from = t.line_start(line)
+    let to = std.num.min(text_start(t, line), at)
+    std.sys.decode_utf8_lossy(t.bytes.view_range(from, to).to_vec())
+}
+
+priv fn open_line(mut e: Editor, below: bool) {
+    let n = e.times()
+    let nl = eol(e)
+    let sel = e.sel()
+    let edits: Vec<Edit> = []
+    let ranges: Vec<Range> = []
+    let grown: u64 = 0
+    let indented = false
+    for r in sel.ranges {
+        let t = e.text()
+        let line = t.line_of(r.cursor(t))
+        let indent = indent_after(e, line, t.len())
+        indented = indented || !indent.is_empty()
+        let at = if below { t.line_end(line) } else { t.line_start(line) }
+        let text = std.bytes.Bytes.new()
+        for _ in 0..n {
+            if below { text.push_str(nl) }
+            text.push_str(indent)
+            ranges.push(Range.at(at + grown + text.len()))
+            if !below { text.push_str(nl) }
+        }
+        grown += text.len()
+        edits.push(Edit { from: at, to: at, text: std.bytes.Bytes.into_vec(move text) })
+    }
+    start_insert(mut e)
+    e.fresh_indent = indented
+    e.change(move edits, .Some(Sel.of(move ranges, sel.primary * n)))
+}
+fn open_below(mut e: Editor) { open_line(mut e, true) }
+fn open_above(mut e: Editor) { open_line(mut e, false) }
+
+/// What a register holds, one value per selection. 0 stands for the default one.
+pub fn Editor.reg(e: Editor, reg: u32) -> Vec<Vec<u8>> {
+    e.regs.lookup(if reg == 0 { '"' } else { reg }) ?? []
+}
+
+priv fn save_to(mut e: Editor, reg: u32) {
+    let out: Vec<Vec<u8>> = []
+    for r in e.sel().ranges { out.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+    if reg != '_' { e.regs.insert(if reg == 0 { '"' } else { reg }, move out) }
+}
+
+fn yank(mut e: Editor) {
+    let reg = e.register
+    save_to(mut e, reg)
+    exit_select_mode(mut e)
+}
+fn delete_selection_noyank(mut e: Editor) {
+    replace_each(mut e) { _, _, _ => [] }
+    exit_select_mode(mut e)
+}
+fn delete_selection(mut e: Editor) {
+    let reg = e.register
+    save_to(mut e, reg)
+    delete_selection_noyank(mut e)
+}
+fn change_selection_noyank(mut e: Editor) {
+    let whole = true
+    for r in e.sel().ranges {
+        let t = e.text()
+        if r.len() == 0 || t.line_start(t.line_of(r.from())) != r.from() || t.byte(r.to() - 1) != '\n' { whole = false }
+    }
+    delete_selection_noyank(mut e)
+    if whole { open_above(mut e) } else { start_insert(mut e) }
+}
+fn change_selection(mut e: Editor) {
+    let reg = e.register
+    save_to(mut e, reg)
+    change_selection_noyank(mut e)
+}
+
+/// The register's value for selection `i`, `n` times over; the last value serves the rest.
+priv fn register_text(e: Editor, i: u64, n: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let v = e.reg(e.register)
+    if v.len() > 0 { for _ in 0..n { out.push_bytes(v[std.num.min(i, v.len() - 1)]) } }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn paste(mut e: Editor, after: bool) {
+    let n = e.times()
+    let sel = e.sel()
+    let lines = false
+    let values = e.reg(e.register)
+    if values.is_empty() { return }
+    for x in values { if x.len() > 0 && x[x.len() - 1] == '\n' { lines = true } }
+    let edits: Vec<Edit> = []
+    let ranges: Vec<Range> = []
+    let grown: u64 = 0
+    for i in 0..sel.ranges.len() {
+        let t = e.text()
+        let r = sel.ranges[i]
+        let at = if !lines { if after { r.to() } else { r.from() } }
+            else if after { t.line_start(t.line_of(if r.len() > 0 { r.to() - 1 } else { r.to() }) + 1) }
+            else { t.line_start(t.line_of(r.from())) }
+        let text = register_text(e, i, n)
+        ranges.push(Range.facing(at + grown, at + grown + text.len(), r))
+        grown += text.len()
+        edits.push(Edit { from: at, to: at, text: move text })
+    }
+    e.change(move edits, .Some(Sel.of(move ranges, sel.primary)))
+    exit_select_mode(mut e)
+}
+fn paste_after(mut e: Editor) { paste(mut e, true) }
+fn paste_before(mut e: Editor) { paste(mut e, false) }
+fn replace_with_yanked(mut e: Editor) {
+    let n = e.times()
+    let texts: Vec<Vec<u8>> = []
+    for i in 0..e.sel().ranges.len() { texts.push(register_text(e, i, n)) }
+    replace_each(mut e) { _, i, _ => texts[i].clone() }
+    exit_select_mode(mut e)
+}
+
+fn replace(mut e: Editor) { e.wait = Wait.Replace }
+pub fn replace_with(mut e: Editor, key: Key) {
+    if key.code >= KEY_ESC && key.code != KEY_RET && key.code != KEY_TAB { return }
+    let nl = eol(e)
+    let with = if key.code == KEY_RET { nl } else if key.code == KEY_TAB { "\t" } else { std.text.from_scalar(key.code) }
+    let newline = key.code == KEY_RET
+    replace_each(mut e) { t, _, r => {
+        let out = std.bytes.Bytes.new()
+        let p = r.from()
+        while p < r.to() {
+            let next = t.next(p)
+            if class_at(t, p) == Class.Eol && !newline { out.push_bytes(t.bytes.view_range(p, next)) } else { out.push_str(with) }
+            p = next
+        }
+        std.bytes.Bytes.into_vec(move out)
+    } }
+    exit_select_mode(mut e)
+}
+
+priv fn change_case(mut e: Editor, how: u8) {
+    replace_each(mut e) { t, _, r => {
+        let out = std.bytes.Bytes.new()
+        let p = r.from()
+        while p < r.to() {
+            let c = scalar_at(t, p)
+            let n = std.text.from_scalar(c).len()
+            // Bytes that are not text stay as they are.
+            if c == 0xfffd { out.push_byte(t.byte(p)); p += 1; continue }
+            let s = std.text.from_scalar(c)
+            let up = std.text.upper(s)
+            out.push_str(if how == 0 { std.text.lower(s) } else if how == 1 { up } else if up == s { std.text.lower(s) } else { up })
+            p += n
+        }
+        std.bytes.Bytes.into_vec(move out)
+    } }
+    exit_select_mode(mut e)
+}
+fn switch_to_lowercase(mut e: Editor) { change_case(mut e, 0) }
+fn switch_to_uppercase(mut e: Editor) { change_case(mut e, 1) }
+fn switch_case(mut e: Editor) { change_case(mut e, 2) }
+
+fn undo(mut e: Editor) {
+    for _ in 0..e.times() {
+        e.checkpoint()
+        if e.docs[e.here()].history.undo_target() is .Some(to) { e.go_to_revision(to) } else { e.say("Already at oldest change"); break }
+    }
+}
+fn redo(mut e: Editor) {
+    for _ in 0..e.times() {
+        if e.docs[e.here()].history.redo_target() is .Some(to) { e.go_to_revision(to) } else { e.say("Already at newest change"); break }
+    }
+}
+fn earlier(mut e: Editor) {
+    let at = e.docs[e.here()].history.at
+    let n = std.num.min(e.times(), at)
+    if n == 0 { e.say("Already at oldest change") } else { e.go_to_revision(at - n) }
+}
+fn later(mut e: Editor) {
+    let at = e.docs[e.here()].history.at
+    let n = std.num.min(e.times(), e.docs[e.here()].history.revs.len() - 1 - at)
+    if n == 0 { e.say("Already at newest change") } else { e.go_to_revision(at + n) }
+}
+fn commit_undo_checkpoint(mut e: Editor) { e.checkpoint() }
+
+/// Delete, at each cursor, the text between the two places `f` gives.
+priv fn delete_span(mut e: Editor, f: (Editor, u64) -> (u64, u64)) {
+    e.fresh_indent = false
+    type_at_cursors(mut e) { e, _, at => { let (from, to) = f(e, at); Typed { from, to } } }
+}
+
+/// Backspace: a step of indentation, both halves of an empty pair, or a character.
+priv fn backspace(e: Editor, at: u64, n: u64) -> (u64, u64) {
+    let t = e.text()
+    if at == 0 { return (0, 0) }
+    let line = t.line_of(at)
+    let from = t.line_start(line)
+    if at > from && at <= text_start(t, line) && t.byte(at - 1) == ' ' {
+        let tab = e.opts.tab_width
+        let unit = e.docs[e.here()].indent
+        let width = if unit == "\t" { tab } else { unit.len() }
+        let want = (width_between(t, from, at, 0, tab) - 1) / width * width
+        let p = at
+        while p > from && t.byte(p - 1) == ' ' && width_between(t, from, p, 0, tab) > want { p -= 1 }
+        return (p, at)
+    }
+    if n == 1 {
+        let p = t.prev(at)
+        let end = t.next(at)
+        if is_pair(e, scalar_at(t, p), scalar_at(t, at)) { return (p, end) }
+        if t.byte(p) == ' ' && at < t.len() && t.byte(at) == ' ' && p > 0 && is_pair(e, scalar_at(t, t.prev(p)), scalar_at(t, end)) {
+            return (p, end)
+        }
+    }
+    (back_by(t, at, n), at)
+}
+
+fn delete_char_backward(mut e: Editor) { let n = e.times(); delete_span(mut e) { e, at => backspace(e, at, n) } }
+fn delete_char_forward(mut e: Editor) { let n = e.times(); delete_span(mut e) { e, at => (at, ahead_by(e.text(), at, n)) } }
+fn delete_word_backward(mut e: Editor) { let n = e.times(); delete_span(mut e) { e, at => (word_back(e.text(), at, n), at) } }
+fn delete_word_forward(mut e: Editor) { let n = e.times(); delete_span(mut e) { e, at => (at, word_ahead(e.text(), at, n)) } }
+fn kill_to_line_start(mut e: Editor) {
+    delete_span(mut e) { e, at => {
+        let t = e.text()
+        let line = t.line_of(at)
+        let from = t.line_start(line)
+        let text = text_start(t, line)
+        if at == from && line > 0 { (t.line_end(line - 1), at) } else if text < at { (text, at) } else { (from, at) }
+    } }
+}
+fn kill_to_line_end(mut e: Editor) {
+    delete_span(mut e) { e, at => {
+        let end = e.text().line_end(e.text().line_of(at))
+        if at == end { (at, e.text().next(at)) } else { (at, end) }
+    } }
+}
+
+fn insert_tab(mut e: Editor) {
+    let unit = e.docs[e.here()].indent.clone()
+    let tab = e.opts.tab_width
+    type_at_cursors(mut e) { e, _, at => {
+        let n = if unit == "\t" { 1 } else { unit.len() - column_of(e.text(), at, tab) % unit.len() }
+        Typed { from: at, to: at, text: Vec.filled(n, unit.byte(0)), ahead: n }
+    } }
+}
+
+fn insert_newline(mut e: Editor) {
+    let nl = eol(e)
+    let sel = e.sel()
+    e.fresh_indent = true
+    type_at_cursors(mut e) { e, i, at => {
+        let t = e.text()
+        let line = t.line_of(at)
+        let start = t.line_start(line)
+        let floor = if i == 0 { start } else { std.num.max(start, sel.ranges[i - 1].cursor(t)) }
+        let from = at
+        while from > floor && is_blank(t.byte(from - 1)) { from -= 1 }
+        // On a line that is blank so far, the whitespace moves down with the cursor.
+        if from == start && at > start { return Typed { from: start, to: start, text: std.bytes.of_str(nl), ahead: nl.len() + at - start } }
+        let text = "$nl${indent_after(e, line, at)}"
+        Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() }
+    } }
+}

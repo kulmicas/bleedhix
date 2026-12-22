@@ -1,0 +1,78 @@
+namespace bx
+
+/// One change to the text and the change that undoes it.
+pub struct Step { pub edits: Vec<Edit>, pub back: Vec<Edit> }
+
+/// One undo step: every change since the last one, and the selections around it.
+pub struct Revision {
+    pub parent: u64
+    pub child: u64 = 0
+    pub steps: Vec<Step>
+    pub before: Sel
+    pub after: Sel
+    pub time_ns: u64
+}
+
+/// An undo tree. Revision 0 is the text as opened; undoing and then editing starts a new
+/// branch and keeps the old one.
+pub struct History { pub revs: Vec<Revision>, pub at: u64, pub open: Vec<Step>, pub open_before: Sel }
+
+/// Take revision `rev` back (`undo`) or apply it again.
+@derive(Copy, Eq)
+pub struct Hop { pub rev: u64, pub undo: bool }
+
+pub fn History.new() -> History {
+    let none = Sel.one(Range.at(0))
+    History {
+        revs: [Revision { parent: 0, steps: [], before: none.clone(), after: none.clone(), time_ns: 0 }]
+        at: 0
+        open: []
+        open_before: move none
+    }
+}
+
+/// Add a change to the revision being built. `before` counts only for its first change.
+pub fn History.record(mut h: History, move step: Step, before: Sel) {
+    if h.open.is_empty() { h.open_before = before.clone() }
+    h.open.push(move step)
+}
+
+/// Close the revision being built, if it holds anything.
+pub fn History.commit(mut h: History, after: Sel, now_ns: u64) {
+    if h.open.is_empty() { return }
+    let rev = h.revs.len()
+    h.revs[h.at].child = rev
+    h.revs.push(Revision {
+        parent: h.at
+        steps: std.mem.take(mut h.open)
+        before: h.open_before.clone()
+        after: after.clone()
+        time_ns: now_ns
+    })
+    h.at = rev
+}
+
+/// The hops from the current revision to `to`, through their nearest shared one.
+pub fn History.path(h: History, to: u64) -> Vec<Hop> {
+    let up: Vec<Hop> = []
+    let down: Vec<Hop> = []
+    let a = h.at
+    let b = to
+    // A parent always has a smaller number, so the larger side steps up.
+    while a != b {
+        if a > b { up.push(Hop { rev: a, undo: true }); a = h.revs[a].parent }
+        else { down.push(Hop { rev: b, undo: false }); b = h.revs[b].parent }
+    }
+    down.reverse()
+    up.append_copy(down)
+    up
+}
+
+/// Where undo goes, or none at the start.
+pub fn History.undo_target(h: History) -> Option<u64> {
+    if h.at == 0 { .None } else { .Some(h.revs[h.at].parent) }
+}
+
+pub fn History.redo_target(h: History) -> Option<u64> {
+    if h.revs[h.at].child == 0 { .None } else { .Some(h.revs[h.at].child) }
+}

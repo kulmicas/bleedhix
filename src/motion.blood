@@ -1,0 +1,274 @@
+namespace bx
+
+priv fn extending(e: Editor) -> bool { e.mode == Mode.Select }
+
+/// Move every block cursor to `f(text, range)`.
+priv fn move_cursors(mut e: Editor, f: (Text, Range) -> u64) {
+    let extend = extending(e)
+    e.map_sel { t, r => r.put_cursor(t, f(t, r), extend) }
+}
+
+fn move_char_left(mut e: Editor) {
+    let n = e.times()
+    move_cursors(mut e) { t, r => back_by(t, r.cursor(t), n) }
+}
+fn move_char_right(mut e: Editor) {
+    let n = e.times()
+    move_cursors(mut e) { t, r => ahead_by(t, r.cursor(t), n) }
+}
+
+pub fn ahead_by(t: Text, at: u64, n: u64) -> u64 {
+    let p = at
+    for _ in 0..n { if p >= t.len() { break }; p = t.next(p) }
+    p
+}
+pub fn back_by(t: Text, at: u64, n: u64) -> u64 {
+    let p = at
+    for _ in 0..n { if p == 0 { break }; p = t.prev(p) }
+    p
+}
+
+/// Screen cells from `from` to `to`, on one line that starts at column `col`.
+pub fn width_between(t: Text, from: u64, to: u64, col: u64, tab: u64) -> u64 {
+    let c = col
+    let p = from
+    while p < to {
+        let b = t.byte(p)
+        let next = t.next(p)
+        if b == '\t' { c += tab - c % tab }
+        else if b >= 32 && b < 127 && next == p + 1 { c += 1 }
+        else { c += std.text.grapheme_width(std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec())) }
+        p = next
+    }
+    c - col
+}
+
+pub fn column_of(t: Text, at: u64, tab: u64) -> u64 { width_between(t, t.line_start(t.line_of(at)), at, 0, tab) }
+
+/// The character on `line` that covers column `col`, or the line's end.
+pub fn at_column(t: Text, line: u64, col: u64, tab: u64) -> u64 {
+    let p = t.line_start(line)
+    let end = t.line_end(line)
+    let c: u64 = 0
+    while p < end {
+        let next = t.next(p)
+        c += width_between(t, p, next, c, tab)
+        if c > col { return p }
+        p = next
+    }
+    end
+}
+
+/// The last line with something on it: not the empty one after a final newline.
+pub fn last_line(t: Text) -> u64 {
+    let n = t.line_count() - 1
+    if n > 0 && t.line_start(n) == t.len() { n - 1 } else { n }
+}
+
+priv fn move_lines(mut e: Editor, down: bool) {
+    let n = e.times()
+    let tab = e.opts.tab_width
+    let extend = extending(e)
+    let sel = e.sel()
+    let goals: Vec<u64> = []
+    let ranges: Vec<Range> = []
+    let known = e.views[e.focus].goal_sel == sel && e.views[e.focus].goals.len() == sel.ranges.len()
+    {
+        let t = e.text()
+        for i in 0..sel.ranges.len() {
+            let r = sel.ranges[i]
+            let at = r.cursor(t)
+            let goal = if known { e.views[e.focus].goals[i] } else { column_of(t, at, tab) }
+            let line = t.line_of(at)
+            let to = if down { std.num.min(line + n, t.line_count() - 1) } else { line - std.num.min(line, n) }
+            goals.push(goal)
+            // Selecting never spills onto the empty line after the final newline.
+            if extend && t.line_start(to) == t.len() { ranges.push(r) }
+            else { ranges.push(r.put_cursor(t, at_column(t, to, goal, tab), extend)) }
+        }
+    }
+    let next = Sel.of(move ranges, sel.primary)
+    e.set_sel(next)
+    let now = e.sel()
+    e.views[e.focus].goal_sel = move now
+    e.views[e.focus].goals = move goals
+}
+fn move_line_down(mut e: Editor) { move_lines(mut e, true) }
+fn move_line_up(mut e: Editor) { move_lines(mut e, false) }
+
+fn goto_line_start(mut e: Editor) { move_cursors(mut e) { t, r => t.line_start(t.line_of(r.cursor(t))) } }
+fn goto_line_end(mut e: Editor) {
+    move_cursors(mut e) { t, r => {
+        let line = t.line_of(r.cursor(t))
+        let end = t.line_end(line)
+        if end > t.line_start(line) { t.prev(end) } else { end }
+    } }
+}
+fn goto_line_end_newline(mut e: Editor) { move_cursors(mut e) { t, r => t.line_end(t.line_of(r.cursor(t))) } }
+
+pub fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// Where a line's text begins: past its indentation.
+pub fn text_start(t: Text, line: u64) -> u64 {
+    let p = t.line_start(line)
+    let end = t.line_end(line)
+    while p < end && is_blank(t.byte(p)) { p += 1 }
+    p
+}
+fn goto_first_nonwhitespace(mut e: Editor) {
+    move_cursors(mut e) { t, r => {
+        let line = t.line_of(r.cursor(t))
+        let p = text_start(t, line)
+        if p == t.line_end(line) { r.cursor(t) } else { p }
+    } }
+}
+
+priv fn go_to_line(mut e: Editor, line: u64) {
+    e.push_jump()
+    move_cursors(mut e) { t, _ => t.line_start(std.num.min(line, last_line(t))) }
+}
+fn goto_file_start(mut e: Editor) { let n = e.times(); go_to_line(mut e, n - 1) }
+fn goto_line(mut e: Editor) { if e.count > 0 { let n = e.count; go_to_line(mut e, n - 1) } }
+fn goto_last_line(mut e: Editor) { go_to_line(mut e, 0xffff_ffff) }
+fn goto_column(mut e: Editor) {
+    let n = e.times()
+    move_cursors(mut e) { t, r => {
+        let line = t.line_of(r.cursor(t))
+        std.num.min(ahead_by(t, t.line_start(line), n - 1), t.line_end(line))
+    } }
+}
+
+@derive(Copy, Eq)
+pub enum Class { Eol, Space, Word, Punct, Edge }
+
+pub fn class_at(t: Text, at: u64) -> Class {
+    if at >= t.len() { return Class.Edge }
+    let b = t.byte(at)
+    if b == '\n' || b == '\r' { return Class.Eol }
+    if b < 128 {
+        if b == ' ' || b == '\t' || b == 11 || b == 12 { return Class.Space }
+        return if b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' { Class.Word } else { Class.Punct }
+    }
+    let c = std.text.Char(scalar_at(t, at))
+    if std.text.is_whitespace(c) { Class.Space } else if std.text.is_alphanumeric(c) { Class.Word } else { Class.Punct }
+}
+
+pub fn scalar_at(t: Text, at: u64) -> u32 {
+    if at >= t.len() { return 0 }
+    let b = t.byte(at)
+    if b < 128 { return b.to_u32() }
+    let s = std.sys.decode_utf8_lossy(t.bytes.view_range(at, std.num.min(at + 4, t.len())).to_vec())
+    std.text.decode_char(s, 0).c
+}
+
+@derive(Copy)
+priv struct WordStop { ahead: bool, end: bool, long: bool }
+
+/// Whether a word motion stops between a character of class `a` and the next one, `b`.
+priv fn stops(a: Class, b: Class, m: WordStop) -> bool {
+    if a == b { return false }
+    if m.long && (a == Class.Word && b == Class.Punct || a == Class.Punct && b == Class.Word) { return false }
+    // Going to an edge we came from the inside of a word; going to a start we enter one.
+    if m.end { a != Class.Space && a != Class.Eol || b == Class.Eol } else { b != Class.Space }
+}
+
+/// `n` word motions. The new range runs from where the last walk began to where it stopped.
+priv fn word_hop(t: Text, r: Range, m: WordStop, n: u64) -> Range {
+    let c = r.cursor(t)
+    let anchor = if m.ahead { c } else { t.next(c) }
+    let head = if m.ahead { t.next(c) } else { c }
+    for _ in 0..n {
+        if head == (if m.ahead { t.len() } else { 0 }) { break }
+        let last = behind(t, head, m.ahead)
+        while before(t, head, m.ahead) == Class.Eol { head = step(t, head, m.ahead); last = Class.Eol }
+        if last == Class.Eol { anchor = head }
+        let start = head
+        loop {
+            let next = before(t, head, m.ahead)
+            if next == Class.Edge { break }
+            if last == Class.Edge || stops(last, next, m) { if head == start { anchor = head } else { break } }
+            last = next
+            head = step(t, head, m.ahead)
+        }
+    }
+    Range { anchor, head }
+}
+
+priv fn step(t: Text, at: u64, ahead: bool) -> u64 { if ahead { t.next(at) } else { t.prev(at) } }
+/// The class of the character a walk meets next, and of the one it just passed.
+priv fn before(t: Text, at: u64, ahead: bool) -> Class {
+    if ahead { class_at(t, at) } else if at == 0 { Class.Edge } else { class_at(t, t.prev(at)) }
+}
+priv fn behind(t: Text, at: u64, ahead: bool) -> Class { before(t, at, !ahead) }
+
+priv fn word(mut e: Editor, m: WordStop) {
+    let n = e.times()
+    let extend = extending(e)
+    e.map_sel { t, r => {
+        let w = word_hop(t, r, m, n)
+        if extend { r.put_cursor(t, w.cursor(t), true) } else { w }
+    } }
+}
+fn move_next_word_start(mut e: Editor) { word(mut e, WordStop { ahead: true, end: false, long: false }) }
+fn move_next_word_end(mut e: Editor) { word(mut e, WordStop { ahead: true, end: true, long: false }) }
+fn move_prev_word_start(mut e: Editor) { word(mut e, WordStop { ahead: false, end: true, long: false }) }
+fn move_next_long_word_start(mut e: Editor) { word(mut e, WordStop { ahead: true, end: false, long: true }) }
+fn move_next_long_word_end(mut e: Editor) { word(mut e, WordStop { ahead: true, end: true, long: true }) }
+fn move_prev_long_word_start(mut e: Editor) { word(mut e, WordStop { ahead: false, end: true, long: true }) }
+
+priv fn wait_find(mut e: Editor, till: bool, back: bool) { let extend = extending(e); e.wait = .Find { till, back, extend } }
+fn find_next_char(mut e: Editor) { wait_find(mut e, false, false) }
+fn find_till_char(mut e: Editor) { wait_find(mut e, true, false) }
+fn find_prev_char(mut e: Editor) { wait_find(mut e, false, true) }
+fn till_prev_char(mut e: Editor) { wait_find(mut e, true, true) }
+fn repeat_last_motion(mut e: Editor) {
+    let n = e.times()
+    if e.find is .Some(f) { for _ in 0..n { find_char(mut e, f) } }
+}
+
+pub fn find_char(mut e: Editor, f: Find) {
+    if f.key.code >= KEY_ESC && f.key.code != KEY_RET && f.key.code != KEY_TAB { return }
+    let want = if f.key.code == KEY_RET { "\n" } else if f.key.code == KEY_TAB { "\t" } else { std.text.from_scalar(f.key.code) }
+    e.map_sel { t, r => {
+        let c = r.cursor(t)
+        let at = find_nth(t, c, want, f)
+        if at is .Some(p) { (if f.extend { r } else { Range { anchor: c, head: t.next(c) } }).put_cursor(t, p, true) } else { r }
+    } }
+}
+
+/// Where `f` lands the cursor from `c`. A `till` already next to its target goes on to the one after.
+priv fn find_nth(t: Text, c: u64, want: str, f: Find) -> Option<u64> {
+    let left = f.count
+    let p = step(t, c, !f.back)
+    let first = true
+    while (if f.back { first || p > 0 } else { p < t.len() }) {
+        if f.back && first && c == 0 { return .None }
+        let hit = matches_at(t, p, want)
+        if hit && !(first && f.till) {
+            left -= 1
+            if left == 0 { return .Some(if f.till { step(t, p, f.back) } else { p }) }
+        }
+        first = false
+        if f.back && p == 0 { return .None }
+        p = step(t, p, !f.back)
+        if f.back && p == 0 {
+            if matches_at(t, 0, want) && left == 1 { return .Some(if f.till { t.next(0) } else { 0 }) }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn matches_at(t: Text, at: u64, want: str) -> bool {
+    if want == "\n" { return class_at(t, at) == Class.Eol }
+    at + want.len() <= t.len() && t.bytes.view_range(at, at + want.len()) == std.bytes.of_str(want).view_of()
+}
+
+/// Where deleting `n` words back or ahead of a cursor reaches.
+pub fn word_back(t: Text, at: u64, n: u64) -> u64 {
+    word_hop(t, Range.at(at), WordStop { ahead: false, end: true, long: false }, n).head
+}
+pub fn word_ahead(t: Text, at: u64, n: u64) -> u64 {
+    if at >= t.len() { return at }
+    word_hop(t, Range.at(at), WordStop { ahead: true, end: true, long: false }, n).head
+}

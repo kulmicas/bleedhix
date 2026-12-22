@@ -1,0 +1,112 @@
+namespace bx
+
+/// One selection, in bytes. `head` moves, `anchor` stays; they cover what lies between them.
+/// Outside insert mode a range covers at least one character, except at the end of the text.
+@derive(Copy, Eq)
+pub struct Range { pub anchor: u64, pub head: u64 }
+
+/// Every selection of a view: sorted, not overlapping, never empty.
+@derive(Eq)
+pub struct Sel { pub ranges: Vec<Range>, pub primary: u64 }
+
+pub fn Range.at(pos: u64) -> Range { Range { anchor: pos, head: pos } }
+pub fn Range.from(r: Range) -> u64 { std.num.min(r.anchor, r.head) }
+pub fn Range.to(r: Range) -> u64 { std.num.max(r.anchor, r.head) }
+pub fn Range.len(r: Range) -> u64 { r.to() - r.from() }
+pub fn Range.is_backward(r: Range) -> bool { r.head < r.anchor }
+pub fn Range.flip(r: Range) -> Range { Range { anchor: r.head, head: r.anchor } }
+
+/// `from..to`, facing the way `like` does.
+pub fn Range.facing(from: u64, to: u64, like: Range) -> Range {
+    if like.is_backward() { Range { anchor: to, head: from } } else { Range { anchor: from, head: to } }
+}
+
+/// The character the block cursor sits on.
+pub fn Range.cursor(r: Range, t: Text) -> u64 {
+    if r.head > r.anchor { t.prev(r.head) } else { r.head }
+}
+
+/// The range with its block cursor on `pos`: dragged there when `extend`, else just there.
+pub fn Range.put_cursor(r: Range, t: Text, pos: u64, extend: bool) -> Range {
+    if !extend { return Range { anchor: pos, head: t.next(pos) } }
+    let anchor = if r.head >= r.anchor && pos < r.anchor { t.next(r.anchor) }
+        else if r.head < r.anchor && pos >= r.anchor { t.prev(r.anchor) }
+        else { r.anchor }
+    if anchor <= pos { Range { anchor, head: t.next(pos) } } else { Range { anchor, head: pos } }
+}
+
+/// The start and end of the character that `at` lies in; both are `at` on a boundary.
+priv fn around(t: Text, at: u64) -> (u64, u64) {
+    if at == 0 || at >= t.len() { return (std.num.min(at, t.len()), std.num.min(at, t.len())) }
+    let a = t.byte(at - 1)
+    let b = t.byte(at)
+    if a < 128 && b < 128 && b != '\n' { return (at, at) }
+    let inside = at
+    while inside > 0 && at - inside < 3 && t.byte(inside) & 0xc0 == 0x80 { inside -= 1 }
+    let start = if t.next(inside) > at && inside < at { t.prev(t.next(inside)) } else { t.prev(at) }
+    let end = t.next(start)
+    if end > at { (start, end) } else { (at, at) }
+}
+
+/// Grow to whole characters, and to at least one unless at the end of the text.
+pub fn Range.whole(r: Range, t: Text) -> Range {
+    let (from, _) = around(t, r.from())
+    let (_, to) = around(t, r.to())
+    if from == to { Range { anchor: from, head: t.next(from) } } else { Range.facing(from, to, r) }
+}
+
+pub fn Sel.one(r: Range) -> Sel { Sel { ranges: [r], primary: 0 } }
+pub fn Sel.lead(s: Sel) -> Range { s.ranges[s.primary] }
+
+/// Sort, and merge ranges that overlap or are the same.
+pub fn Sel.of(move ranges: Vec<Range>, primary: u64) -> Sel {
+    let sorted = true
+    for i in 1..ranges.len() { if ranges[i - 1].to() > ranges[i].from() || ranges[i - 1] == ranges[i] { sorted = false } }
+    if sorted { return Sel { ranges: move ranges, primary } }
+    let main = ranges[primary]
+    ranges.sort_by { a, b => a.from().cmp(b.from()) }
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    let found = false
+    for r in ranges {
+        let n = out.len()
+        if n > 0 && (out[n - 1].to() > r.from() || out[n - 1].from() == r.from()) {
+            let last = out[n - 1]
+            let back = last.is_backward() && r.is_backward()
+            let from = last.from()
+            let to = std.num.max(last.to(), r.to())
+            out[n - 1] = if back { Range { anchor: to, head: from } } else { Range { anchor: from, head: to } }
+        } else { out.push(r) }
+        if !found && r == main { at = out.len() - 1; found = true }
+    }
+    Sel { ranges: move out, primary: at }
+}
+
+pub fn Sel.map(s: Sel, f: Range -> Range) -> Sel {
+    let out = Vec.with_capacity<Range>(s.ranges.len())
+    for r in s.ranges { out.push(f(r)) }
+    Sel.of(move out, s.primary)
+}
+
+pub fn Sel.whole(s: Sel, t: Text) -> Sel { s.map { r => r.whole(t) } }
+
+/// Follow a change. One pass, so a thousand cursors stay cheap.
+pub fn Sel.moved(s: Sel, edits: [Edit]) -> Sel {
+    if edits.len() <= 4 { return s.map { r => Range { anchor: follow(edits, r.anchor), head: follow(edits, r.head) } } }
+    let i: u64 = 0
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    let out = Vec.with_capacity<Range>(s.ranges.len())
+    for r in s.ranges {
+        while i < edits.len() && edits[i].from <= r.from() && edits[i].to <= r.from() {
+            grown += edits[i].text.len()
+            shrunk += edits[i].to - edits[i].from
+            i += 1
+        }
+        let rest = edits[i..edits.len()]
+        out.push(Range {
+            anchor: follow_by(rest, r.anchor, grown, shrunk), head: follow_by(rest, r.head, grown, shrunk)
+        })
+    }
+    Sel.of(move out, s.primary)
+}

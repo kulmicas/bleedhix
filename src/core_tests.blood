@@ -1,0 +1,78 @@
+namespace bx
+
+test "ranges merge when they overlap, and the primary survives" {
+    let s = Sel.of([Range { anchor: 8, head: 6 }, Range { anchor: 0, head: 4 }, Range { anchor: 3, head: 5 }], 2)
+    assert s.ranges == [Range { anchor: 0, head: 5 }, Range { anchor: 8, head: 6 }]
+    assert s.primary == 0
+    // Touching ranges stay apart.
+    assert Sel.of([Range { anchor: 0, head: 2 }, Range { anchor: 2, head: 3 }], 1).ranges.len() == 2
+}
+
+test "dragging the cursor past the anchor keeps the anchor's character" {
+    let t = Text.from_str("abcdef")
+    let r = Range { anchor: 2, head: 3 }
+    let left = r.put_cursor(t, 0, true)
+    assert left == Range { anchor: 3, head: 0 }
+    assert left.put_cursor(t, 4, true) == Range { anchor: 2, head: 5 }
+}
+
+test "ranges grow to whole characters" {
+    let t = Text.from_str("a\r\né👨‍👩‍👧")
+    assert Range.at(2).whole(t) == Range { anchor: 1, head: 3 }
+    assert Range { anchor: 7, head: 4 }.whole(t) == Range { anchor: t.len(), head: 3 }
+    assert Range.at(t.len()).whole(t) == Range.at(t.len())
+}
+
+test "many selections follow many edits as each would alone" {
+    for seed in 0..2000 {
+        let r: u64 = seed * 31 + 5
+        let count = 1 + pick(mut r, 9)
+        let edits = random_edits(mut r, 200, count)
+        let ranges: Vec<Range> = []
+        for i in 0..12 { ranges.push(Range { anchor: i * 16 + pick(mut r, 16), head: i * 16 + pick(mut r, 16) }) }
+        let s = Sel.of(move ranges, 3)
+        assert s.moved(edits) == s.map { x => Range { anchor: follow(edits, x.anchor), head: follow(edits, x.head) } }
+    }
+}
+
+test "the undo tree reaches every revision from every other" {
+    for seed in 0..300 {
+        let r: u64 = seed * 101 + 3
+        let t = Text.from_bytes(random_text(mut r, 30))
+        let h = History.new()
+        let texts: Vec<Vec<u8>> = [t.bytes.view_of().to_vec()]
+        let none = Sel.one(Range.at(0))
+        for _ in 0..25 {
+            if pick(mut r, 3) == 0 {
+                let to = pick(mut r, h.revs.len())
+                for hop in h.path(to) {
+                    let steps = h.revs[hop.rev].steps.len()
+                    for i in 0..steps {
+                        if hop.undo { let _ = t.apply(h.revs[hop.rev].steps[steps - 1 - i].back) }
+                        else { let _ = t.apply(h.revs[hop.rev].steps[i].edits) }
+                    }
+                }
+                h.at = to
+            } else {
+                for _ in 0..1 + pick(mut r, 3) {
+                    let edits = random_edits(mut r, t.len(), 2)
+                    let back = t.apply(edits)
+                    h.record(Step { edits: move edits, back: move back }, none)
+                }
+                h.commit(none, 0)
+                texts.push(t.bytes.view_of().to_vec())
+            }
+            assert t.bytes.view_of() == texts[h.at].view_of()
+        }
+    }
+}
+
+test "keys read and print the same way" {
+    let text = "ab<C-w><A-minus><esc><S-tab><gt><F12>é<ret>"
+    let keys = parse_keys(text)?
+    assert keys.len() == 10
+    assert keys[2] == Key { code: 'w', mods: CTRL }
+    assert keys[8] == Key { code: 0xe9 }
+    assert parse_keys(show_keys(keys))? == keys
+    assert (try Key.parse("X-a")).is_err()
+}

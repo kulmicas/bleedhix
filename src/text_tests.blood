@@ -70,8 +70,8 @@ test "lines and their endings" {
 
 test "positions follow a change" {
     let e = [Edit { from: 2, to: 4, text: [] }, Edit { from: 6, to: 6, text: [1, 2, 3] }]
-    assert moved(e, 1) == 1
-    assert moved(e, 3) == 2
-    assert moved(e, 5) == 3
-    assert moved(e, 6) == 7
+    assert follow(e, 1) == 1
+    assert follow(e, 3) == 2
+    assert follow(e, 5) == 3
+    assert follow(e, 6) == 7
 }

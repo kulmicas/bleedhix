@@ -1,0 +1,250 @@
+namespace bx
+
+@derive(Copy, Eq)
+pub enum Mode { Normal, Select, Insert }
+
+/// An open file, or a scratch buffer when `path` is empty.
+pub struct Doc {
+    pub id: u64
+    pub path: str = ""
+    pub text: Text
+    pub history: History
+    /// The revision on disk.
+    pub saved: u64 = 0
+    pub lang: str = ""
+    pub indent: str = "\t"
+    pub crlf: bool = false
+    /// Each view's selections, kept while the view shows something else.
+    pub sels: Vec<(u64, Sel)> = []
+    /// Goes up with every change.
+    pub version: u64 = 0
+}
+
+pub struct Jump { pub doc: u64, pub sel: Sel }
+
+pub struct View {
+    pub id: u64
+    pub doc: u64
+    pub jumps: Vec<Jump> = []
+    /// Where in `jumps` we are; its length when not jumping around.
+    pub jump_at: u64 = 0
+    /// Columns that up and down aim for, good while the selection is still `goal_sel`.
+    pub goals: Vec<u64> = []
+    pub goal_sel: Sel
+}
+
+/// What the next key is for, when it is not a command.
+@derive(Copy, Eq)
+pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace, Register, InsertRegister }
+
+/// A repeatable `f`, `t`, `F` or `T`.
+@derive(Copy, Eq)
+pub struct Find { pub key: Key, pub till: bool, pub back: bool, pub extend: bool, pub count: u64 }
+
+pub struct Options { pub auto_pairs: bool = true, pub pairs: Vec<(u32, u32)>, pub tab_width: u64 = 4 }
+
+pub struct Editor {
+    pub docs: Vec<Doc>
+    pub views: Vec<View>
+    pub focus: u64 = 0
+    pub next_id: u64 = 10
+    pub mode: Mode = .Normal
+    pub keys: Vec<Key> = []
+    pub count: u64 = 0
+    /// The register picked with `"`, or 0.
+    pub register: u32 = 0
+    pub regs: Map<u32, Vec<Vec<u8>>>
+    pub wait: Wait = .Nothing
+    pub find: Option<Find> = .None
+    /// Whether leaving insert mode moves the cursor back, as after `a`.
+    pub append: bool = false
+    /// Whether the last key gave a new line indentation that nothing was typed after.
+    pub fresh_indent: bool = false
+    pub status: str = ""
+    pub failed: bool = false
+    pub quit: bool = false
+    pub now_ns: u64 = 0
+    pub opts: Options
+    pub cmds: Vec<Cmd>
+    pub maps: Keymaps
+}
+
+pub fn default_pairs() -> Vec<(u32, u32)> {
+    [('(', ')'), ('{', '}'), ('[', ']'), ('\'', '\''), ('"', '"'), ('`', '`')]
+}
+
+pub fn Editor.new() -> Editor {
+    let cmds = commands()
+    let maps = Keymaps.standard(cmds)
+    let e = Editor {
+        docs: []
+        views: []
+        regs: Map.new()
+        opts: Options { pairs: default_pairs() }
+        cmds: move cmds
+        maps: move maps
+    }
+    let doc = e.add_doc(Text.from_str("\n"))
+    let id = e.fresh_id()
+    e.views.push(View { id, doc, goal_sel: Sel.one(Range.at(0)) })
+    e.set_sel(Sel.one(Range { anchor: 0, head: 1 }))
+    e
+}
+
+pub fn Editor.fresh_id(mut e: Editor) -> u64 {
+    e.next_id += 1
+    e.next_id
+}
+
+pub fn Editor.add_doc(mut e: Editor, move text: Text) -> u64 {
+    let id = e.fresh_id()
+    e.docs.push(Doc { id, text: move text, history: History.new() })
+    id
+}
+
+/// Index of the document in the focused view.
+pub fn Editor.here(e: Editor) -> u64 {
+    let id = e.views[e.focus].doc
+    for i in 0..e.docs.len() { if e.docs[i].id == id { return i } }
+    0
+}
+
+pub fn Editor.text(e: Editor) -> view Text from { e } { e.docs[e.here()].text }
+
+pub fn Editor.sel(e: Editor) -> Sel {
+    let id = e.views[e.focus].id
+    for s in e.docs[e.here()].sels { if s.0 == id { return s.1.clone() } }
+    Sel.one(Range.at(0))
+}
+
+/// Set the focused view's selections, grown to whole characters.
+pub fn Editor.set_sel(mut e: Editor, sel: Sel) {
+    let id = e.views[e.focus].id
+    let d = e.here()
+    let next = sel.whole(e.docs[d].text)
+    for i in 0..e.docs[d].sels.len() { if e.docs[d].sels[i].0 == id { e.docs[d].sels[i].1 = move next; return } }
+    e.docs[d].sels.push((id, move next))
+}
+
+pub fn Editor.map_sel(mut e: Editor, f: (Text, Range) -> Range) {
+    let next = e.sel().map { r => f(e.text(), r) }
+    e.set_sel(next)
+}
+
+/// Change the focused document: the one way text changes. Selections and jumps everywhere
+/// follow, unless `sel` says where this view's go.
+pub fn Editor.change(mut e: Editor, move edits: Vec<Edit>, sel: Option<Sel>) {
+    if edits.is_empty() { if sel is .Some(s) { e.set_sel(s) }; return }
+    let before = e.sel()
+    let back = e.apply(edits)
+    let d = e.here()
+    e.docs[d].history.record(Step { edits: move edits, back: move back }, before)
+    if sel is .Some(s) { e.set_sel(s) }
+}
+
+/// Change the text without recording it, as undo does.
+priv fn Editor.apply(mut e: Editor, edits: Vec<Edit>) -> Vec<Edit> {
+    let d = e.here()
+    let back = e.docs[d].text.apply(edits)
+    e.docs[d].version += 1
+    for i in 0..e.docs[d].sels.len() {
+        e.docs[d].sels[i].1 = e.docs[d].sels[i].1.moved(edits).whole(e.docs[d].text)
+    }
+    let id = e.docs[d].id
+    for v in 0..e.views.len() {
+        for j in 0..e.views[v].jumps.len() {
+            if e.views[v].jumps[j].doc == id {
+                e.views[v].jumps[j].sel = e.views[v].jumps[j].sel.moved(edits).whole(e.docs[d].text)
+            }
+        }
+    }
+    back
+}
+
+/// End the undo step being built.
+pub fn Editor.checkpoint(mut e: Editor) {
+    let sel = e.sel()
+    let d = e.here()
+    e.docs[d].history.commit(sel, e.now_ns)
+}
+
+pub fn Editor.go_to_revision(mut e: Editor, to: u64) {
+    e.checkpoint()
+    let d = e.here()
+    for hop in e.docs[d].history.path(to) {
+        let n = e.docs[d].history.revs[hop.rev].steps.len()
+        for i in 0..n {
+            let edits = if hop.undo { copy_edits(e.docs[d].history.revs[hop.rev].steps[n - 1 - i].back) }
+                else { copy_edits(e.docs[d].history.revs[hop.rev].steps[i].edits) }
+            let _ = e.apply(edits)
+        }
+        let sel = if hop.undo { e.docs[d].history.revs[hop.rev].before.clone() } else { e.docs[d].history.revs[hop.rev].after.clone() }
+        e.set_sel(sel)
+    }
+    e.docs[d].history.at = to
+}
+
+priv fn copy_edits(edits: Vec<Edit>) -> Vec<Edit> {
+    let out = Vec.with_capacity<Edit>(edits.len())
+    for x in edits { out.push(Edit { from: x.from, to: x.to, text: x.text.clone() }) }
+    out
+}
+
+pub fn Editor.fail(mut e: Editor, text: str) { e.status = text.clone(); e.failed = true }
+pub fn Editor.say(mut e: Editor, text: str) { e.status = text.clone(); e.failed = false }
+
+pub fn Editor.times(e: Editor) -> u64 { std.num.max(e.count, 1) }
+
+/// Handle one key.
+pub fn Editor.press(mut e: Editor, key: Key) {
+    if e.wait != Wait.Nothing { e.take_key(key); return }
+    if e.mode != Mode.Insert && e.keys.is_empty() && key.mods == 0 {
+        if key.code >= '1' && key.code <= '9' || key.code == '0' && e.count > 0 {
+            e.count = std.num.min(e.count * 10 + (key.code - '0').to_u64(), 100_000_000)
+            return
+        }
+    }
+    e.keys.push(key)
+    match e.maps.find(e.mode, e.keys) {
+        .Run(cmd) => {
+            e.keys.clear()
+            let f = e.cmds[cmd.to_u64()].run
+            f(mut e)
+            e.finish_command()
+        }
+        .More => {}
+        .Unknown => {
+            let first = e.keys[0]
+            let alone = e.keys.len() == 1
+            e.keys.clear()
+            if e.mode == Mode.Insert && alone && first.mods == 0 && first.code < KEY_ESC { insert_char(mut e, first.code) }
+            e.finish_command()
+        }
+    }
+}
+
+priv fn Editor.finish_command(mut e: Editor) {
+    if e.wait != Wait.Nothing { return }
+    e.count = 0
+    e.register = 0
+    // Insert mode is one undo step, closed on the way out.
+    if e.mode != Mode.Insert { e.checkpoint() }
+}
+
+priv fn Editor.take_key(mut e: Editor, key: Key) {
+    let wait = e.wait
+    e.wait = Wait.Nothing
+    if key.code == KEY_ESC { e.finish_command(); return }
+    match wait {
+        .Find { till, back, extend } => {
+            let f = Find { key, till, back, extend, count: e.times() }
+            e.find = .Some(f)
+            find_char(mut e, f)
+        }
+        .Replace => replace_with(mut e, key)
+        .Register => { e.register = key.code; return }
+        .InsertRegister => insert_register(mut e, key.code)
+        .Nothing => {}
+    }
+    e.finish_command()
+}
