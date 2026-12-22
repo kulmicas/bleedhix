@@ -81,3 +81,34 @@ was involved.
 All three are too fast to feel. The bytes match because `tui` uses the same
 grid and encoder. `tui` adds 12,000 lines of layout, focus and mouse handling
 for an editor whose layout is a tree of splits and one popup.
+
+## 4. Embedded terminal: libghostty-vt 1.0.2
+
+Both emulators ran from Blood on the same recordings: vim, htop 3.5.3 and a
+4.9 MB coloured compiler log, on a 120x40 screen.
+
+| | libghostty-vt | Blood `vt` |
+| --- | --- | --- |
+| Cells that differ from tmux on vim, htop, build log | 0 | 0 |
+| Random output, shrunken disagreements: tmux sides with | 16 | 9 |
+| 4.9 MB log | 8.9-9.2 ms | 5.7 ms |
+| Read the whole screen, median | 22 µs | 17-18 µs |
+| Memory after the log | 18 MB | 18 MB |
+| Test program | 1,482 KB | 1,078 KB |
+| Binding we maintain | 199 lines of C, 27 of Blood | none |
+| Added to the repo per platform | 2.8 MB stripped, about 1 MB in git, plus 0.6 MB of headers | nothing |
+
+tmux sided with neither in 31 of the 60 shrunken cases, and with both in 4.
+Resets, emoji and resizes were left out of that count. `vt` keeps separate tab
+stops for the alternate screen and mishandles a tab at the right edge. It is
+leaner but not at least as correct, so ghostty stays. This is close: `vt` is
+faster and free to carry, so look again once those two bugs are fixed.
+
+The binding is C, compiled against ghostty's headers, so the compiler checks
+every constant and struct. hx2 copies them by hand into 934 lines of Rust.
+
+- hx2's `Alt-b` bug: `ghostty_key_encoder_set_from_terminal` turns Option-as-Alt
+  off on every call. Setting it afterwards sends `Esc b`.
+- Emoji made of several characters need mode 2027, which ghostty leaves off.
+- Remove debug symbols before vendoring: 12.5 MB becomes 2.8 MB and still links.
+- Open: the Linux libraries must be built with Zig 0.17. Only macOS is ready.
