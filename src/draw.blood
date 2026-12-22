@@ -58,19 +58,29 @@ fn put_cell(mut g: terminal.Grid, x: u64, y: u64, t: Text, p: u64, next: u64, st
     else { terminal.put_grapheme(mut g, x, y, std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec()), st) }
 }
 
-fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
+fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) needs { Ts } {
     let d = e.doc_at(e.views[v].doc) ?? { return }
     e.find_changes(d)
     let focused = v == e.focus
     let a = e.text_area(v, r)
     let w = e.wrap_in(v, a)
+    // The other end of the bracket under the cursor: by the syntax tree, or what is on screen without one.
+    let mate: Option<u64> = .None
+    if focused {
+        let at = e.sel().lead().cursor(e.docs[d].text)
+        let from = e.docs[d].text.line_start(e.views[v].top)
+        let to = e.docs[d].text.line_start(e.views[v].top + a.h)
+        if at >= from && at < to && is_bracket(e.docs[d].text.byte(at)) {
+            if e.docs[d].syntax.tree != 0 && e.syntaxes.parsing.is_none() { if e.pair_around(at, at + 1, 1) is .Some(p) { if p.0 == at { mate = .Some(p.1) } else if p.1 == at { mate = .Some(p.0) } } }
+            else { mate = mate_of(e.docs[d].text, at, from, to) }
+        }
+    }
     let t = e.docs[d].text
     let sel = e.sel_of(v)
     let lead = sel.lead().cursor(t)
     let here = t.line_of(lead)
     let paint = e.views[v].paint.view_of()
     let q: u64 = 0
-    let mate: Option<u64> = if focused { mate_of(t, lead, t.line_start(e.views[v].top), t.line_start(e.views[v].top + a.h)) } else { .None }
     let gutter = a.x - r.x
     let spot = Spot { line: e.views[v].top, row: e.views[v].top_row }
     let left = e.views[v].left
@@ -111,7 +121,7 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
             let row = rows[i]
             if i == 0 && gutter > 4 {
                 let st = (if line == here && focused { s.number_here.over(s.number.over(s.text)) } else { s.number.over(s.text) })
-                let n = if ghost { "~" } else { "${line + 1}" }
+                let n = if ghost { "~" } else if e.opts.relative && focused && line != here && e.mode != Mode.Insert { "${if line > here { line - here } else { here - line }}" } else { "${line + 1}" }
                 put(mut g, a.x - 2 - n.len(), a.y + y, n.len(), n, st)
                 for c in e.docs[d].changes {
                     if c.from <= line && line < c.to { put(mut g, a.x - 1, a.y + y, 1, "▍", (if c.old_to > c.old_from { s.changed } else { s.added }).over(s.text)) }
@@ -186,7 +196,6 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
 
 /// The bracket that pairs with the one at `at`, if it is within `from..to`.
 fn mate_of(t: Text, at: u64, from: u64, to: u64) -> Option<u64> {
-    if at < from || at >= to || !is_bracket(t.byte(at)) { return .None }
     let me = t.byte(at)
     let (open, close) = pair_of(me.to_u32())
     let ahead = me.to_u32() == open
