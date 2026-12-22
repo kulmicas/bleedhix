@@ -1,0 +1,39 @@
+namespace bx
+
+/// `÷ 0020 × 0308 ÷` to the text and the offsets where it may break.
+priv fn break_case(line: str) -> (Vec<u8>, Vec<u64>) {
+    let out = std.bytes.Bytes.new()
+    let at: Vec<u64> = []
+    for w in line.trim().split(" ") {
+        if w == "÷" { at.push(out.len()) } else if w != "×" && !w.is_empty() {
+            let cp: u32 = 0
+            for i in 0..w.len() {
+                let c = w.byte(i)
+                cp = cp * 16 + (if c >= 'A' { c - 'A' + 10 } else { c - '0' }).to_u32()
+            }
+            out.push_str(std.text.from_scalar(cp))
+        }
+    }
+    (std.bytes.Bytes.into_vec(move out), move at)
+}
+
+test "Unicode's grapheme break cases, forwards and backwards" {
+    provide { std.sys.Host } {
+        let count: u64 = 0
+        for full in std.sys.Fs.read_text("tests/unicode/GraphemeBreakTest.txt")?.lines() {
+            let line = full.split("#")[0].clone()
+            if line.trim().is_empty() { continue }
+            let (data, want) = break_case(line)
+            let t = Text.from_bytes(move data)
+            let ahead: Vec<u64> = [0]
+            while ahead[ahead.len() - 1] < t.len() { ahead.push(t.next(ahead[ahead.len() - 1])) }
+            assert ahead == want
+            let behind: Vec<u64> = [t.len()]
+            while behind[behind.len() - 1] > 0 { behind.push(t.prev(behind[behind.len() - 1])) }
+            behind.reverse()
+            assert behind == want
+            count += 1
+        }
+        assert count == 853
+    }
+}

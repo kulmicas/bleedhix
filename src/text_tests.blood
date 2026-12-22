@@ -1,0 +1,77 @@
+namespace bx
+
+priv fn pick(mut r: u64, n: u64) -> u64 {
+    r = r.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (r >> 33) % n
+}
+
+priv fn random_text(mut r: u64, max: u64) -> Vec<u8> {
+    let parts = ["a", "bc", "\n", "\r\n", "é", "👨‍👩‍👧", "\t", "", " ", "\r"]
+    let out = std.bytes.Bytes.new()
+    for _ in 0..pick(mut r, max + 1) { out.push_str(parts[pick(mut r, parts.len())]) }
+    if pick(mut r, 9) == 0 { out.push_bytes(b"\xff\xc3") }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn random_edits(mut r: u64, len: u64, count: u64) -> Vec<Edit> {
+    let cuts: Vec<u64> = []
+    for _ in 0..count * 2 { cuts.push(pick(mut r, len + 1)) }
+    cuts.sort()
+    let out: Vec<Edit> = []
+    for i in 0..count {
+        let from = cuts[i * 2]
+        let to = if pick(mut r, 3) == 0 { from } else { cuts[i * 2 + 1] }
+        out.push(Edit { from, to, text: random_text(mut r, 4) })
+    }
+    out
+}
+
+priv fn plain_apply(old: [u8], edits: Vec<Edit>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for e in edits { out.push_bytes(old[from..e.from]); out.push_bytes(e.text); from = e.to }
+    out.push_bytes(old[from..old.len()])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "random changes match a plain rebuild, and undo restores every byte" {
+    for seed in 0..3000 {
+        let r: u64 = seed * 7919 + 1
+        let first = random_text(mut r, 40)
+        let t = Text.from_bytes(first.clone())
+        let undo: Vec<Vec<Edit>> = []
+        for _ in 0..12 {
+            let count = 1 + pick(mut r, 5)
+            let edits = random_edits(mut r, t.len(), count)
+            let want = plain_apply(t.bytes.view_of(), edits)
+            undo.push(t.apply(edits))
+            assert t.bytes.view_of() == want.view_of()
+            let fresh = Text.from_bytes(move want)
+            assert t.lines == fresh.lines
+        }
+        while (try undo.pop()).ok() is .Some(back) { let _ = t.apply(back) }
+        assert t.bytes.view_of() == first.view_of()
+        assert t.lines == Text.from_bytes(move first).lines
+    }
+}
+
+test "lines and their endings" {
+    let t = Text.from_str("ab\r\n\nc")
+    assert t.line_count() == 3
+    assert t.line_end(0) == 2
+    assert t.line_end(1) == 4
+    assert t.line_end(2) == 6
+    assert t.line_of(4) == 1
+    assert t.next(2) == 4
+    assert t.prev(4) == 2
+    assert Text.from_str("a\n").line_count() == 2
+    assert Text.from_str("").line_end(0) == 0
+}
+
+test "positions follow a change" {
+    let e = [Edit { from: 2, to: 4, text: [] }, Edit { from: 6, to: 6, text: [1, 2, 3] }]
+    assert moved(e, 1) == 1
+    assert moved(e, 3) == 2
+    assert moved(e, 5) == 3
+    assert moved(e, 6) == 7
+}

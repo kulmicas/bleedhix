@@ -1,0 +1,157 @@
+namespace bx
+
+/// A document's bytes, exactly as in the file, and where each line starts.
+pub struct Text { pub bytes: std.bytes.Bytes, pub lines: Vec<u32> }
+
+/// Replace `from..to` with `text`. A change is a list of these, sorted and not overlapping,
+/// all counted in the text as it was before the change.
+pub struct Edit { pub from: u64, pub to: u64, pub text: Vec<u8> }
+
+pub fn Text.from_bytes(move data: Vec<u8>) -> Text {
+    let lines = Vec.with_capacity<u32>(data.len() / 32 + 16)
+    lines.push(0)
+    push_line_starts(mut lines, data, 0)
+    Text { bytes: std.bytes.Bytes.from_vec(move data), lines: move lines }
+}
+
+pub fn Text.from_str(s: str) -> Text { Text.from_bytes(std.bytes.of_str(s)) }
+
+priv fn push_line_starts(mut lines: Vec<u32>, data: [u8], base: u64) {
+    let at: u64 = 0
+    let n = data.len()
+    while at < n {
+        let p = std.bytes.find_byte(data, at, n, '\n')
+        if p == n { break }
+        lines.push((base + p + 1).to_u32())
+        at = p + 1
+    }
+}
+
+pub fn Text.len(t: Text) -> u64 { t.bytes.len() }
+
+/// Lines, counting the empty one after a final newline.
+pub fn Text.line_count(t: Text) -> u64 { t.lines.len() }
+
+pub fn Text.byte(t: Text, at: u64) -> u8 { t.bytes.view_of()[at] }
+
+pub fn Text.line_of(t: Text, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = t.lines.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if t.lines[mid].to_u64() <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+pub fn Text.line_start(t: Text, line: u64) -> u64 {
+    if line >= t.lines.len() { t.len() } else { t.lines[line].to_u64() }
+}
+
+/// Just before the line's ending.
+pub fn Text.line_end(t: Text, line: u64) -> u64 {
+    let from = t.line_start(line)
+    let to = t.line_start(line + 1)
+    if to == from || t.byte(to - 1) != '\n' { return to }
+    if to - from >= 2 && t.byte(to - 2) == '\r' { to - 2 } else { to - 1 }
+}
+
+/// The next character boundary as a reader sees characters; stops at the end.
+pub fn Text.next(t: Text, at: u64) -> u64 {
+    if at >= t.len() { t.len() } else { std.text.next_grapheme_bytes(t.bytes.view_of(), at) }
+}
+
+pub fn Text.prev(t: Text, at: u64) -> u64 {
+    if at == 0 { 0 } else { std.text.prev_grapheme_bytes(t.bytes.view_of(), at) }
+}
+
+/// Apply a change and return the change that undoes it.
+pub fn Text.apply(mut t: Text, edits: Vec<Edit>) -> Vec<Edit> {
+    let back = Vec.with_capacity<Edit>(edits.len())
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    for e in edits {
+        let from = e.from + grown - shrunk
+        back.push(Edit { from, to: from + e.text.len(), text: t.bytes.view_range(e.from, e.to).to_vec() })
+        grown += e.text.len()
+        shrunk += e.to - e.from
+    }
+    if edits.len() == 1 { t.replace(edits[0]) } else if edits.len() > 1 { t.rebuild(edits, t.len() + grown - shrunk) }
+    back
+}
+
+priv fn Text.replace(mut t: Text, e: Edit) {
+    let n = t.bytes.len()
+    let line = t.line_of(e.from)
+    let del = e.to - e.from
+    let ins = e.text.len()
+    if ins > del { t.bytes.resize(n + ins - del, 0) }
+    if ins != del { t.bytes.copy_within(e.from + ins, e.to, n - e.to) }
+    if ins != 0 { t.bytes.copy_from_slice(e.from, e.text, 0, ins) }
+    if ins < del { t.bytes.truncate(n + ins - del) }
+
+    let gone: u64 = 0
+    while line + 1 + gone < t.lines.len() && t.lines[line + 1 + gone].to_u64() <= e.to { gone += 1 }
+    let fresh = Vec.new<u32>()
+    push_line_starts(mut fresh, e.text, e.from)
+    splice(mut t.lines, line + 1, gone, fresh)
+    let first = line + 1 + fresh.len()
+    let len = t.lines.len()
+    let rest = t.lines.slice_mut(first, len)
+    shift(mut rest, (ins.wrapping_sub(del) & 0xffff_ffff).to_u32())
+}
+
+priv fn Text.rebuild(mut t: Text, edits: Vec<Edit>, size: u64) {
+    let out = std.bytes.Bytes.with_capacity(size + 4096)
+    let lines = Vec.with_capacity<u32>(t.lines.len() + edits.len())
+    let from: u64 = 0
+    let next: u64 = 0
+    for e in edits {
+        next = copy_lines(mut lines, t.lines, next, from, e.from, out.len())
+        out.push_bytes(t.bytes.view_range(from, e.from))
+        push_line_starts(mut lines, e.text, out.len())
+        out.push_bytes(e.text)
+        from = e.to
+        while next < t.lines.len() && t.lines[next].to_u64() <= from { next += 1 }
+    }
+    let _ = copy_lines(mut lines, t.lines, next, from, t.bytes.len(), out.len())
+    out.push_bytes(t.bytes.view_range(from, t.bytes.len()))
+    t.bytes = move out
+    t.lines = move lines
+}
+
+/// Move over the line starts up to `to`, which land `from` -> `base`.
+priv fn copy_lines(mut out: Vec<u32>, lines: [u32], at: u64, from: u64, to: u64, base: u64) -> u64 {
+    let i = at
+    while i < lines.len() && lines[i].to_u64() <= to {
+        out.push((lines[i].to_u64() + base - from).to_u32())
+        i += 1
+    }
+    i
+}
+
+@overflow(wrap)
+priv fn shift(mut xs: [u32], by: u32) { for i in 0..xs.len() { xs[i] = xs[i] + by } }
+
+priv fn splice(mut v: Vec<u32>, at: u64, del: u64, ins: [u32]) {
+    if del == 0 && ins.len() == 0 { return }
+    let n = v.len()
+    for _ in del..std.num.max(del, ins.len()) { v.push(0) }
+    if del != ins.len() { v.copy_within(at + ins.len(), at + del, n - at - del) }
+    for i in 0..ins.len() { v[at + i] = ins[i] }
+    if ins.len() < del { v.truncate(n + ins.len() - del) }
+}
+
+/// Where a position ends up after a change. Text inserted exactly at it goes before it;
+/// a position inside deleted text moves to the end of what replaced it.
+pub fn moved(edits: [Edit], at: u64) -> u64 {
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    for e in edits {
+        if e.from > at { break }
+        if at < e.to { return e.from + grown - shrunk + e.text.len() }
+        grown += e.text.len()
+        shrunk += e.to - e.from
+    }
+    at + grown - shrunk
+}
