@@ -144,3 +144,29 @@ file) must run in slices or on a worker, or it blocks this loop.
 - `blood check` refuses `provide { std.sys.Host }` in any function but the
   package's entry, so a package has one program. The keystroke test runner is
   therefore a mode of `bx`, not a second binary.
+
+## Targets, set before building
+
+hx2 at 4738a4e, optimised build, aura-dark, language servers off, 120x40 pty,
+Apple M4. Latency runs from writing the key to the last byte of the redraw.
+Memory is macOS's physical footprint. A run counts only if the screen came back
+in colour; an earlier set without grammars was thrown away.
+
+| | hx2 | Target for bx |
+| --- | --- | --- |
+| Start, 45 KB C file, median | 45 ms | 25 ms |
+| Start, 91 KB Rust file, median | 140 ms | 50 ms |
+| Type, C file, median / p99 | 4.6 / 8.2 ms | 1.5 / 4 ms |
+| Type, Rust file, median / p99 | 10.6 / 34.1 ms | 2 / 8 ms |
+| Move down, Rust file, median / p99 | 0.5 / 2.8 ms | 0.5 / 2 ms |
+| Start, 100 MB text file | 75 ms | 150 ms |
+| Type, 100 MB text file, median / p99 | 0.8 / 2.8 ms | 3 / 6 ms |
+| Memory, Rust file | 17 MB | 17 MB |
+| Memory, 100 MB text file | 123 MB | 125 MB |
+| Program | 11.8 MB, plus 54 MB for 75 grammars | 20 MB with 15 languages inside |
+| Own code | 100,126 lines of Rust | 15,000 lines of Blood |
+| Packages | 200 in Cargo.lock | 10 |
+
+The 100 MB targets are looser than hx2 on purpose: decision 2 trades about
+1.5 ms per edit at that size for simpler, faster ordinary files. hx2 shows a
+100 MB Rust file without colours, and bx may do the same.
