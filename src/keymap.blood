@@ -109,6 +109,14 @@ ns ( rotate_selections_backward
 ns ) rotate_selections_forward
 ns A-( rotate_selection_contents_backward
 ns A-) rotate_selection_contents_forward
+ns m,m match_brackets
+ns m,s surround_add
+ns m,r surround_replace
+ns m,d surround_delete
+ns m,a select_textobject_around
+ns m,i select_textobject_inner
+ns [,p goto_prev_paragraph
+ns ],p goto_next_paragraph
 n esc normal_mode
 s esc exit_select_mode
 ns " select_register
@@ -133,18 +141,18 @@ i end goto_line_end_newline
 
 pub struct BadBinding { pub line: str }
 
-pub fn Keymaps.standard(cmds: Vec<Cmd>) -> Keymaps {
+pub fn Keymaps.standard() -> Keymaps {
     let m = Keymaps { normal: [], select: [], insert: [] }
-    m.add(STANDARD, cmds) catch { BadBinding { line } => assert line == "every built-in binding is good" }
+    m.add(STANDARD) catch { BadBinding { line } => assert line == "every built-in binding is good" }
     m
 }
 
-pub fn Keymaps.add(mut m: Keymaps, spec: str, cmds: Vec<Cmd>) fails { BadBinding } {
+pub fn Keymaps.add(mut m: Keymaps, spec: str) fails { BadBinding } {
     for line in spec.lines() {
         if line.is_empty() { continue }
         let words = line.split(" ")
         if words.len() != 3 { fail BadBinding { line: line.clone() } }
-        let cmd = find_command(cmds, words[2]) ?? NO_CMD
+        let cmd = find_command(words[2]) ?? NO_CMD
         if cmd == NO_CMD { fail BadBinding { line: line.clone() } }
         // `|` alone is a key; between names it separates them.
         let names: Vec<str> = if words[1].contains("|") && !words[1].ends_with("|") { words[1].split("|") } else { [words[1].clone()] }

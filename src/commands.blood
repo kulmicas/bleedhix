@@ -1,101 +1,213 @@
 namespace bx
 
-/// A command: what keys, `:` and the command palette all run. It only changes the editor;
-/// reading files and running programs is asked for through `Editor.jobs`.
-pub struct Cmd { pub name: str, pub run: fn(mut Editor) -> () }
+// Written by tools/commands.py; do not edit.
 
-pub fn find_command(cmds: Vec<Cmd>, name: str) -> Option<u32> {
-    for i in 0..cmds.len() { if cmds[i].name == name { return .Some(i.to_u32()) } }
-    .None
+/// Every command: what keys, `:` and the command palette run. A command only changes the
+/// editor; reading files and running programs is asked for through `Editor.jobs`.
+const COMMANDS: [(str, str); 94] = [
+    ("add_newline_above", ""),
+    ("add_newline_below", ""),
+    ("align_selections", ""),
+    ("append_mode", ""),
+    ("change_selection", ""),
+    ("change_selection_noyank", ""),
+    ("collapse_selection", ""),
+    ("commit_undo_checkpoint", ""),
+    ("copy_selection_on_next_line", ""),
+    ("copy_selection_on_prev_line", ""),
+    ("delete_char_backward", ""),
+    ("delete_char_forward", ""),
+    ("delete_selection", ""),
+    ("delete_selection_noyank", ""),
+    ("delete_word_backward", ""),
+    ("delete_word_forward", ""),
+    ("earlier", ""),
+    ("ensure_selections_forward", ""),
+    ("exit_select_mode", ""),
+    ("extend_line_below", ""),
+    ("extend_to_line_bounds", ""),
+    ("find_next_char", ""),
+    ("find_prev_char", ""),
+    ("find_till_char", ""),
+    ("flip_selections", ""),
+    ("goto_column", ""),
+    ("goto_file_start", ""),
+    ("goto_first_nonwhitespace", ""),
+    ("goto_last_line", ""),
+    ("goto_line", ""),
+    ("goto_line_end", ""),
+    ("goto_line_end_newline", ""),
+    ("goto_line_start", ""),
+    ("goto_next_paragraph", ""),
+    ("goto_prev_paragraph", ""),
+    ("indent", ""),
+    ("insert_at_line_end", ""),
+    ("insert_at_line_start", ""),
+    ("insert_mode", ""),
+    ("insert_newline", ""),
+    ("insert_register", ""),
+    ("insert_tab", ""),
+    ("join_selections", ""),
+    ("join_selections_space", ""),
+    ("keep_primary_selection", ""),
+    ("kill_to_line_end", ""),
+    ("kill_to_line_start", ""),
+    ("later", ""),
+    ("match_brackets", ""),
+    ("merge_consecutive_selections", ""),
+    ("merge_selections", ""),
+    ("move_char_left", ""),
+    ("move_char_right", ""),
+    ("move_line_down", ""),
+    ("move_line_up", ""),
+    ("move_next_long_word_end", ""),
+    ("move_next_long_word_start", ""),
+    ("move_next_word_end", ""),
+    ("move_next_word_start", ""),
+    ("move_prev_long_word_start", ""),
+    ("move_prev_word_start", ""),
+    ("normal_mode", ""),
+    ("open_above", ""),
+    ("open_below", ""),
+    ("paste_after", ""),
+    ("paste_before", ""),
+    ("redo", ""),
+    ("remove_primary_selection", ""),
+    ("repeat_last_motion", ""),
+    ("replace", ""),
+    ("replace_with_yanked", ""),
+    ("reverse_selection_contents", ""),
+    ("rotate_selection_contents_backward", ""),
+    ("rotate_selection_contents_forward", ""),
+    ("rotate_selections_backward", ""),
+    ("rotate_selections_forward", ""),
+    ("select_all", ""),
+    ("select_mode", ""),
+    ("select_register", ""),
+    ("select_textobject_around", ""),
+    ("select_textobject_inner", ""),
+    ("shrink_to_line_bounds", ""),
+    ("split_selection_on_newline", ""),
+    ("surround_add", ""),
+    ("surround_delete", ""),
+    ("surround_replace", ""),
+    ("switch_case", ""),
+    ("switch_to_lowercase", ""),
+    ("switch_to_uppercase", ""),
+    ("till_prev_char", ""),
+    ("trim_selections", ""),
+    ("undo", ""),
+    ("unindent", ""),
+    ("yank", ""),
+]
+
+pub fn run_command(mut e: Editor, id: u32) {
+    match id {
+        0 => add_newline_above(mut e)
+        1 => add_newline_below(mut e)
+        2 => align_selections(mut e)
+        3 => append_mode(mut e)
+        4 => change_selection(mut e)
+        5 => change_selection_noyank(mut e)
+        6 => collapse_selection(mut e)
+        7 => commit_undo_checkpoint(mut e)
+        8 => copy_selection_on_next_line(mut e)
+        9 => copy_selection_on_prev_line(mut e)
+        10 => delete_char_backward(mut e)
+        11 => delete_char_forward(mut e)
+        12 => delete_selection(mut e)
+        13 => delete_selection_noyank(mut e)
+        14 => delete_word_backward(mut e)
+        15 => delete_word_forward(mut e)
+        16 => earlier(mut e)
+        17 => ensure_selections_forward(mut e)
+        18 => exit_select_mode(mut e)
+        19 => extend_line_below(mut e)
+        20 => extend_to_line_bounds(mut e)
+        21 => find_next_char(mut e)
+        22 => find_prev_char(mut e)
+        23 => find_till_char(mut e)
+        24 => flip_selections(mut e)
+        25 => goto_column(mut e)
+        26 => goto_file_start(mut e)
+        27 => goto_first_nonwhitespace(mut e)
+        28 => goto_last_line(mut e)
+        29 => goto_line(mut e)
+        30 => goto_line_end(mut e)
+        31 => goto_line_end_newline(mut e)
+        32 => goto_line_start(mut e)
+        33 => goto_next_paragraph(mut e)
+        34 => goto_prev_paragraph(mut e)
+        35 => indent(mut e)
+        36 => insert_at_line_end(mut e)
+        37 => insert_at_line_start(mut e)
+        38 => insert_mode(mut e)
+        39 => insert_newline(mut e)
+        40 => insert_register(mut e)
+        41 => insert_tab(mut e)
+        42 => join_selections(mut e)
+        43 => join_selections_space(mut e)
+        44 => keep_primary_selection(mut e)
+        45 => kill_to_line_end(mut e)
+        46 => kill_to_line_start(mut e)
+        47 => later(mut e)
+        48 => match_brackets(mut e)
+        49 => merge_consecutive_selections(mut e)
+        50 => merge_selections(mut e)
+        51 => move_char_left(mut e)
+        52 => move_char_right(mut e)
+        53 => move_line_down(mut e)
+        54 => move_line_up(mut e)
+        55 => move_next_long_word_end(mut e)
+        56 => move_next_long_word_start(mut e)
+        57 => move_next_word_end(mut e)
+        58 => move_next_word_start(mut e)
+        59 => move_prev_long_word_start(mut e)
+        60 => move_prev_word_start(mut e)
+        61 => normal_mode(mut e)
+        62 => open_above(mut e)
+        63 => open_below(mut e)
+        64 => paste_after(mut e)
+        65 => paste_before(mut e)
+        66 => redo(mut e)
+        67 => remove_primary_selection(mut e)
+        68 => repeat_last_motion(mut e)
+        69 => replace(mut e)
+        70 => replace_with_yanked(mut e)
+        71 => reverse_selection_contents(mut e)
+        72 => rotate_selection_contents_backward(mut e)
+        73 => rotate_selection_contents_forward(mut e)
+        74 => rotate_selections_backward(mut e)
+        75 => rotate_selections_forward(mut e)
+        76 => select_all(mut e)
+        77 => select_mode(mut e)
+        78 => select_register(mut e)
+        79 => select_textobject_around(mut e)
+        80 => select_textobject_inner(mut e)
+        81 => shrink_to_line_bounds(mut e)
+        82 => split_selection_on_newline(mut e)
+        83 => surround_add(mut e)
+        84 => surround_delete(mut e)
+        85 => surround_replace(mut e)
+        86 => switch_case(mut e)
+        87 => switch_to_lowercase(mut e)
+        88 => switch_to_uppercase(mut e)
+        89 => till_prev_char(mut e)
+        90 => trim_selections(mut e)
+        91 => undo(mut e)
+        92 => unindent(mut e)
+        93 => yank(mut e)
+        _ => {}
+    }
 }
 
-pub fn commands() -> Vec<Cmd> {
-    [
-        Cmd { name: "move_char_left", run: move_char_left },
-        Cmd { name: "move_line_down", run: move_line_down },
-        Cmd { name: "move_line_up", run: move_line_up },
-        Cmd { name: "move_char_right", run: move_char_right },
-        Cmd { name: "find_till_char", run: find_till_char },
-        Cmd { name: "find_next_char", run: find_next_char },
-        Cmd { name: "till_prev_char", run: till_prev_char },
-        Cmd { name: "find_prev_char", run: find_prev_char },
-        Cmd { name: "replace", run: replace },
-        Cmd { name: "replace_with_yanked", run: replace_with_yanked },
-        Cmd { name: "repeat_last_motion", run: repeat_last_motion },
-        Cmd { name: "switch_case", run: switch_case },
-        Cmd { name: "switch_to_lowercase", run: switch_to_lowercase },
-        Cmd { name: "switch_to_uppercase", run: switch_to_uppercase },
-        Cmd { name: "goto_line_start", run: goto_line_start },
-        Cmd { name: "goto_line_end", run: goto_line_end },
-        Cmd { name: "move_next_word_start", run: move_next_word_start },
-        Cmd { name: "move_prev_word_start", run: move_prev_word_start },
-        Cmd { name: "move_next_word_end", run: move_next_word_end },
-        Cmd { name: "move_next_long_word_start", run: move_next_long_word_start },
-        Cmd { name: "move_prev_long_word_start", run: move_prev_long_word_start },
-        Cmd { name: "move_next_long_word_end", run: move_next_long_word_end },
-        Cmd { name: "select_mode", run: select_mode },
-        Cmd { name: "normal_mode", run: normal_mode },
-        Cmd { name: "goto_line", run: goto_line },
-        Cmd { name: "goto_file_start", run: goto_file_start },
-        Cmd { name: "goto_column", run: goto_column },
-        Cmd { name: "goto_last_line", run: goto_last_line },
-        Cmd { name: "goto_first_nonwhitespace", run: goto_first_nonwhitespace },
-        Cmd { name: "insert_mode", run: insert_mode },
-        Cmd { name: "insert_at_line_start", run: insert_at_line_start },
-        Cmd { name: "append_mode", run: append_mode },
-        Cmd { name: "insert_at_line_end", run: insert_at_line_end },
-        Cmd { name: "open_below", run: open_below },
-        Cmd { name: "open_above", run: open_above },
-        Cmd { name: "delete_selection", run: delete_selection },
-        Cmd { name: "delete_selection_noyank", run: delete_selection_noyank },
-        Cmd { name: "change_selection", run: change_selection },
-        Cmd { name: "change_selection_noyank", run: change_selection_noyank },
-        Cmd { name: "copy_selection_on_next_line", run: copy_selection_on_next_line },
-        Cmd { name: "copy_selection_on_prev_line", run: copy_selection_on_prev_line },
-        Cmd { name: "split_selection_on_newline", run: split_selection_on_newline },
-        Cmd { name: "merge_selections", run: merge_selections },
-        Cmd { name: "merge_consecutive_selections", run: merge_consecutive_selections },
-        Cmd { name: "collapse_selection", run: collapse_selection },
-        Cmd { name: "flip_selections", run: flip_selections },
-        Cmd { name: "ensure_selections_forward", run: ensure_selections_forward },
-        Cmd { name: "select_all", run: select_all },
-        Cmd { name: "extend_line_below", run: extend_line_below },
-        Cmd { name: "extend_to_line_bounds", run: extend_to_line_bounds },
-        Cmd { name: "shrink_to_line_bounds", run: shrink_to_line_bounds },
-        Cmd { name: "add_newline_above", run: add_newline_above },
-        Cmd { name: "add_newline_below", run: add_newline_below },
-        Cmd { name: "undo", run: undo },
-        Cmd { name: "redo", run: redo },
-        Cmd { name: "earlier", run: earlier },
-        Cmd { name: "later", run: later },
-        Cmd { name: "yank", run: yank },
-        Cmd { name: "paste_after", run: paste_after },
-        Cmd { name: "paste_before", run: paste_before },
-        Cmd { name: "indent", run: indent },
-        Cmd { name: "unindent", run: unindent },
-        Cmd { name: "join_selections", run: join_selections },
-        Cmd { name: "join_selections_space", run: join_selections_space },
-        Cmd { name: "keep_primary_selection", run: keep_primary_selection },
-        Cmd { name: "remove_primary_selection", run: remove_primary_selection },
-        Cmd { name: "align_selections", run: align_selections },
-        Cmd { name: "trim_selections", run: trim_selections },
-        Cmd { name: "rotate_selections_backward", run: rotate_selections_backward },
-        Cmd { name: "rotate_selections_forward", run: rotate_selections_forward },
-        Cmd { name: "rotate_selection_contents_backward", run: rotate_selection_contents_backward },
-        Cmd { name: "rotate_selection_contents_forward", run: rotate_selection_contents_forward },
-        Cmd { name: "exit_select_mode", run: exit_select_mode },
-        Cmd { name: "select_register", run: select_register },
-        Cmd { name: "commit_undo_checkpoint", run: commit_undo_checkpoint },
-        Cmd { name: "insert_register", run: wait_insert_register },
-        Cmd { name: "delete_word_backward", run: delete_word_backward },
-        Cmd { name: "delete_word_forward", run: delete_word_forward },
-        Cmd { name: "kill_to_line_start", run: kill_to_line_start },
-        Cmd { name: "kill_to_line_end", run: kill_to_line_end },
-        Cmd { name: "delete_char_backward", run: delete_char_backward },
-        Cmd { name: "delete_char_forward", run: delete_char_forward },
-        Cmd { name: "insert_newline", run: insert_newline },
-        Cmd { name: "insert_tab", run: insert_tab },
-        Cmd { name: "goto_line_end_newline", run: goto_line_end_newline },
-        Cmd { name: "reverse_selection_contents", run: reverse_selection_contents },
-    ]
+pub fn find_command(name: str) -> Option<u32> {
+    let lo: u64 = 0
+    let hi: u64 = COMMANDS.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if COMMANDS[mid].0 == name { return .Some(mid.to_u32()) }
+        if COMMANDS[mid].0 < name { lo = mid + 1 } else { hi = mid }
+    }
+    .None
 }

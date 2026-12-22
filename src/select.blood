@@ -299,7 +299,7 @@ fn add_newline_above(mut e: Editor) { add_newlines(mut e, false) }
 fn add_newline_below(mut e: Editor) { add_newlines(mut e, true) }
 
 fn select_register(mut e: Editor) { e.wait = Wait.Register }
-fn wait_insert_register(mut e: Editor) { e.wait = Wait.InsertRegister }
+fn insert_register(mut e: Editor) { e.wait = Wait.InsertRegister }
 
 /// Remember where we are, for `C-o`.
 pub fn Editor.push_jump(mut e: Editor) {

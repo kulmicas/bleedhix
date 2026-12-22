@@ -1,0 +1,280 @@
+namespace bx
+
+/// Brackets that pair up by nesting. Quotes pair with themselves.
+const BRACKETS: str = "()[]{}<>"
+
+/// The opening and closing characters that `code` stands for.
+pub fn pair_of(code: u32) -> (u32, u32) {
+    for i in 0..BRACKETS.len() {
+        if BRACKETS.byte(i).to_u32() == code { return (BRACKETS.byte(i & ~1).to_u32(), BRACKETS.byte(i | 1).to_u32()) }
+    }
+    (code, code)
+}
+priv fn is_bracket(b: u8) -> bool { b != '<' && b != '>' && BRACKETS.contains(std.text.from_scalar(b.to_u32())) }
+priv fn is_opener(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+
+/// The closing bracket for the opener at `at`.
+priv fn close_of(t: Text, at: u64, open: u32, close: u32) -> Option<u64> {
+    let depth: u64 = 0
+    let p = at
+    while p < t.len() {
+        let c = scalar_at(t, p)
+        if c == open { depth += 1 } else if c == close { depth -= 1; if depth == 0 { return .Some(p) } }
+        p = t.next(p)
+    }
+    .None
+}
+priv fn open_of(t: Text, at: u64, open: u32, close: u32) -> Option<u64> {
+    let depth: u64 = 0
+    let p = at
+    loop {
+        let c = scalar_at(t, p)
+        if c == close { depth += 1 } else if c == open { depth -= 1; if depth == 0 { return .Some(p) } }
+        if p == 0 { return .None }
+        p = t.prev(p)
+    }
+}
+
+/// The `n`th pair of `open` and `close` around the character at `at`.
+pub fn enclosing(t: Text, at: u64, open: u32, close: u32, n: u64) -> Option<(u64, u64)> {
+    if at >= t.len() { return .None }
+    let here = scalar_at(t, at)
+    if open == close {
+        // On a quote there is no telling which side it closes.
+        if here == open { return .None }
+        let a = seek(t, at, open, n, false) ?? { return .None }
+        let b = seek(t, at, open, n, true) ?? { return .None }
+        return .Some((a, b))
+    }
+    let from = at
+    let left = n
+    if here == open || here == close { left -= 1; if here == close { from = open_of(t, at, open, close) ?? { return .None } } }
+    while left > 0 {
+        // Step out one level: the next opener that is not closed before here.
+        let depth: u64 = 0
+        loop {
+            if from == 0 { return .None }
+            from = t.prev(from)
+            let c = scalar_at(t, from)
+            if c == close { depth += 1 } else if c == open { if depth == 0 { break }; depth -= 1 }
+        }
+        left -= 1
+    }
+    let to = close_of(t, from, open, close) ?? { return .None }
+    .Some((from, to))
+}
+
+priv fn seek(t: Text, at: u64, want: u32, n: u64, ahead: bool) -> Option<u64> {
+    let left = n
+    let p = at
+    loop {
+        if ahead { p = t.next(p); if p >= t.len() { return .None } } else { if p == 0 { return .None }; p = t.prev(p) }
+        if scalar_at(t, p) == want { left -= 1; if left == 0 { return .Some(p) } }
+    }
+}
+
+/// The `n`th bracket pair of any kind around `from..to`.
+pub fn closest_pair(t: Text, from: u64, to: u64, n: u64) -> Option<(u64, u64)> {
+    let open: Vec<u8> = []
+    let left = n
+    let p = from
+    while p < t.len() {
+        let b = t.byte(p)
+        if is_bracket(b) {
+            if is_opener(b) { open.push(b) } else {
+                let (o, c) = pair_of(b.to_u32())
+                let mine = !open.is_empty() && open[open.len() - 1].to_u32() == o
+                if mine { let _ = open.pop() ?? 0 }
+                if !mine || p + 1 >= to {
+                    if open_of(t, p, o, c) is .Some(a) {
+                        if a <= from && p + 1 >= to { left -= 1; if left == 0 { return .Some((a, p)) } }
+                    }
+                }
+            }
+        }
+        p += 1
+    }
+    .None
+}
+
+/// The pair a key names: `m` is the closest one.
+priv fn find_pair(e: Editor, r: Range, code: u32, n: u64) -> Option<(u64, u64)> {
+    let t = e.text()
+    if code == 'm' { return closest_pair(t, r.from(), r.to(), n) }
+    let (open, close) = pair_of(code)
+    enclosing(t, r.cursor(t), open, close, n)
+}
+
+fn match_brackets(mut e: Editor) {
+    let extend = e.mode == Mode.Select
+    e.map_sel { t, r => {
+        let at = r.cursor(t)
+        if at >= t.len() { return r }
+        let c = t.byte(at)
+        let to: Option<u64> = if is_bracket(c) {
+            let (open, close) = pair_of(c.to_u32())
+            if is_opener(c) { close_of(t, at, open, close) } else { open_of(t, at, open, close) }
+        } else if closest_pair(t, at, at + 1, 1) is .Some(p) { .Some(p.1) } else { .None }
+        if to is .Some(pos) { r.put_cursor(t, pos, extend) } else { r }
+    } }
+}
+
+fn surround_add(mut e: Editor) { e.wait = Wait.SurroundAdd }
+fn surround_delete(mut e: Editor) { e.wait = Wait.SurroundDelete }
+fn surround_replace(mut e: Editor) { e.wait = Wait.SurroundFrom }
+fn select_textobject_around(mut e: Editor) { e.wait = Wait.Object { inner: false } }
+fn select_textobject_inner(mut e: Editor) { e.wait = Wait.Object { inner: true } }
+
+pub fn add_surround(mut e: Editor, key: Key) {
+    let nl = eol(e)
+    let (open, close) = pair_of(key.code)
+    let a = if key.code == KEY_RET { nl.clone() } else { std.text.from_scalar(open) }
+    let b = if key.code == KEY_RET { nl.clone() } else { std.text.from_scalar(close) }
+    let edits: Vec<Edit> = []
+    let out: Vec<Range> = []
+    let s = e.sel()
+    let grown: u64 = 0
+    for r in s.ranges {
+        edits.push(Edit { from: r.from(), to: r.from(), text: std.bytes.of_str(a) })
+        edits.push(Edit { from: r.to(), to: r.to(), text: std.bytes.of_str(b) })
+        out.push(Range.facing(r.from() + grown, r.to() + grown + a.len() + b.len(), r))
+        grown += a.len() + b.len()
+    }
+    e.change(move edits, .Some(Sel { ranges: move out, primary: s.primary }))
+    exit_select_mode(mut e)
+}
+
+/// Where each selection's pair is, as places in the text, sorted; or nothing and a message.
+priv fn pair_ends(mut e: Editor, code: u32) -> Vec<u64> {
+    let n = e.times()
+    let out: Vec<u64> = []
+    for r in e.sel().ranges {
+        let .Some(p) = find_pair(e, r, code, n) else {
+            e.fail(if code != 'm' && scalar_at(e.text(), r.cursor(e.text())) == code { "Cursor on ambiguous surround pair" } else { "Surround pair not found around all cursors" })
+            return []
+        }
+        if out.contains(p.0) || out.contains(p.1) { e.fail("Cursors overlap for a single surround pair range"); return [] }
+        out.push(p.0)
+        out.push(p.1)
+    }
+    out
+}
+
+pub fn delete_surround(mut e: Editor, key: Key) {
+    let edits: Vec<Edit> = []
+    let ends = pair_ends(mut e, key.code)
+    ends.sort()
+    for at in ends { edits.push(Edit { from: at, to: e.text().next(at), text: [] }) }
+    e.change(move edits, .None)
+    exit_select_mode(mut e)
+}
+
+/// The first key of `mr`: show what will change by selecting it.
+pub fn pick_surround(mut e: Editor, key: Key) {
+    let ends = pair_ends(mut e, key.code)
+    if ends.is_empty() { return }
+    e.wait = Wait.SurroundTo { old: key.code }
+}
+
+pub fn replace_surround(mut e: Editor, old: u32, key: Key) {
+    let ends = pair_ends(mut e, old)
+    let (open, close) = pair_of(key.code)
+    let edits: Vec<Edit> = []
+    for i in 0..ends.len() {
+        edits.push(Edit { from: ends[i], to: e.text().next(ends[i]), text: std.bytes.of_str(std.text.from_scalar(if i % 2 == 0 { open } else { close })) })
+    }
+    edits.sort_by { a, b => a.from.cmp(b.from) }
+    // A selection that ends where a pair closes still ends there.
+    let sel = e.sel().map { r => Range { anchor: hold(edits, r.anchor), head: hold(edits, r.head) } }
+    e.change(move edits, .Some(sel))
+    exit_select_mode(mut e)
+}
+
+/// Follow edits, but stay before one that starts right here.
+priv fn hold(edits: [Edit], at: u64) -> u64 {
+    let out = at
+    for x in edits { if x.to <= at && x.from < at { out = out + x.text.len() - (x.to - x.from) } }
+    out
+}
+
+/// `mi` and `ma`: the word, paragraph, pair or piece of syntax around each cursor.
+pub fn select_object(mut e: Editor, inner: bool, key: Key) {
+    let n = e.times()
+    let code = key.code
+    let s = e.sel()
+    let out: Vec<Range> = []
+    for r in s.ranges {
+        out.push(match code {
+            'w' => word_object(e.text(), r, inner, false)
+            'W' => word_object(e.text(), r, inner, true)
+            'p' => paragraph_object(e.text(), r, inner, n)
+            _ => match find_pair(e, r, code, n) {
+                .Some((a, b)) => {
+                    let after = e.text().next(a)
+                    if inner { if after == b { r } else { Range.facing(after, b, r) } } else { Range.facing(a, e.text().next(b), r) }
+                }
+                .None => r
+            }
+        })
+    }
+    e.set_sel(Sel.of(move out, s.primary))
+}
+
+priv fn word_object(t: Text, r: Range, inner: bool, long: bool) -> Range {
+    let at = r.cursor(t)
+    let c = class_at(t, at)
+    if is_space(c) { return r }
+    let from = at
+    let to = t.next(at)
+    while from > 0 && same_word(class_at(t, t.prev(from)), c, long) { from = t.prev(from) }
+    while to < t.len() && same_word(class_at(t, to), c, long) { to = t.next(to) }
+    if inner { return Range { anchor: from, head: to } }
+    let end = to
+    while to < t.len() && class_at(t, to) == Class.Space { to = t.next(to) }
+    if to == end { while from > 0 && class_at(t, t.prev(from)) == Class.Space { from = t.prev(from) } }
+    Range { anchor: from, head: to }
+}
+priv fn same_word(a: Class, b: Class, long: bool) -> bool { if long { !is_space(a) } else { a == b } }
+
+priv fn empty_line(t: Text, l: u64) -> bool { t.line_start(l) == t.line_end(l) }
+
+priv fn paragraph_object(t: Text, r: Range, inner: bool, n: u64) -> Range {
+    let last = last_line(t)
+    let l = t.line_of(r.cursor(t))
+    // Between paragraphs, take the one that follows.
+    let from = l
+    while from < last && empty_line(t, from) { from += 1 }
+    let to = from
+    while from > 0 && !empty_line(t, from - 1) { from -= 1 }
+    for i in 0..n {
+        while to <= last && !empty_line(t, to) { to += 1 }
+        if !inner || i + 1 < n { while to <= last && empty_line(t, to) { to += 1 } }
+    }
+    Range { anchor: t.line_start(from), head: t.line_start(to) }
+}
+
+priv fn hop_paragraph(mut e: Editor, ahead: bool) {
+    let n = e.times()
+    let extend = e.mode == Mode.Select
+    e.push_jump()
+    e.map_sel { t, r => {
+        let last = last_line(t)
+        let at = r.cursor(t)
+        let l = t.line_of(at)
+        for _ in 0..n {
+            if ahead {
+                while l <= last && !empty_line(t, l) { l += 1 }
+                while l <= last && empty_line(t, l) { l += 1 }
+            } else {
+                if l > 0 && t.line_start(l) == at { l -= 1 }
+                while l > 0 && empty_line(t, l) { l -= 1 }
+                while l > 0 && !empty_line(t, l - 1) { l -= 1 }
+            }
+            at = t.line_start(l)
+        }
+        let anchor = if extend { r.anchor } else { r.cursor(t) }
+        if ahead { Range { anchor, head: at } } else { Range { anchor: if extend { r.anchor } else { t.next(anchor) }, head: at } }
+    } }
+}
+fn goto_next_paragraph(mut e: Editor) { hop_paragraph(mut e, true) }
+fn goto_prev_paragraph(mut e: Editor) { hop_paragraph(mut e, false) }

@@ -90,7 +90,7 @@ priv fn is_pair(e: Editor, open: u32, close: u32) -> bool {
     false
 }
 
-pub fn insert_register(mut e: Editor, reg: u32) {
+pub fn put_register(mut e: Editor, reg: u32) {
     let values = e.reg(reg)
     let n = values.len()
     if n == 0 { return }

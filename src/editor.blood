@@ -35,7 +35,7 @@ pub struct View {
 
 /// What the next key is for, when it is not a command.
 @derive(Copy, Eq)
-pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace, Register, InsertRegister }
+pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace, Register, InsertRegister, SurroundAdd, SurroundDelete, SurroundFrom, SurroundTo { old: u32 }, Object { inner: bool } }
 
 /// A repeatable `f`, `t`, `F` or `T`.
 @derive(Copy, Eq)
@@ -65,7 +65,6 @@ pub struct Editor {
     pub quit: bool = false
     pub now_ns: u64 = 0
     pub opts: Options
-    pub cmds: Vec<Cmd>
     pub maps: Keymaps
 }
 
@@ -74,15 +73,12 @@ pub fn default_pairs() -> Vec<(u32, u32)> {
 }
 
 pub fn Editor.new() -> Editor {
-    let cmds = commands()
-    let maps = Keymaps.standard(cmds)
     let e = Editor {
         docs: []
         views: []
         regs: Map.new()
         opts: Options { pairs: default_pairs() }
-        cmds: move cmds
-        maps: move maps
+        maps: Keymaps.standard()
     }
     let doc = e.add_doc(Text.from_str("\n"))
     let id = e.fresh_id()
@@ -208,8 +204,7 @@ pub fn Editor.press(mut e: Editor, key: Key) {
     match e.maps.find(e.mode, e.keys) {
         .Run(cmd) => {
             e.keys.clear()
-            let f = e.cmds[cmd.to_u64()].run
-            f(mut e)
+            run_command(mut e, cmd)
             e.finish_command()
         }
         .More => {}
@@ -243,7 +238,12 @@ priv fn Editor.take_key(mut e: Editor, key: Key) {
         }
         .Replace => replace_with(mut e, key)
         .Register => { e.register = key.code; return }
-        .InsertRegister => insert_register(mut e, key.code)
+        .InsertRegister => put_register(mut e, key.code)
+        .SurroundAdd => add_surround(mut e, key)
+        .SurroundDelete => delete_surround(mut e, key)
+        .SurroundFrom => pick_surround(mut e, key)
+        .SurroundTo { old } => replace_surround(mut e, old, key)
+        .Object { inner } => select_object(mut e, inner, key)
         .Nothing => {}
     }
     e.finish_command()

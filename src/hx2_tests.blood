@@ -49,6 +49,9 @@ priv fn draw(text: str, sel: Sel) -> str {
 
 test "hx2's recorded keystrokes" {
     provide { std.sys.Host } {
+        let intended: Vec<str> = []
+        for line in std.sys.Fs.read_text("tests/hx2/intended.txt")?.lines() { if !line.starts_with("#") && !line.is_empty() { intended.push(line.clone()) } }
+        let seen = Vec.filled(intended.len(), false)
         let ran: u64 = 0
         let same: u64 = 0
         let report = std.bytes.Bytes.new()
@@ -72,6 +75,7 @@ test "hx2's recorded keystrokes" {
                 _ => {}
             }
             let good = true
+            let why = ""
             for s in c.steps {
                 if s.keys is .Some(keys) { for k in parse_keys(keys)? { e.press(k) } }
                 if s.after is .Some(want) {
@@ -79,13 +83,20 @@ test "hx2's recorded keystrokes" {
                     let text = std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec())
                     if text != want.text || got != state_sel(want) {
                         good = false
-                        report.push_str("${c.r#test} [${s.keys ?? ""}]\n  from ${draw(c.start.text, state_sel(c.start))}\n  want ${draw(want.text, state_sel(want))}\n  got  ${draw(text, got)}\n".replace("\r", "\\r"))
+                        why = ("${c.r#test} [${s.keys ?? ""}]\n  from ${draw(c.start.text, state_sel(c.start))}\n  want ${draw(want.text, state_sel(want))}\n  got  ${draw(text, got)}\n".replace("\r", "\\r"))
                         break
                     }
                 }
             }
-            if good { same += 1 }
+            let first = c.steps[0].keys.clone() ?? ""
+            let meant = false
+            for i in 0..intended.len() {
+                let w = intended[i].split(" | ")
+                if c.r#test == "test::${w[0]}" && first == w[1] && c.start.text.starts_with(w[2]) { meant = true; seen[i] = seen[i] || !good }
+            }
+            if good || meant { same += 1 } else { report.push_str(why) }
         }
+        for i in 0..intended.len() { if !seen[i] { std.sys.Stdio.eprintln("no longer differs: ${intended[i]}"); assert seen[i] } }
         std.sys.Fs.make_dir_all("build")?
         std.sys.Fs.write("build/hx2-differences.txt", std.bytes.Bytes.into_vec(move report))?
         std.sys.Stdio.eprintln("hx2 cases: $same of $ran the same")
