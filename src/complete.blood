@@ -29,7 +29,7 @@ pub fn Editor.complete_prompt(mut e: Editor) {
 }
 
 priv fn Editor.choices(e: Editor, usage: str) -> Vec<str> {
-    if usage.contains("[language]") { return language_names() }
+    if usage.contains("[language]") { return e.langs.names() }
     if usage.contains("[ending]") { return ["lf", "crlf"] }
     []
 }

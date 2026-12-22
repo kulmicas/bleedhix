@@ -1,0 +1,394 @@
+namespace bx
+
+@repr(C) @derive(Copy, Eq)
+pub struct Bit { pub from: u32, pub to: u32 }
+@repr(C) @derive(Copy)
+pub struct TsPoint { pub row: u32, pub col: u32 }
+@repr(C) @derive(Copy)
+pub struct TsEdit { pub from: u32, pub old_to: u32, pub new_to: u32, pub from_pt: TsPoint, pub old_pt: TsPoint, pub new_pt: TsPoint }
+
+/// The tree-sitter library, through `src/c/syntax.c`. It only computes; a function that needs
+/// `Ts` reads a syntax tree and does nothing outside the editor.
+pub extern service Ts {
+    fn asset(name: [u8], mut into: [u8]) -> i64 = "bx_asset";
+    fn language(name: [u8]) -> u64 = "bx_language";
+    fn parser() -> u64 = "bx_parser";
+    fn parse(p: u64, lang: u64, old: u64, text: [u8], parts: [Bit], budget_us: u64, fresh: bool) -> u64 = "bx_parse";
+    fn delete(tree: u64) = "bx_tree_delete";
+    fn edit(tree: u64, move e: TsEdit) = "bx_tree_edit";
+    fn query_new(lang: u64, src: [u8], mut at: u32) -> u64 = "bx_query_new";
+    fn query_text(q: u64, mut out: [u8]) -> u64 = "bx_query_text";
+    fn matches(q: u64, tree: u64, from: u32, to: u32, mut out: [u32]) -> u64 = "bx_matches";
+    fn step(tree: u64, from: u32, to: u32, how: i32, mut out: Bit) = "bx_step";
+    fn children(tree: u64, from: u32, to: u32, siblings: bool, mut out: [Bit]) -> u64 = "bx_children";
+    fn gaps(tree: u64, from: u32, to: u32, symbol: u32, named: bool, mut out: [Bit]) -> u64 = "bx_gaps";
+    fn pair(tree: u64, text: [u8], at: u32, on: bool, mut out: Bit) -> bool = "bx_pair";
+}
+
+/// Text in another language inside a document, such as a code block, with its own tree.
+pub struct Layer { pub lang: u64, pub tree: u64, pub depth: u64 }
+
+pub const NO_LANG: u64 = 0xffff_ffff
+
+/// A document's syntax tree, and the edits it has not seen yet.
+pub struct Syntax {
+    /// The language's number, or NO_LANG.
+    pub lang: u64 = NO_LANG
+    pub tree: u64 = 0
+    /// The document version the tree is of.
+    pub version: u64 = 0
+    pub edits: Vec<TsEdit> = []
+}
+
+/// What a view's colours were worked out for.
+@derive(Copy, Eq)
+pub struct Painted { pub doc: u64, pub version: u64, pub at: Bit, pub theme: u64, pub done: bool }
+
+/// Everything up to `to` has look number `look`; 0 is plain text.
+@derive(Copy)
+pub struct Paint { pub to: u32, pub look: u32 }
+
+/// A test a match has to pass.
+enum Check {
+    Same { a: Term, b: Term, no: bool }
+    /// `re` is a place in `Query.patterns`.
+    Fits { a: Term, re: u64, no: bool }
+    OneOf { a: Term, of: Vec<str>, no: bool }
+}
+enum Term { Name(u32), Word(str) }
+
+/// A query file, ready to run; `q` is 0 when there is none.
+pub struct Query {
+    pub q: u64 = 0
+    pub names: Vec<str> = []
+    pub checks: Vec<(u32, Check)> = []
+    pub patterns: Vec<Regex> = []
+    /// `#set!` properties, by pattern.
+    pub sets: Vec<(u32, str, str)> = []
+}
+
+/// One capture of a match: which name, what text, and the node's kind.
+@derive(Copy)
+pub struct Capture { pub name: u32, pub from: u32, pub to: u32, pub kind: u32 }
+pub struct Match { pub pattern: u32, pub caps: Vec<Capture> }
+
+/// Which query file: the numbers are places in `Grammar.queries`.
+pub const HIGHLIGHTS: u64 = 0
+pub const INJECTIONS: u64 = 1
+pub const OBJECTS: u64 = 2
+const QUERY_FILES: [str; 3] = ["highlights", "injections", "textobjects"]
+
+/// A grammar in use, with the queries read so far. `looks` has a look number for each name in
+/// the highlight query, good for the theme numbered `themed`.
+pub struct Grammar { pub id: u64 = 0, pub tried: Vec<bool> = [false, false, false], pub queries: Vec<Query> = [Query {}, Query {}, Query {}], pub looks: Vec<u32> = [], pub themed: u64 = 0 }
+
+pub struct Syntaxes {
+    /// One parser for documents, whose work can stop and go on, and one for the text inside them.
+    pub parser: u64 = 0
+    pub inner: u64 = 0
+    /// By language number.
+    pub grammars: Vec<Grammar> = []
+    /// The document and version the first parser is in the middle of.
+    pub parsing: Option<(u64, u64)> = .None
+    pub looks: Vec<Look>
+    pub theme: Theme
+    /// Goes up with every new theme.
+    pub themes: u64 = 1
+}
+
+pub fn Syntaxes.new() -> Syntaxes { Syntaxes { looks: [Look {}], theme: Theme { looks: Map.new() } } }
+
+/// Time a parse may take before the screen is drawn without it; a file's first may take longer,
+/// so that it does not appear plain and then change.
+const PARSE_US: u64 = 6000
+const FIRST_PARSE_US: u64 = 25000
+/// Text past this size stays plain; a tree takes many times the memory of its text.
+const LARGEST_PARSED: u64 = 16_000_000
+
+/// A query file, with the ones it inherits in front, so that its own rules win.
+priv fn query_source(lang: str, file: str) -> str needs { Ts } {
+    let own = asset("queries/$lang/$file.scm") ?? { return "" }
+    let all = ""
+    for line in own.lines() {
+        if line.is_empty() { continue }
+        if !line.starts_with(";") { break }
+        let at = line.find("inherits") catch { NotFound { .. } => continue }
+        for name in line[at + 8..line.len()].clone().replace(":", " ").replace(",", " ").split(" ") { if !name.is_empty() { all.push(query_source(name, file)); all.push("\n") } }
+    }
+    all.push(own)
+    all
+}
+
+priv fn term(word: str) -> str { word[1..word.len()].clone().replace("\x01", "\n").replace("\x02", "\t") }
+
+priv fn Query.read(lang: u64, src: str) -> Query needs { Ts } {
+    let at: u32 = 0
+    let q = Ts.query_new(lang, std.bytes.of_str(src), mut at)
+    if q == 0 { return Query {} }
+    let none: Vec<u8> = []
+    let n = Ts.query_text(q, mut none)
+    let buf: Vec<u8> = Vec.filled(n, 0)
+    let _ = Ts.query_text(q, mut buf)
+    let names: Vec<str> = []
+    let checks: Vec<(u32, Check)> = []
+    let sets: Vec<(u32, str, str)> = []
+    let patterns: Vec<Regex> = []
+    for line in std.sys.decode_utf8_lossy(buf).lines() {
+        if !line.starts_with("\t") { names.push(line.clone()); continue }
+        let w = line.split("\t")
+        if w.len() < 3 { continue }
+        let pattern = (number(w[1]) ?? 0).to_u32()
+        let op = term(w[2])
+        let args: Vec<Term> = []
+        for x in w[3..w.len()] {
+            let t = term(x)
+            if x.starts_with("@") { for i in 0..names.len() { if names[i] == t { args.push(Term.Name(i.to_u32())) } } } else { args.push(Term.Word(t)) }
+        }
+        if op == "set!" && w.len() > 3 { sets.push((pattern, term(w[3]), if w.len() > 4 { term(w[4]) } else { "" })); continue }
+        if args.len() < 2 { continue }
+        let no = op.starts_with("not-")
+        let what = if no { op[4..op.len()].clone() } else { op.clone() }
+        match what {
+            "eq?" => checks.push((pattern, Check.Same { a: args[0].clone(), b: args[1].clone(), no }))
+            "match?" => if args[1] is .Word(p) { if Regex.exact(p) is .Some(re) { checks.push((pattern, Check.Fits { a: args[0].clone(), re: patterns.len(), no })); patterns.push(move re) } }
+            "any-of?" => {
+                let of: Vec<str> = []
+                for x in args[1..args.len()] { if x is .Word(s) { of.push(s.clone()) } }
+                checks.push((pattern, Check.OneOf { a: args[0].clone(), of: move of, no }))
+            }
+            // `is-not? local` asks about names defined nearby, which nothing here tracks.
+            _ => {}
+        }
+    }
+    Query { q, names: move names, checks: move checks, patterns: move patterns, sets: move sets }
+}
+
+priv fn text_of_term(t: Term, m: Match, text: [u8]) -> Vec<u8> {
+    match t {
+        .Word(s) => std.bytes.of_str(s)
+        .Name(n) => { for c in m.caps { if c.name == n { return text[c.from.to_u64()..std.num.min(c.to.to_u64(), text.len())].to_vec() } }; [] }
+    }
+}
+
+/// The matches touching a stretch of text that pass their tests.
+pub fn Query.run(mut q: Query, tree: u64, text: [u8], at: Bit) -> Vec<Match> needs { Ts } {
+    let buf: Vec<u32> = Vec.filled(8192, 0)
+    let n = Ts.matches(q.q, tree, at.from, at.to, mut buf)
+    if n > buf.len() { buf = Vec.filled(n, 0); let _ = Ts.matches(q.q, tree, at.from, at.to, mut buf) }
+    let out: Vec<Match> = []
+    let i: u64 = 0
+    while i < n {
+        let m = Match { pattern: buf[i], caps: [] }
+        let k = buf[i + 1].to_u64()
+        i += 2
+        for _ in 0..k { m.caps.push(Capture { name: buf[i], from: buf[i + 1], to: buf[i + 2], kind: buf[i + 3] }); i += 4 }
+        let good = true
+        for c in 0..q.checks.len() {
+            if q.checks[c].0 != m.pattern || !good { continue }
+            good = q.checks[c].1.holds(mut q.patterns, m, text)
+        }
+        if good { out.push(move m) }
+    }
+    out
+}
+
+priv fn Check.holds(c: Check, mut patterns: Vec<Regex>, m: Match, text: [u8]) -> bool {
+    match c {
+        .Same { a, b, no } => (text_of_term(a, m, text) == text_of_term(b, m, text)) != no
+        .Fits { a, re, no } => patterns[re].find(text_of_term(a, m, text), 0).is_some() != no
+        .OneOf { a, of, no } => { let t = std.sys.decode_utf8_lossy(text_of_term(a, m, text)); of.contains(t) != no }
+    }
+}
+
+/// Load a grammar and one of its queries. Answers whether there is such a query.
+fn Syntaxes.ready(mut s: Syntaxes, langs: Langs, lang: u64, what: u64) -> bool needs { Ts } {
+    if s.parser == 0 { s.parser = Ts.parser(); s.inner = Ts.parser() }
+    while s.grammars.len() <= lang { s.grammars.push(Grammar {}) }
+    if s.grammars[lang].id == 0 { s.grammars[lang].id = Ts.language(std.bytes.of_str(langs.all[lang].grammar)) }
+    let id = s.grammars[lang].id
+    if !s.grammars[lang].tried[what] && id != 0 {
+        s.grammars[lang].tried[what] = true
+        let src = query_source(langs.all[lang].name, QUERY_FILES[what])
+        if !src.is_empty() { s.grammars[lang].queries[what] = Query.read(id, src) }
+    }
+    s.grammars[lang].queries[what].q != 0
+}
+
+pub fn Syntaxes.id_of(s: Syntaxes, lang: u64) -> u64 { if lang < s.grammars.len() { s.grammars[lang].id } else { 0 } }
+
+fn Syntaxes.run(mut s: Syntaxes, lang: u64, what: u64, tree: u64, text: [u8], at: Bit) -> Vec<Match> needs { Ts } {
+    s.grammars[lang].queries[what].run(tree, text, at)
+}
+
+/// An edit as the tree wants it, from the text before it.
+pub fn tree_edit(t: Text, x: Edit) -> TsEdit {
+    let row = t.line_of(x.from)
+    let old = t.line_of(x.to)
+    let from_pt = TsPoint { row: row.to_u32(), col: (x.from - t.line_start(row)).to_u32() }
+    let lines: u64 = 0
+    let tail: u64 = 0
+    for i in 0..x.text.len() { if x.text[i] == '\n' { lines += 1; tail = i + 1 } }
+    let new_pt = TsPoint { row: from_pt.row + lines.to_u32(), col: (x.text.len() - tail).to_u32() + (if lines == 0 { from_pt.col } else { 0 }) }
+    TsEdit {
+        from: x.from.to_u32(), old_to: x.to.to_u32(), new_to: (x.from + x.text.len()).to_u32()
+        from_pt, old_pt: TsPoint { row: old.to_u32(), col: (x.to - t.line_start(old)).to_u32() }, new_pt
+    }
+}
+
+/// Bring a document's tree up to date. Answers whether it is; with little time and much text it
+/// may take several calls.
+pub fn Editor.parse_doc(mut e: Editor, d: u64, budget_us: u64) -> bool needs { Ts } {
+    let id = e.docs[d].id
+    let version = e.docs[d].version
+    if e.docs[d].text.len() > LARGEST_PARSED { return false }
+    let lang = e.docs[d].syntax.lang
+    if lang == NO_LANG { return false }
+    let old = e.docs[d].syntax.tree
+    if old != 0 && e.docs[d].syntax.version == version { return true }
+    let _ = e.syntaxes.ready(e.langs, lang, HIGHLIGHTS)
+    let id_of_lang = e.syntaxes.id_of(lang)
+    if id_of_lang == 0 { return false }
+    let edits = std.mem.take(mut e.docs[d].syntax.edits)
+    if old != 0 { for x in edits { Ts.edit(old, x) } }
+    let fresh = e.syntaxes.parsing != .Some((id, version))
+    let none: Vec<Bit> = []
+    let tree = Ts.parse(e.syntaxes.parser, id_of_lang, old, e.docs[d].text.bytes.view_of(), none, budget_us, fresh)
+    e.syntaxes.parsing = if tree == 0 { .Some((id, version)) } else { .None }
+    if tree == 0 { return false }
+    if old != 0 { Ts.delete(old) }
+    e.docs[d].syntax.tree = tree
+    e.docs[d].syntax.version = version
+    true
+}
+
+/// Find and parse the text in other languages that touches `at`, and again inside that.
+fn find_layers(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], at: Bit) -> Vec<Layer> needs { Ts } {
+    let out: Vec<Layer> = []
+    let i: u64 = 0
+    let here = Layer { lang, tree, depth: 0 }
+    loop {
+        if s.ready(langs, here.lang, INJECTIONS) && here.depth < 3 {
+            let found: Vec<(u32, u64, Vec<Bit>)> = []
+            for m in s.run(here.lang, INJECTIONS, here.tree, text, at) { s.injection(langs, here, m, text, mut found) }
+            for f in found {
+                let _ = s.ready(langs, f.1, HIGHLIGHTS)
+                let id = s.id_of(f.1)
+                if id == 0 || f.2.is_empty() { continue }
+                let t = Ts.parse(s.inner, id, 0, text, f.2, 20000, true)
+                if t != 0 { out.push(Layer { lang: f.1, tree: t, depth: here.depth + 1 }) }
+                if out.len() > 500 { return out }
+            }
+        }
+        if i >= out.len() { return out }
+        here = Layer { lang: out[i].lang, tree: out[i].tree, depth: out[i].depth }
+        i += 1
+    }
+}
+
+/// What one match of an injection query asks for: a language and the text that is in it.
+fn Syntaxes.injection(s: Syntaxes, langs: Langs, here: Layer, m: Match, text: [u8], mut found: Vec<(u32, u64, Vec<Bit>)>) needs { Ts } {
+    let name = ""
+    let mode: u64 = 0
+    let joined = false
+    for x in s.grammars[here.lang].queries[INJECTIONS].sets {
+        if x.0 != m.pattern { continue }
+        match x.1 { "injection.language" => name = x.2.clone(), "injection.include-children" => mode = 1, "injection.include-unnamed-children" => mode = 2, "injection.combined" => joined = true, _ => {} }
+    }
+    for c in m.caps {
+        let n = s.grammars[here.lang].queries[INJECTIONS].names[c.name.to_u64()].clone()
+        let said = std.sys.decode_utf8_lossy(text[c.from.to_u64()..std.num.min(c.to.to_u64(), c.from.to_u64() + 80)].to_vec())
+        if n == "injection.language" { name = said }
+        else if n == "injection.shebang" && said.starts_with("#!") && name.is_empty() { name = langs.of_file("", said.lines()[0]) }
+    }
+    let lang = langs.find(name) ?? { return }
+    for c in m.caps {
+        if s.grammars[here.lang].queries[INJECTIONS].names[c.name.to_u64()] != "injection.content" || c.to <= c.from { continue }
+        let parts: Vec<Bit> = [Bit { from: c.from, to: c.to }]
+        if mode != 1 {
+            let room: Vec<Bit> = Vec.filled(64, Bit { from: 0, to: 0 })
+            let k = Ts.gaps(here.tree, c.from, c.to, c.kind, mode == 2, mut room)
+            if k > room.len() { room = Vec.filled(k, Bit { from: 0, to: 0 }); let _ = Ts.gaps(here.tree, c.from, c.to, c.kind, mode == 2, mut room) }
+            room.truncate(k)
+            parts = move room
+        }
+        for i in 0..found.len() {
+            if joined && found[i].0 == m.pattern && found[i].1 == lang { found[i].2.append_cloned(parts); return }
+            // A later rule for the same text wins.
+            if !found[i].2.is_empty() && !parts.is_empty() && found[i].2[0].from == parts[0].from && found[i].0 != m.pattern { found[i] = (m.pattern, lang, parts.clone()); return }
+        }
+        found.push((m.pattern, lang, move parts))
+    }
+}
+
+/// The number of a look, new or known.
+fn Syntaxes.number_of(mut s: Syntaxes, l: Look) -> u32 {
+    for i in 0..s.looks.len() { if s.looks[i] == l { return i.to_u32() } }
+    s.looks.push(l)
+    (s.looks.len() - 1).to_u32()
+}
+
+priv struct Stroke { from: u32, to: u32, look: u32, depth: u64, rule: u32 }
+
+fn Syntaxes.strokes(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], at: Bit, depth: u64, mut out: Vec<Stroke>) needs { Ts } {
+    if !s.ready(langs, lang, HIGHLIGHTS) { return }
+    let names: Vec<str> = []
+    if s.grammars[lang].themed != s.themes {
+        names = s.grammars[lang].queries[HIGHLIGHTS].names.clone()
+        let looks: Vec<u32> = []
+        for n in names { let l = s.theme.look(n); looks.push(s.number_of(l)) }
+        s.grammars[lang].looks = move looks
+        s.grammars[lang].themed = s.themes
+    }
+    let found = s.run(lang, HIGHLIGHTS, tree, text, at)
+    for m in found { for c in m.caps { if c.to > at.from && c.from < at.to && c.to > c.from { out.push(Stroke { from: c.from, to: c.to, look: s.grammars[lang].looks[c.name.to_u64()], depth, rule: m.pattern }) } } }
+}
+
+/// Work out the colours a view needs, unless it has them.
+pub fn Editor.colour(mut e: Editor, v: u64, at: Bit) needs { Ts } {
+    for t in std.mem.take(mut e.dead_trees) { Ts.delete(t) }
+    let d = e.doc_at(e.views[v].doc) ?? { return }
+    let done = e.parse_doc(d, if e.docs[d].syntax.tree == 0 { FIRST_PARSE_US } else { PARSE_US })
+    let tree = e.docs[d].syntax.tree
+    let lang = e.docs[d].syntax.lang
+    if tree == 0 { e.views[v].paint = []; return }
+    let key = Painted { doc: e.docs[d].id, version: e.docs[d].version, at, theme: e.syntaxes.themes, done }
+    if e.views[v].painted == .Some(key) { return }
+    let text = e.docs[d].text.bytes.view_of()
+    let layers = find_layers(mut e.syntaxes, e.langs, lang, tree, text, at)
+    let strokes: Vec<Stroke> = []
+    e.syntaxes.strokes(e.langs, lang, tree, text, at, 0, mut strokes)
+    for l in layers { e.syntaxes.strokes(e.langs, l.lang, l.tree, text, at, l.depth, mut strokes); Ts.delete(l.tree) }
+    e.views[v].paint = e.syntaxes.flatten(mut strokes, at)
+    e.views[v].painted = .Some(key)
+}
+
+/// Turn nested strokes into one run of colours. Inner text wins over outer, and for the same
+/// text the later rule does.
+fn Syntaxes.flatten(mut s: Syntaxes, mut strokes: Vec<Stroke>, at: Bit) -> Vec<Paint> {
+    strokes.sort_by { a, b =>
+        if a.from != b.from { a.from.cmp(b.from) } else if a.to != b.to { b.to.cmp(a.to) } else if a.depth != b.depth { a.depth.cmp(b.depth) } else { a.rule.cmp(b.rule) }
+    }
+    let out: Vec<Paint> = []
+    // What is open here: its start, its end and its look laid over the ones around it.
+    let open: Vec<(u32, u32, u32)> = []
+    for i in 0..strokes.len() {
+        let (from, to, look) = (strokes[i].from, strokes[i].to, strokes[i].look)
+        while open.len() > 0 && open[open.len() - 1].1 <= from { paint_to(mut out, open[open.len() - 1].1, open[open.len() - 1].2, at); open.truncate(open.len() - 1) }
+        let n = open.len()
+        if n > 0 { paint_to(mut out, from, open[n - 1].2, at) } else { paint_to(mut out, from, 0, at) }
+        let same = n > 0 && open[n - 1].0 == from && open[n - 1].1 == to
+        if same { open.truncate(n - 1) }
+        let m = open.len()
+        let below = if m > 0 { s.looks[open[m - 1].2.to_u64()] } else { Look {} }
+        let l = s.looks[look.to_u64()]
+        let mixed = s.number_of(Look { fg: if l.fg.is_some() { l.fg } else { below.fg }, bg: if l.bg.is_some() { l.bg } else { below.bg }, on: l.on | below.on })
+        open.push((from, if m > 0 { std.num.min(to, open[m - 1].1) } else { to }, mixed))
+    }
+    while open.len() > 0 { paint_to(mut out, open[open.len() - 1].1, open[open.len() - 1].2, at); open.truncate(open.len() - 1) }
+    out
+}
+fn paint_to(mut out: Vec<Paint>, to: u32, look: u32, at: Bit) {
+    let n = out.len()
+    let from = if n > 0 { out[n - 1].to } else { at.from }
+    if to > from { if n > 0 && out[n - 1].look == look { out[n - 1].to = to } else { out.push(Paint { to, look }) } }
+}

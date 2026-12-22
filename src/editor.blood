@@ -12,6 +12,7 @@ pub struct Doc {
     /// The revision on disk.
     pub saved: u64 = 0
     pub lang: str = ""
+    pub syntax: Syntax = Syntax {}
     /// The command that formats it, reading stdin; empty when there is none.
     pub formatter: Vec<str> = []
     pub indent: str = "\t"
@@ -49,6 +50,9 @@ pub struct View {
     pub top_row: u64 = 0
     /// Columns scrolled off to the left, when lines do not wrap.
     pub left: u64 = 0
+    /// The colours of what it shows.
+    pub paint: Vec<Paint> = []
+    pub painted: Option<Painted> = .None
 }
 
 /// What the next key is for, when it is not a command.
@@ -69,6 +73,23 @@ pub struct Options {
     pub trim_spaces: bool = false
     pub trim_newlines: bool = false
     pub final_newline: bool = true
+    pub relative: bool = false
+    pub auto_complete: bool = true
+    pub complete_after: u64 = 2
+    pub complete_ms: u64 = 250
+    pub idle_ms: u64 = 250
+    pub lsp: bool = true
+    pub lsp_messages: bool = true
+    pub lsp_progress: bool = false
+    pub signatures: bool = true
+    pub signature_docs: bool = true
+    pub inlay_hints: bool = false
+    pub snippets: bool = true
+    pub with_declaration: bool = true
+    /// The least serious diagnostics shown after a line, under the cursor's line, and under others.
+    pub end_of_line: u8 = 4
+    pub inline_here: u8 = 0
+    pub inline_other: u8 = 0
     pub shell: Vec<str>
 }
 
@@ -122,8 +143,14 @@ pub struct Editor {
     /// Registers whose macros are being replayed.
     pub replaying: Vec<u32> = []
     pub now_ns: u64 = 0
+    pub langs: Langs = Langs {}
+    pub syntaxes: Syntaxes
+    /// Trees to give back.
+    pub dead_trees: Vec<u64> = []
     pub opts: Options
     pub maps: Keymaps
+    /// What a config file bound to keys: commands and `:` lines.
+    pub bound: Vec<Vec<str>> = []
 }
 
 pub fn default_pairs() -> Vec<(u32, u32)> {
@@ -141,6 +168,7 @@ pub fn Editor.new() -> Editor {
         panes: Pane {}
         opts: Options { pairs: default_pairs(), shell: ["sh", "-c"] }
         maps: Keymaps.standard()
+        syntaxes: Syntaxes.new()
     }
     let doc = e.add_doc(Text.from_str("\n"))
     let id = e.fresh_id()
@@ -218,6 +246,8 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     let id = e.docs[d].id
     let tops: Vec<(u64, u64)> = []
     for v in 0..e.views.len() { if v != e.focus && e.views[v].doc == id { tops.push((v, follow(edits, e.docs[d].text.line_start(e.views[v].top)))) } }
+    // The last edit first, so that each is told in terms of the text it meets.
+    if e.docs[d].syntax.tree != 0 { for i in 0..edits.len() { let x = tree_edit(e.docs[d].text, edits[edits.len() - 1 - i]); e.docs[d].syntax.edits.push(x) } }
     let back = e.docs[d].text.apply(edits)
     for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1
@@ -299,7 +329,7 @@ pub fn Editor.press(mut e: Editor, key: Key) {
         .Run(cmd) => {
             // `Z` stays: each key after it scrolls until Esc.
             if e.keys[0] == (Key { code: 'Z' }) { e.keys.truncate(1) } else { e.keys.clear() }
-            run_command(mut e, cmd)
+            e.run_bound(cmd)
             e.finish_command()
         }
         .More => {}

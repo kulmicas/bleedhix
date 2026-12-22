@@ -61,6 +61,8 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
     let sel = e.sel_of(v)
     let lead = sel.lead().cursor(t)
     let here = t.line_of(lead)
+    let paint = e.views[v].paint.view_of()
+    let q: u64 = 0
     let mate: Option<u64> = if focused { mate_of(t, lead, t.line_start(e.views[v].top), t.line_start(e.views[v].top + a.h)) } else { .None }
     let gutter = a.x - r.x
     let spot = Spot { line: e.views[v].top, row: e.views[v].top_row }
@@ -94,7 +96,8 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
                 let next = if at_end { p + 1 } else { t.next(p) }
                 let wide = if at_end { 1 } else { width_between(t, p, next, col, w.tab) }
                 while k < sel.ranges.len() && sel.ranges[k].to() <= p && !(sel.ranges[k].len() == 0 && sel.ranges[k].head == p) { k += 1 }
-                let st = s.text
+                while q < paint.len() && paint[q].to.to_u64() <= p { q += 1 }
+                let st = if q < paint.len() && !at_end { e.syntaxes.looks[paint[q].look.to_u64()].over(s.text) } else { s.text }
                 let marked = false
                 if k < sel.ranges.len() {
                     let q = sel.ranges[k]
@@ -209,7 +212,7 @@ fn next_keys(e: Editor) -> Vec<str> {
     for x in texts {
         let gap = ""
         for _ in x.0.len()..w + 2 { gap.push(" ") }
-        out.push("${x.0}$gap${if x.1 == NO_CMD { "..." } else { command_help(x.1) }}")
+        out.push("${x.0}$gap${if x.1 == NO_CMD { "..." } else if x.1 >= BOUND { std.text.join(e.bound[(x.1 - BOUND).to_u64()], ", ") } else { command_help(x.1) }}")
     }
     out
 }
@@ -268,7 +271,7 @@ fn put_line(mut g: terminal.Grid, s: Skin, p: Prompt, x: u64, y: u64, w: u64) {
 }
 
 /// Paint everything. Cells that did not change send nothing.
-pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows: u64) {
+pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows: u64) needs { Ts } {
     e.area = Rect { x: 0, y: 0, w: cols, h: rows - std.num.min(rows, 1) }
     terminal.clear_rect(mut g, terminal.rect(0, 0, cols, rows), s.text)
     terminal.set_cursor(mut g, 0, 0, false)
@@ -276,6 +279,11 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
     for v in 0..e.views.len() { e.follow_cursor(v) }
     for p in e.places() {
         let v = e.view_at(p.0) ?? { continue }
+        if e.doc_at(e.views[v].doc) is .Some(d) {
+            let from = e.docs[d].text.line_start(e.views[v].top)
+            let to = e.docs[d].text.line_start(std.num.min(e.views[v].top + p.1.h, e.docs[d].text.line_count()))
+            e.colour(v, Bit { from: from.to_u32(), to: std.num.min(to, from + 200_000).to_u32() })
+        }
         draw_view(mut g, e, s, v, p.1)
         if p.1.x > 0 { terminal.vline(mut g, p.1.x - 1, p.1.y, p.1.h, terminal.Border.Single, s.window.over(s.text)) }
     }

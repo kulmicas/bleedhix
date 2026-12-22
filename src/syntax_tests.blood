@@ -1,0 +1,35 @@
+namespace bx
+
+fn known() -> Langs needs { Ts } {
+    let l = Langs {}
+    l.read(toml.parse(asset("languages.toml") ?? "") catch { toml.Error { .. } => no_table() })
+    l
+}
+
+/// An editor showing `text` in a language, with no files behind it.
+fn showing(lang: str, text: str) -> Editor needs { Ts } {
+    let e = Editor.new()
+    e.langs = known()
+    e.change([Edit { from: 0, to: 1, text: std.bytes.of_str(text) }], .None)
+    e.set_language(e.here(), lang)
+    e
+}
+
+test "every grammar and query file loads" {
+    provide { Ts } {
+        let l = known()
+        assert l.all.len() == 19
+        let s = Syntaxes.new()
+        let bad: Vec<str> = []
+        for i in 0..l.all.len() {
+            for q in 0..3 {
+                let src = query_source(l.all[i].name, QUERY_FILES[q])
+                if s.ready(l, i, q) == src.is_empty() { bad.push("${l.all[i].name} ${QUERY_FILES[q]}") }
+            }
+            // A query that inherits says little itself, so count.
+            if s.grammars[i].queries[HIGHLIGHTS].names.len() < 4 { bad.push("${l.all[i].name} has too few colours") }
+            if s.id_of(i) == 0 { bad.push(l.all[i].name.clone()) }
+        }
+        assert std.text.join(bad, ", ") == ""
+    }
+}

@@ -121,7 +121,7 @@ pub fn Editor.open_file(mut e: Editor, path: str, how: Where, line: u64, col: u6
         id = e.add_doc(Text.from_str("\n"))
         let d = e.docs.len() - 1
         e.docs[d].path = full.clone()
-        e.set_language(d, language_of(full))
+        let lang = e.language_of(full, e.docs[d].text); e.set_language(d, lang)
         if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp_of(full) }
     }
     match how { .Here => {}, .Below => e.split(true), .Right => e.split(false) }
@@ -198,7 +198,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
         true
     } catch { std.sys.IoError { kind, .. } => { e.fail("cannot save $to: ${io_message(kind)}"); false } }
     if !done { return false }
-    if moved && e.docs[d].lang.is_empty() { e.set_language(d, language_of(to)) }
+    if moved && e.docs[d].lang.is_empty() { let lang = e.language_of(to, e.docs[d].text); e.set_language(d, lang) }
     e.docs[d].path = to.clone()
     e.docs[d].stamp = stamp_of(to)
     e.docs[d].saved = e.docs[d].history.at

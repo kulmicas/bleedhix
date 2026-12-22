@@ -35,6 +35,7 @@ pub fn Editor.tick(mut e: Editor) -> u64 { e.ticks += 1; e.ticks }
 /// Drop a document. Views on it go back to what they showed before.
 pub fn Editor.forget(mut e: Editor, id: u64) {
     let d = e.doc_at(id) ?? { return }
+    if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
     take_at(mut e.docs, d)
     for v in 0..e.views.len() {
         let kept: Vec<Jump> = []

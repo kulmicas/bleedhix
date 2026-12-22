@@ -1,0 +1,164 @@
+namespace bx
+
+/// Command numbers from here on are `Editor.bound`'s: what a config file bound to a key.
+pub const BOUND: u32 = 0x10000
+
+/// Where the config lives. hx2's own folder serves until there is one for bx.
+pub fn Editor.config_dir(e: Editor) -> str needs { std.sys.Fs } {
+    let ours = "${e.home}/.config/bleedhex"
+    let theirs = "${e.home}/.config/hx2"
+    if !is_there(ours) && is_there(theirs) { theirs } else { ours }
+}
+
+/// Read the config files. What is wrong or unknown in them is reported, and the rest is used.
+pub fn Editor.load_config(mut e: Editor, file: str) needs { Ts, std.sys.Fs } {
+    let dir = e.config_dir()
+    let bad: Vec<str> = []
+    e.opts = Options { pairs: default_pairs(), shell: ["sh", "-c"] }
+    e.maps = Keymaps.standard()
+    e.bound = []
+    let main = read_toml(if file.is_empty() { "$dir/config.toml" } else { file.clone() }, mut bad)
+    let langs = Langs {}
+    let own = asset("languages.toml") ?? ""
+    langs.read(toml.parse(own) catch { toml.Error { .. } => no_table() })
+    langs.read(read_toml("$dir/languages.toml", mut bad))
+    e.langs = move langs
+    if main is .Table { entries } {
+        for x in entries {
+            match x.key {
+                "theme" => {}
+                "editor" => e.read_options("", x.value, mut bad)
+                "keys" => for m in ["normal", "select", "insert"] { if x.value.get_table(m) is .Some(t) { e.read_keys(m, [], t, mut bad) } }
+                _ => bad.push(x.key.clone())
+            }
+        }
+    }
+    let theme = main.get_str("theme") ?? "aura-dark"
+    if !e.load_theme(theme) { bad.push("theme $theme"); let _ = e.load_theme("aura-dark") }
+    // Languages are known by number, and the numbers may have moved.
+    e.syntaxes.grammars = []
+    for d in 0..e.docs.len() { let name = e.docs[d].lang.clone(); if !name.is_empty() { e.set_language(d, name) } }
+    if !bad.is_empty() { e.fail("config: not understood: ${std.text.join(bad, ", ")}") }
+}
+
+fn no_table() -> toml.Value { toml.Value.Table { entries: [] } }
+
+fn read_toml(path: str, mut bad: Vec<str>) -> toml.Value needs { std.sys.Fs } {
+    if !is_there(path) { return no_table() }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => { bad.push(path.clone()); return no_table() }, std.Malformed { .. } => { bad.push(path.clone()); return no_table() } }
+    toml.parse(text) catch { toml.Error { .. } => { bad.push("$path is not valid TOML"); return no_table() } }
+}
+
+/// Settings by their full name, such as `soft-wrap.enable`.
+fn Editor.read_options(mut e: Editor, under: str, t: toml.Value, mut bad: Vec<str>) {
+    let .Table { entries } = t else { return }
+    for x in entries {
+        let name = "$under${x.key}"
+        if x.value is .Table { .. } { if name != "auto-pairs" && name != "statusline" { e.read_options("$name.", x.value, mut bad); continue } }
+        if !e.set_option(name, x.value) { bad.push(name) }
+    }
+}
+
+/// Change one setting. Answers whether it is one and the value fits.
+pub fn Editor.set_option(mut e: Editor, name: str, v: toml.Value) -> bool {
+    let on: Option<bool> = if v is .Bool { v: b } { .Some(b) } else { .None }
+    let n: Option<u64> = if v is .Int { v: i } { if i >= 0 { .Some(i.to_u64()) } else { .None } } else { .None }
+    let s: Option<str> = if v is .Str { v: t } { .Some(t.clone()) } else { .None }
+    match name {
+        "auto-pairs" => {
+            if on is .Some(b) { e.opts.auto_pairs = b; return true }
+            let .Table { entries } = v else { return false }
+            let pairs: Vec<(u32, u32)> = []
+            for x in entries { if x.value is .Str { v: close } { for a in x.key.chars() { for b in close.chars() { let from: u32 = a; let to: u32 = b; pairs.push((from, to)) } } } }
+            e.opts.pairs = move pairs
+        }
+        "soft-wrap.enable" => e.opts.soft_wrap = on ?? { return false }
+        "auto-format" => e.opts.auto_format = on ?? { return false }
+        "auto-completion" => e.opts.auto_complete = on ?? { return false }
+        "trim-trailing-whitespace" => e.opts.trim_spaces = on ?? { return false }
+        "trim-final-newlines" => e.opts.trim_newlines = on ?? { return false }
+        "insert-final-newline" => e.opts.final_newline = on ?? { return false }
+        "lsp.enable" => e.opts.lsp = on ?? { return false }
+        "lsp.display-messages" => e.opts.lsp_messages = on ?? { return false }
+        "lsp.display-progress-messages" => e.opts.lsp_progress = on ?? { return false }
+        "lsp.auto-signature-help" => e.opts.signatures = on ?? { return false }
+        "lsp.display-signature-help-docs" => e.opts.signature_docs = on ?? { return false }
+        "lsp.display-inlay-hints" => e.opts.inlay_hints = on ?? { return false }
+        "lsp.snippets" => e.opts.snippets = on ?? { return false }
+        "lsp.goto-reference-include-declaration" => e.opts.with_declaration = on ?? { return false }
+        "scrolloff" => e.opts.scrolloff = n ?? { return false }
+        "completion-trigger-len" => e.opts.complete_after = n ?? { return false }
+        "completion-timeout" => e.opts.complete_ms = n ?? { return false }
+        "idle-timeout" => e.opts.idle_ms = n ?? { return false }
+        "line-number" => e.opts.relative = (s ?? { return false }) == "relative"
+        "end-of-line-diagnostics" => e.opts.end_of_line = severity_of(s ?? { return false }) ?? { return false }
+        "inline-diagnostics.cursor-line" => e.opts.inline_here = severity_of(s ?? { return false }) ?? { return false }
+        "inline-diagnostics.other-lines" => e.opts.inline_other = severity_of(s ?? { return false }) ?? { return false }
+        "shell" => {
+            let words: Vec<str> = []
+            let .Array { items } = v else { return false }
+            for x in items { if x is .Str { v: w } { words.push(w.clone()) } }
+            if words.is_empty() { return false }
+            e.opts.shell = move words
+        }
+        _ => return false
+    }
+    true
+}
+
+/// The least serious diagnostics to show: 1 is errors only, 4 is all, 0 is none.
+fn severity_of(s: str) -> Option<u8> {
+    match s { "disable" => .Some(0), "error" => .Some(1), "warning" => .Some(2), "info" => .Some(3), "hint" => .Some(4), _ => .None }
+}
+
+/// Bind keys: a command, a `:` line, or a list of them to run in order.
+fn Editor.read_keys(mut e: Editor, mode: str, before: [Key], t: toml.Value, mut bad: Vec<str>) {
+    let .Table { entries } = t else { return }
+    for x in entries {
+        if x.key == "label" || x.key == "sticky" { continue }
+        let keys = before.to_vec()
+        keys.push(Key.parse(x.key) catch { BadKey { .. } => { bad.push("key ${x.key}"); continue } })
+        if x.value is .Table { .. } { e.read_keys(mode, keys, x.value, mut bad); continue }
+        let steps: Vec<str> = []
+        if x.value is .Str { v } { steps.push(v.clone()) }
+        if x.value is .Array { items } { for i in items { if i is .Str { v } { steps.push(v.clone()) } } }
+        let good = !steps.is_empty()
+        for s in steps { if !s.starts_with(":") && s != "no_op" && find_command(s).is_none() { bad.push(s.clone()); good = false } }
+        if !good { continue }
+        let cmd = BOUND + e.bound.len().to_u32()
+        if steps.len() == 1 { if find_command(steps[0]) is .Some(c) { cmd = c } }
+        if cmd >= BOUND { e.bound.push(move steps) }
+        match mode { "normal" => bind(mut e.maps.normal, keys, cmd), "select" => bind(mut e.maps.select, keys, cmd), _ => bind(mut e.maps.insert, keys, cmd) }
+    }
+}
+
+/// Run what a key is bound to.
+pub fn Editor.run_bound(mut e: Editor, cmd: u32) {
+    if cmd < BOUND { run_command(mut e, cmd); return }
+    for s in e.bound[(cmd - BOUND).to_u64()].clone() {
+        if s.starts_with(":") { let line = s[1..s.len()].clone(); e.run_line(line) } else if find_command(s) is .Some(c) { run_command(mut e, c) }
+    }
+}
+
+/// Use a theme from the config folder's `themes`, or a built-in one.
+pub fn Editor.load_theme(mut e: Editor, name: str) -> bool needs { Ts, std.sys.Fs } {
+    let t = e.read_theme(name, 0) ?? { return false }
+    e.syntaxes.theme = move t
+    e.syntaxes.themes += 1
+    e.syntaxes.looks = [Look {}]
+    true
+}
+
+fn Editor.read_theme(e: Editor, name: str, depth: u64) -> Option<Theme> needs { Ts, std.sys.Fs } {
+    if depth > 5 { return .None }
+    let own = "${e.config_dir()}/themes/$name.toml"
+    let text = ""
+    if is_there(own) { text = std.sys.Fs.read_text(own) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None } }
+    else { text = asset("themes/$name.toml") ?? { return .None } }
+    let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
+    let base = Theme { looks: Map.new() }
+    if doc.get_str("inherits") is .Some(b) { base = e.read_theme(b, depth + 1) ?? { return .None } }
+    .Some(Theme.parse(name, doc, move base))
+}
+
+fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }

@@ -19,12 +19,13 @@ bx DIR                           pick a file in a directory
 """
 
 pub fn main() -> u8 {
-    provide { Sys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
+    provide { Sys, Ts, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
         let e = Editor.new()
         e.home = std.sys.Env.var("HOME") ?? "/"
         e.cwd = working_dir()
         let split: Option<Where> = .None
         let files: Vec<str> = []
+        let config = ""
         let args = std.os.args()
         let i: u64 = 0
         while i < args.len() {
@@ -35,6 +36,7 @@ pub fn main() -> u8 {
                 "--version" | "-V" => { let _ = try std.sys.Stdio.write_out(b"bx 0.1.0\n"); return 0 }
                 "--vsplit" => split = .Some(Where.Right)
                 "--hsplit" => split = .Some(Where.Below)
+                "-c" | "--config" => { if i < args.len() { config = e.full_path(args[i]); i += 1 } }
                 "-w" | "--working-dir" => { if i < args.len() { e.cwd = e.full_path(args[i]); i += 1 } }
                 _ => if a.len() > 1 && a.starts_with("-") && a != "--" { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else if a != "--" { files.push(a) }
             }
@@ -51,15 +53,14 @@ pub fn main() -> u8 {
             let how = if k == 0 { Where.Here } else { split ?? Where.Here }
             e.jobs.push(Job.Open { path: e.full_path(path), how, line, col })
         }
-        let theme = toml.parse(asset("themes/aura-dark.toml") ?? "") catch { toml.Error { .. } => toml.Value.Table { entries: [] } }
-        let skin = Skin.of(Theme.parse("aura-dark", theme, Theme { looks: Map.new() }))
-        run(mut e, skin)
+        e.load_config(config)
+        run(mut e)
         e.exit_code
     }
 }
 
 /// The one loop: wait for keys, programs and time; handle keys first; draw what changed.
-fn run(mut e: Editor, skin: Skin) needs { Sys, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
@@ -71,22 +72,26 @@ fn run(mut e: Editor, skin: Skin) needs { Sys, std.sys.Fs, std.sys.Env, terminal
     let typed = true
     let mouse = Mouse {}
     let gathering = false
+    let skin = Skin.of(e.syntaxes.theme.clone())
+    let themed = e.syntaxes.themes
     work(mut io, mut e)
     while !e.quit {
+        if themed != e.syntaxes.themes { skin = Skin.of(e.syntaxes.theme.clone()); themed = e.syntaxes.themes }
         e.now_ns = std.perf.now_ns()
         if dirty && (typed || e.now_ns - drawn >= FRAME_NS) {
             e.draw(mut u.grid, skin, u.cols.to_u64(), u.rows.to_u64())
             frames += 1
             let n = u.present(frames)
             if !h.show(mut u, n) { break }
-            dirty = false
+            // A parse that ran out of time goes on in the next frame.
+            dirty = e.syntaxes.parsing.is_some()
             typed = false
             drawn = e.now_ns
         }
         let fds = std.os.poll_batch(0, std.os.POLLIN)
         let used: u64 = 1
         for c in io.kids { used = c.watch(mut fds, used) }
-        let nap = if gathering { 0 } else if dirty { 8 } else if used > 1 { 20 } else { NAP_MS }
+        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { 8 } else if used > 1 { 20 } else { NAP_MS }
         let due = u.wait_deadline(0)
         if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
         let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(used), nap) catch { std.os.Errno { .. } => 0 }

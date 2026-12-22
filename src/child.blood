@@ -13,7 +13,6 @@ pub extern service Sys {
     fn wait(pid: i32) -> i32 = "bx_wait";
     fn facts(path: [u8]) -> i32 = "bx_facts";
     fn cwd(mut into: [u8]) -> i64 = "bx_cwd";
-    fn asset(name: [u8], mut into: [u8]) -> i64 = "bx_asset";
     fn dress(from: [u8], to: [u8]) -> i32 = "bx_dress";
 }
 
@@ -110,11 +109,11 @@ pub fn working_dir() -> str needs { Sys } {
 }
 
 /// A file built into the program, from `runtime/`.
-pub fn asset(name: str) -> Option<str> needs { Sys } {
+pub fn asset(name: str) -> Option<str> needs { Ts } {
     let into: Vec<u8> = Vec.filled(1, 0)
-    let n = Sys.asset(std.bytes.of_str(name), mut into)
+    let n = Ts.asset(std.bytes.of_str(name), mut into)
     if n < 0 { return .None }
     let all: Vec<u8> = Vec.filled(n.to_u64(), 0)
-    let _ = Sys.asset(std.bytes.of_str(name), mut all)
+    let _ = Ts.asset(std.bytes.of_str(name), mut all)
     .Some(std.sys.decode_utf8_lossy(all))
 }

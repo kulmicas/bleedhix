@@ -1,8 +1,156 @@
 namespace bx
 
-/// The language of a file, by its name; empty when unknown.
-pub fn language_of(path: str) -> str { "" }
+pub struct Block { pub open: str = "", pub close: str = "" }
 
-pub fn Editor.set_language(mut e: Editor, d: u64, name: str) { e.docs[d].lang = name.clone() }
+/// How to edit a language: which files are in it, its comments, and the programs that help.
+pub struct Lang {
+    pub name: str
+    pub grammar: str
+    pub names: Vec<str> = []
+    pub files: Vec<str> = []
+    pub shebangs: Vec<str> = []
+    pub roots: Vec<str> = []
+    pub comments: Vec<str> = []
+    /// What opens and closes a block comment, or empty.
+    pub block: Block = Block {}
+    pub servers: Vec<str> = []
+    pub formatter: Vec<str> = []
+    pub auto_format: bool = false
+    pub indent: str = "    "
+    pub tab_width: u64 = 4
+    /// Words that, ending a line, indent the next one.
+    pub opens: Vec<str> = []
+}
 
-pub fn language_names() -> Vec<str> { [] }
+/// How to start a language server. `config` is the JSON it is given.
+pub struct Server { pub name: str, pub command: str = "", pub args: Vec<str> = [], pub config: str = "", pub env: Vec<(str, str)> = [] }
+
+pub struct Langs { pub all: Vec<Lang> = [], pub servers: Vec<Server> = [] }
+
+priv fn words_in(v: toml.Value, key: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    if v.get_str(key) is .Some(s) { return .Some([s.clone()]) }
+    for x in v.get_array(key) ?? { return .None } {
+        if x is .Str { v } { out.push(v.clone()) }
+        // hx2 also allows `{ glob = "..." }`, of which the last part is the file's name.
+        if x.get_str("glob") is .Some(g) { out.push((std.path.file_name(g) ?? g).clone()) }
+    }
+    .Some(out)
+}
+
+/// Add what a `languages.toml` says. Later files win, field by field.
+pub fn Langs.read(mut l: Langs, doc: toml.Value) {
+    if doc.get_table("language-server") is .Some(t) {
+        if t is .Table { entries } { for x in entries {
+            let at = l.servers.len()
+            for i in 0..l.servers.len() { if l.servers[i].name == x.key { at = i } }
+            if at == l.servers.len() { l.servers.push(Server { name: x.key.clone() }) }
+            if x.value.get_str("command") is .Some(s) { l.servers[at].command = s; l.servers[at].args = [] }
+            if words_in(x.value, "args") is .Some(a) { l.servers[at].args = a }
+            if x.value.get_table("config") is .Some(c) { l.servers[at].config = merge_json(l.servers[at].config, c) }
+            if x.value.get_table("environment") is .Some(v) { if v is .Table { entries: vars } { for q in vars { if q.value is .Str { v: s } { l.servers[at].env.push((q.key.clone(), s.clone())) } } } }
+        } }
+    }
+    for x in doc.get_array("language") ?? [] {
+        let name = x.get_str("name") ?? { continue }
+        let at = l.all.len()
+        for i in 0..l.all.len() { if l.all[i].name == name { at = i } }
+        if at == l.all.len() { l.all.push(Lang { name: name.clone(), grammar: name.clone() }) }
+        if x.get_str("grammar") is .Some(s) { l.all[at].grammar = s }
+        if words_in(x, "names") is .Some(w) { l.all[at].names = w }
+        if words_in(x, "file-types") is .Some(w) { l.all[at].files = w }
+        if words_in(x, "shebangs") is .Some(w) { l.all[at].shebangs = w }
+        if words_in(x, "roots") is .Some(w) { l.all[at].roots = w }
+        if words_in(x, "comment-token") is .Some(w) { l.all[at].comments = w }
+        if words_in(x, "comment-tokens") is .Some(w) { l.all[at].comments = w }
+        if words_in(x, "opens") is .Some(w) { l.all[at].opens = w }
+        if x.get_table("block-comment-tokens") is .Some(b) { l.all[at].block = Block { open: b.get_str("start") ?? "", close: b.get_str("end") ?? "" } }
+        if x.get_array("language-servers") is .Some(list) {
+            let names: Vec<str> = []
+            for s in list { if s is .Str { v } { names.push(v.clone()) } else if s.get_str("name") is .Some(n) { names.push(n) } }
+            l.all[at].servers = move names
+        }
+        if x.get_table("formatter") is .Some(f) {
+            let cmd: Vec<str> = [f.get_str("command") ?? ""]
+            for a in words_in(f, "args") ?? [] { cmd.push(a.clone()) }
+            l.all[at].formatter = move cmd
+        }
+        if x.get_bool("auto-format") is .Some(b) { l.all[at].auto_format = b }
+        if x.get_table("indent") is .Some(i) {
+            if i.get_str("unit") is .Some(u) { l.all[at].indent = u }
+            if i.get_int("tab-width") is .Some(n) && n > 0 { l.all[at].tab_width = n.to_u64() }
+        }
+    }
+}
+
+/// Lay a table over JSON we already have: tables join, anything else is replaced.
+priv fn merge_json(have: str, more: toml.Value) -> str {
+    let new = toml.encode_json(more, false)
+    if have.is_empty() { return new }
+    let base = std.json.Value.parse(have) catch { std.json.Bad { .. } => return new }
+    let top = std.json.Value.parse(new) catch { std.json.Bad { .. } => return have.clone() }
+    join_json(base, top).encode()
+}
+
+pub fn Langs.find(l: Langs, name: str) -> Option<u64> {
+    for i in 0..l.all.len() { if l.all[i].name == name { return .Some(i) } }
+    let low = std.text.lower(name)
+    for i in 0..l.all.len() { if l.all[i].name == low || l.all[i].names.contains(low) { return .Some(i) } }
+    .None
+}
+
+/// The language of a file, by its name, its extension, or the program its first line names.
+pub fn Langs.of_file(l: Langs, path: str, first: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    for x in l.all { if x.files.contains(name) { return x.name.clone() } }
+    // The longest extension wins: `a.d.ts` is tried as `d.ts`, then `ts`.
+    for i in 0..name.len() {
+        if name.byte(i) != '.' { continue }
+        let ext = name[i + 1..name.len()].clone()
+        for x in l.all { if x.files.contains(ext) { return x.name.clone() } }
+    }
+    if first.starts_with("#!") {
+        for w in first[2..first.len()].clone().split(" ") {
+            let prog = std.path.file_name(w) ?? w.clone()
+            for x in l.all { if x.shebangs.contains(prog) { return x.name.clone() } }
+        }
+    }
+    ""
+}
+
+pub fn Editor.language_of(e: Editor, path: str, t: Text) -> str {
+    if t.line_count() == 0 { return e.langs.of_file(path, "") }
+    let end = std.num.min(t.line_end(0), 200)
+    e.langs.of_file(path, std.sys.decode_utf8_lossy(t.bytes.view_range(0, end).to_vec()))
+}
+
+/// Set what language a document is in, with all that follows from it.
+pub fn Editor.set_language(mut e: Editor, d: u64, name: str) {
+    e.docs[d].lang = name.clone()
+    if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
+    e.docs[d].syntax = Syntax {}
+    e.docs[d].formatter = []
+    let i = e.langs.find(name) ?? { return }
+    e.docs[d].lang = e.langs.all[i].name.clone()
+    if e.langs.all[i].auto_format { e.docs[d].formatter = e.langs.all[i].formatter.clone() }
+    e.docs[d].syntax = Syntax { lang: i }
+}
+
+/// The language of the document in view.
+pub fn Editor.lang(e: Editor) -> Lang {
+    let i = e.docs[e.here()].syntax.lang
+    if i < e.langs.all.len() { e.langs.all[i].clone() } else { Lang { name: "", grammar: "" } }
+}
+
+pub fn Langs.names(l: Langs) -> Vec<str> { l.all.map({ x => x.name.clone() }) }
+
+/// Two JSON values as one: objects join, and otherwise the second wins.
+pub fn join_json(a: std.json.Value, b: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = a else { return b.clone() }
+    let .Object { keys: more, values: news } = b else { return b.clone() }
+    let k: Vec<str> = []
+    let v: Vec<std.json.Value> = []
+    for i in 0..keys.len() { k.push(keys[i].clone()); v.push(if b.get_view(keys[i]) is .Some(x) { join_json(values[i], x) } else { values[i].clone() }) }
+    for i in 0..more.len() { if !k.contains(more[i]) { k.push(more[i].clone()); v.push(news[i].clone()) } }
+    std.json.Value.Object { keys: k.items, values: v.items }
+}

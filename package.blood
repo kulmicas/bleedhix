@@ -3,7 +3,47 @@ Package {
     entry: "bx.main"
     ffi: Ffi {
         symbols: ["bx_*"]
-        common: Link { c_sources: ["src/c/sys.c", "src/c/assets.c"], c_flags: ["-O2", "-std=gnu17"], include_dirs: ["runtime"], lib_dirs: [], libs: [] }
+        common: Link { 
+            c_sources: [
+                "src/c/sys.c",
+                "src/c/assets.c",
+                "src/c/syntax.c",
+                "vendor/tree-sitter/src/lib.c",
+                "vendor/grammars/bash/parser.c",
+                "vendor/grammars/bash/scanner.c",
+                "vendor/grammars/blood/parser.c",
+                "vendor/grammars/blood/scanner.c",
+                "vendor/grammars/c/parser.c",
+                "vendor/grammars/cpp/parser.c",
+                "vendor/grammars/cpp/scanner.c",
+                "vendor/grammars/css/parser.c",
+                "vendor/grammars/css/scanner.c",
+                "vendor/grammars/go/parser.c",
+                "vendor/grammars/html/parser.c",
+                "vendor/grammars/html/scanner.c",
+                "vendor/grammars/javascript/parser.c",
+                "vendor/grammars/javascript/scanner.c",
+                "vendor/grammars/json/parser.c",
+                "vendor/grammars/lua/parser.c",
+                "vendor/grammars/lua/scanner.c",
+                "vendor/grammars/markdown/parser.c",
+                "vendor/grammars/markdown/scanner.c",
+                "vendor/grammars/markdown_inline/parser.c",
+                "vendor/grammars/markdown_inline/scanner.c",
+                "vendor/grammars/python/parser.c",
+                "vendor/grammars/python/scanner.c",
+                "vendor/grammars/rust/parser.c",
+                "vendor/grammars/rust/scanner.c",
+                "vendor/grammars/toml/parser.c",
+                "vendor/grammars/toml/scanner.c",
+                "vendor/grammars/tsx/parser.c",
+                "vendor/grammars/tsx/scanner.c",
+                "vendor/grammars/typescript/parser.c",
+                "vendor/grammars/typescript/scanner.c",
+                "vendor/grammars/yaml/parser.c",
+                "vendor/grammars/yaml/scanner.cc",
+            ],
+            c_flags: ["-O2"], include_dirs: ["runtime", "vendor/tree-sitter/include", "vendor/tree-sitter/src"], lib_dirs: [], libs: [] }
     }
     deps: [Dep { name: "regex", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
 }

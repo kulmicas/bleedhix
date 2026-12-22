@@ -207,6 +207,7 @@ pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     }
     e.docs[d].path = to.clone()
     e.docs[d].stamp = stamp_of(to)
-    e.set_language(d, language_of(to))
+    let lang = e.language_of(to, e.docs[d].text)
+    e.set_language(d, lang)
     true
 }

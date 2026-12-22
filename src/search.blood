@@ -20,6 +20,12 @@ pub fn Regex.new(pattern: str) -> Regex fails { regex.Refused } {
     Regex { m: move m, ordered: move ordered, spare: move spare }
 }
 
+/// Exactly this pattern, or nothing when it is not one.
+pub fn Regex.exact(pattern: str) -> Option<Regex> {
+    let m = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch { regex.Refused { .. } => return .None }
+    .Some(Regex { m: move m, ordered: .None, spare: .None })
+}
+
 /// The first match at or after `from`.
 pub fn Regex.find(mut r: Regex, d: [u8], from: u64) -> Option<(u64, u64)> {
     let hit = r.m.find_bytes_at(d, from) ?? { return .None }

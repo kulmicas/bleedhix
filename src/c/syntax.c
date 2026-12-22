@@ -1,0 +1,225 @@
+// The tree-sitter calls Bleedhex makes. Trees are pointers the editor keeps as numbers; nodes
+// never cross over, only byte ranges do.
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <tree_sitter/api.h>
+
+#define LANGUAGES(X) X(bash) X(blood) X(c) X(cpp) X(css) X(go) X(html) X(javascript) X(json) X(lua) \
+  X(markdown) X(markdown_inline) X(python) X(rust) X(toml) X(tsx) X(typescript) X(yaml)
+#define DECLARE(n) const TSLanguage *tree_sitter_##n(void);
+LANGUAGES(DECLARE)
+
+typedef struct { uint32_t from, to; } BxSpan;
+typedef struct { const char *text; uint32_t len; struct timespec end; } BxSource;
+
+// A built-in grammar, or NULL.
+const TSLanguage *bx_language(const char *name, size_t n) {
+#define MATCH(l) if (n == sizeof #l - 1 && !memcmp(name, #l, n)) return tree_sitter_##l();
+  LANGUAGES(MATCH)
+  return NULL;
+}
+
+static const char *read_source(void *p, uint32_t at, TSPoint pt, uint32_t *n) {
+  BxSource *s = p;
+  (void)pt;
+  *n = at < s->len ? s->len - at : 0;
+  return at < s->len ? s->text + at : "";
+}
+static bool out_of_time(TSParseState *p) {
+  BxSource *s = p->payload;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec > s->end.tv_sec || (now.tv_sec == s->end.tv_sec && now.tv_nsec > s->end.tv_nsec);
+}
+
+TSParser *bx_parser(void) { return ts_parser_new(); }
+
+// Parse the text, or the given ranges of it. NULL when `budget_us` ran out: call again with the
+// same text to go on. `fresh` drops what an unfinished call left.
+TSTree *bx_parse(TSParser *p, const TSLanguage *l, const TSTree *old, const char *text, size_t len,
+                 const BxSpan *parts, size_t n, uint64_t budget_us, bool fresh) {
+  if (fresh) ts_parser_reset(p);
+  if (ts_parser_language(p) != l && !ts_parser_set_language(p, l)) return NULL;
+  TSRange *r = n ? calloc(n, sizeof *r) : NULL;
+  uint32_t at = 0, row = 0, line = 0;
+  for (size_t i = 0; i < n; i++) {
+    for (int end = 0; end < 2; end++) {
+      uint32_t to = end ? parts[i].to : parts[i].from;
+      for (; at < to && at < len; at++) if (text[at] == '\n') { row++; line = at + 1; }
+      TSPoint pt = {row, at - line};
+      if (end) { r[i].end_byte = to; r[i].end_point = pt; } else { r[i].start_byte = to; r[i].start_point = pt; }
+    }
+  }
+  bool good = ts_parser_set_included_ranges(p, r, (uint32_t)n);
+  free(r);
+  if (!good) return NULL;
+  BxSource s = {text, (uint32_t)len, {0, 0}};
+  clock_gettime(CLOCK_MONOTONIC, &s.end);
+  s.end.tv_sec += (time_t)(budget_us / 1000000);
+  s.end.tv_nsec += (long)(budget_us % 1000000) * 1000;
+  if (s.end.tv_nsec >= 1000000000) { s.end.tv_sec++; s.end.tv_nsec -= 1000000000; }
+  TSInput in = {&s, read_source, TSInputEncodingUTF8, NULL};
+  TSParseOptions o = {&s, budget_us ? out_of_time : NULL};
+  return ts_parser_parse_with_options(p, old, in, o);
+}
+
+void bx_tree_delete(TSTree *t) { ts_tree_delete(t); }
+void bx_tree_edit(TSTree *t, TSInputEdit e) { ts_tree_edit(t, &e); }
+
+TSQuery *bx_query_new(const TSLanguage *l, const char *src, size_t n, uint32_t *at) {
+  TSQueryError e;
+  return ts_query_new(l, src, (uint32_t)n, at, &e);
+}
+
+static size_t say(char *out, size_t room, size_t at, const char *s, size_t n) {
+  if (at + n <= room) memcpy(out + at, s, n);
+  return at + n;
+}
+// A query's capture names, one per line, then a line per predicate: the pattern's number and
+// its words, each after a tab, `@` before captures and `=` before strings. Returns the size.
+size_t bx_query_text(const TSQuery *q, char *out, size_t room) {
+  size_t at = 0;
+  uint32_t n;
+  for (uint32_t i = 0; i < ts_query_capture_count(q); i++) {
+    const char *s = ts_query_capture_name_for_id(q, i, &n);
+    at = say(out, room, at, s, n);
+    at = say(out, room, at, "\n", 1);
+  }
+  for (uint32_t p = 0; p < ts_query_pattern_count(q); p++) {
+    uint32_t steps;
+    const TSQueryPredicateStep *s = ts_query_predicates_for_pattern(q, p, &steps);
+    for (uint32_t i = 0; i < steps; i++) {
+      if (i == 0 || s[i - 1].type == TSQueryPredicateStepTypeDone) {
+        char num[12];
+        int k = 0, v = (int)p;
+        do { num[11 - k++] = (char)('0' + v % 10); v /= 10; } while (v);
+        at = say(out, room, at, "\t", 1);
+        at = say(out, room, at, num + 12 - k, (size_t)k);
+      }
+      if (s[i].type == TSQueryPredicateStepTypeDone) { at = say(out, room, at, "\n", 1); continue; }
+      bool cap = s[i].type == TSQueryPredicateStepTypeCapture;
+      const char *w = cap ? ts_query_capture_name_for_id(q, s[i].value_id, &n) : ts_query_string_value_for_id(q, s[i].value_id, &n);
+      at = say(out, room, at, cap ? "\t@" : "\t=", 2);
+      // Keep words on one line.
+      for (uint32_t j = 0; j < n; j++) at = w[j] == '\n' ? say(out, room, at, "\x01", 1) : w[j] == '\t' ? say(out, room, at, "\x02", 1) : say(out, room, at, w + j, 1);
+    }
+  }
+  return at;
+}
+
+// Every match that touches from..to: pattern, number of captures, then for each capture its
+// name's index, start, end and the node's kind. Returns how many numbers that is.
+size_t bx_matches(const TSQuery *q, const TSTree *t, uint32_t from, uint32_t to, uint32_t *out, size_t room) {
+  static TSQueryCursor *c;
+  if (!c) { c = ts_query_cursor_new(); ts_query_cursor_set_match_limit(c, 256); }
+  ts_query_cursor_set_byte_range(c, from, to);
+  ts_query_cursor_exec(c, q, ts_tree_root_node(t));
+  size_t at = 0;
+  TSQueryMatch m;
+  while (ts_query_cursor_next_match(c, &m)) {
+    if (at + 2 + 4u * m.capture_count <= room) {
+      uint32_t *o = out + at;
+      *o++ = m.pattern_index;
+      *o++ = m.capture_count;
+      for (int i = 0; i < m.capture_count; i++) {
+        TSNode n = m.captures[i].node;
+        *o++ = m.captures[i].index;
+        *o++ = ts_node_start_byte(n);
+        *o++ = ts_node_end_byte(n);
+        *o++ = ts_node_symbol(n);
+      }
+    }
+    at += 2 + 4u * m.capture_count;
+  }
+  return at;
+}
+
+static TSNode node_at(const TSTree *t, uint32_t a, uint32_t b) {
+  TSNode n = ts_node_descendant_for_byte_range(ts_tree_root_node(t), a, b);
+  return ts_node_is_null(n) ? ts_tree_root_node(t) : n;
+}
+static BxSpan span(TSNode n) { return (BxSpan){ts_node_start_byte(n), ts_node_end_byte(n)}; }
+
+enum { EXPAND, FIRST_CHILD, NEXT, PREVIOUS, NAMED, NAMED_PARENT };
+// From the smallest node around a..b to another one.
+void bx_step(const TSTree *t, uint32_t a, uint32_t b, int how, BxSpan *out) {
+  TSNode n = node_at(t, a, b), up;
+  *out = (BxSpan){a, b};
+  switch (how) {
+  case EXPAND:
+    while (ts_node_start_byte(n) == a && ts_node_end_byte(n) == b && !ts_node_is_null(up = ts_node_parent(n))) n = up;
+    break;
+  case FIRST_CHILD: if (ts_node_child_count(n)) n = ts_node_child(n, 0); break;
+  case NEXT: case PREVIOUS:
+    for (;;) {
+      TSNode s = how == NEXT ? ts_node_next_sibling(n) : ts_node_prev_sibling(n);
+      if (!ts_node_is_null(s)) { n = s; break; }
+      if (ts_node_is_null(up = ts_node_parent(n))) break;
+      n = up;
+    }
+    break;
+  default:
+    n = ts_node_named_descendant_for_byte_range(ts_tree_root_node(t), a, b);
+    if (ts_node_is_null(n)) return;
+    if (how == NAMED_PARENT) {
+      uint32_t from = ts_node_start_byte(n);
+      while ((ts_node_start_byte(n) == from || !ts_node_is_named(n)) && !ts_node_is_null(up = ts_node_parent(n))) n = up;
+    }
+  }
+  *out = span(n);
+}
+
+// The named children of the node at a..b, or of its nearest parent with several. Returns how many.
+size_t bx_children(const TSTree *t, uint32_t a, uint32_t b, bool siblings, BxSpan *out, size_t room) {
+  TSNode n = node_at(t, a, b), up;
+  if (siblings) do {
+    if (ts_node_is_null(up = ts_node_parent(n))) return 0;
+    n = up;
+  } while (ts_node_child_count(n) < 2);
+  size_t k = 0;
+  for (uint32_t i = 0; i < ts_node_named_child_count(n); i++, k++) if (k < room) out[k] = span(ts_node_named_child(n, i));
+  return k;
+}
+
+// What is left of a..b, a node of kind `symbol`, without its children, or its named ones only.
+size_t bx_gaps(const TSTree *t, uint32_t a, uint32_t b, uint32_t symbol, bool named, BxSpan *out, size_t room) {
+  TSNode n = node_at(t, a, b), up;
+  while (ts_node_symbol(n) != symbol && !ts_node_is_null(up = ts_node_parent(n)) && ts_node_start_byte(up) == a && ts_node_end_byte(up) == b) n = up;
+  size_t k = 0;
+  uint32_t at = a;
+  for (uint32_t i = 0; i < ts_node_child_count(n); i++) {
+    TSNode c = ts_node_child(n, i);
+    if (named && !ts_node_is_named(c)) continue;
+    if (ts_node_start_byte(c) > at) { if (k < room) out[k] = (BxSpan){at, ts_node_start_byte(c)}; k++; }
+    if (ts_node_end_byte(c) > at) at = ts_node_end_byte(c);
+  }
+  if (at < b) { if (k < room) out[k] = (BxSpan){at, b}; k++; }
+  return k;
+}
+
+static char partner(char c) {
+  switch (c) { case '(': return ')'; case '[': return ']'; case '{': return '}'; case '"': case '\'': case '`': return c; default: return 0; }
+}
+// The innermost brackets or quotes around the byte at `at`, or with `on` the pair it is part of.
+// They are found among each parent's children, so ones inside strings and comments do not count.
+bool bx_pair(const TSTree *t, const char *text, size_t len, uint32_t at, bool on, BxSpan *out) {
+  for (TSNode n = node_at(t, at, at); !ts_node_is_null(n); n = ts_node_parent(n)) {
+    uint32_t stack[256], depth = 0, kids = ts_node_child_count(n);
+    BxSpan whole = span(n);
+    // A string that is one token.
+    if (!kids && whole.to - whole.from > 1 && whole.to <= len && strchr("\"'`", text[whole.from]) && text[whole.from] && text[whole.to - 1] == text[whole.from])
+      if (!on || at == whole.from || at == whole.to - 1) { *out = (BxSpan){whole.from, whole.to - 1}; return true; }
+    for (uint32_t i = 0; i < kids; i++) {
+      BxSpan s = span(ts_node_child(n, i));
+      if (s.to - s.from != 1 || s.from >= len) continue;
+      if (depth && partner(text[stack[depth - 1]]) == text[s.from]) {
+        uint32_t open = stack[--depth];
+        if (on ? open == at || s.from == at : open <= at && at <= s.from) { *out = (BxSpan){open, s.from}; return true; }
+      } else if (partner(text[s.from]) && depth < 256) stack[depth++] = s.from;
+    }
+  }
+  return false;
+}
