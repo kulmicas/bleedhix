@@ -112,3 +112,35 @@ every constant and struct. hx2 copies them by hand into 934 lines of Rust.
 - Emoji made of several characters need mode 2027, which ghostty leaves off.
 - Remove debug symbols before vendoring: 12.5 MB becomes 2.8 MB and still links.
 - Open: the Linux libraries must be built with Zig 0.17. Only macOS is ready.
+
+## 5. Concurrency: one thread, one `poll`
+
+The loop waits on the keyboard and every child at once. Keys are handled
+first. Each other source gets one read of at most 64 KB per turn, then keys
+are checked again. Output redraws at most every 8 ms; a key redraws at once.
+Writes to children never block: they queue. There are no locks or threads.
+
+Time from writing a key to a pty until its finished frame comes back, 400 keys:
+
+| Load | Median | p99 | Max |
+| --- | --- | --- | --- |
+| None | 0.29 ms | 0.80 ms | 1.1 ms |
+| Language server that never reads; 1.6 MB queued | 0.30 ms | 0.95 ms | 1.5 ms |
+| Build printing 9.3 GB during the run | 0.07 ms | 0.12 ms | 0.2 ms |
+| Terminal flood through ghostty, 84 MB | 0.07 ms | 0.26 ms | 1.3 ms |
+| All three, two runs | 0.08 ms | 0.29-0.35 ms | 2.0, 17.9 ms |
+
+The 17.9 ms is one key in 800; its cause is unknown. Idle is slower than
+loaded, probably because the CPU has gone to sleep between keys.
+
+Anything slow that is not I/O (walking a tree, searching files, parsing a huge
+file) must run in slices or on a worker, or it blocks this loop.
+
+## Where Blood gets in the way
+
+- `std.sys.IoChild` does not expose its descriptors, so one thread cannot wait
+  on several children: `let c = spawn_io(..)?` gives nothing to pass to `poll`.
+  A 60-line C file starts children instead. It does not change the design.
+- `blood check` refuses `provide { std.sys.Host }` in any function but the
+  package's entry, so a package has one program. The keystroke test runner is
+  therefore a mode of `bx`, not a second binary.
