@@ -12,13 +12,26 @@ pub struct Doc {
     /// The revision on disk.
     pub saved: u64 = 0
     pub lang: str = ""
+    /// The command that formats it, reading stdin; empty when there is none.
+    pub formatter: Vec<str> = []
     pub indent: str = "\t"
     pub crlf: bool = false
     /// Each view's selections, kept while the view shows something else.
     pub sels: Vec<(u64, Sel)> = []
     /// Goes up with every change.
     pub version: u64 = 0
+    /// The file as we last read or wrote it, to notice when another program changes it.
+    pub stamp: Option<Stamp> = .None
+    /// Whether the file starts with a byte order mark, which is kept but not shown.
+    pub bom: bool = false
+    /// When it was last shown and last changed, in `Editor.ticks`.
+    pub seen: u64 = 0
+    pub changed_at: u64 = 0
 }
+
+/// Enough about a file to tell whether it is still the one we knew.
+@derive(Copy, Eq)
+pub struct Stamp { pub size: u64, pub modified_ns: i64, pub inode: u64 }
 
 pub struct Jump { pub doc: u64, pub sel: Sel }
 
@@ -31,6 +44,9 @@ pub struct View {
     /// Columns that up and down aim for, good while the selection is still `goal_sel`.
     pub goals: Vec<u64> = []
     pub goal_sel: Sel
+    /// The first line on screen, and how many of its wrapped rows are above the screen.
+    pub top: u64 = 0
+    pub top_row: u64 = 0
 }
 
 /// What the next key is for, when it is not a command.
@@ -41,7 +57,16 @@ pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace,
 @derive(Copy, Eq)
 pub struct Find { pub key: Key, pub till: bool, pub back: bool, pub extend: bool, pub count: u64 }
 
-pub struct Options { pub auto_pairs: bool = true, pub pairs: Vec<(u32, u32)>, pub tab_width: u64 = 4 }
+pub struct Options {
+    pub auto_pairs: bool = true
+    pub pairs: Vec<(u32, u32)>
+    pub tab_width: u64 = 4
+    pub auto_format: bool = true
+    pub trim_spaces: bool = false
+    pub trim_newlines: bool = false
+    pub final_newline: bool = true
+    pub shell: Vec<str>
+}
 
 pub struct Editor {
     pub docs: Vec<Doc>
@@ -63,6 +88,31 @@ pub struct Editor {
     pub status: str = ""
     pub failed: bool = false
     pub quit: bool = false
+    pub exit_code: u8 = 0
+    pub prompt: Option<Prompt> = .None
+    /// Earlier lines of each prompt, by its register.
+    pub past: Map<u32, Vec<str>>
+    pub jobs: Vec<Job> = []
+    /// What `%sh{..}` commands printed, while a line waits to run.
+    pub outputs: Map<str, str>
+    /// Text shown in a box until the next key.
+    pub info: str = ""
+    pub listing: Listing
+    pub want_dir: str = ""
+    pub panes: Pane
+    pub area: Rect = Rect { x: 0, y: 0, w: 120, h: 40 }
+    pub cwd: str = "/"
+    pub home: str = "/"
+    pub ticks: u64 = 0
+    /// The version of the document a formatter is working on.
+    pub formatting: u64 = 0
+    /// Keys still to handle, the next one last.
+    pub todo: Vec<Key> = []
+    /// The register a macro is recorded into, and its keys so far.
+    pub recording: Option<u32> = .None
+    pub macro: Vec<Key> = []
+    /// Registers whose macros are being replayed.
+    pub replaying: Vec<u32> = []
     pub now_ns: u64 = 0
     pub opts: Options
     pub maps: Keymaps
@@ -77,11 +127,16 @@ pub fn Editor.new() -> Editor {
         docs: []
         views: []
         regs: Map.new()
-        opts: Options { pairs: default_pairs() }
+        past: Map.new()
+        outputs: Map.new()
+        listing: Listing { dir: "", names: [] }
+        panes: Pane {}
+        opts: Options { pairs: default_pairs(), shell: ["sh", "-c"] }
         maps: Keymaps.standard()
     }
     let doc = e.add_doc(Text.from_str("\n"))
     let id = e.fresh_id()
+    e.panes.view = id
     e.views.push(View { id, doc, goal_sel: Sel.one(Range.at(0)) })
     e.set_sel(Sel.one(Range { anchor: 0, head: 1 }))
     e
@@ -127,22 +182,33 @@ pub fn Editor.map_sel(mut e: Editor, f: (Text, Range) -> Range) {
     e.set_sel(next)
 }
 
-/// Change the focused document: the one way text changes. Selections and jumps everywhere
-/// follow, unless `sel` says where this view's go.
+/// Change the focused document. Selections and jumps everywhere follow, unless `sel` says
+/// where this view's go.
 pub fn Editor.change(mut e: Editor, move edits: Vec<Edit>, sel: Option<Sel>) {
-    if edits.is_empty() { if sel is .Some(s) { e.set_sel(s) }; return }
-    let before = e.sel()
-    let back = e.apply(edits)
     let d = e.here()
-    e.docs[d].history.record(Step { edits: move edits, back: move back }, before)
+    e.change_doc(d, move edits)
     if sel is .Some(s) { e.set_sel(s) }
 }
 
-/// Change the text without recording it, as undo does.
-priv fn Editor.apply(mut e: Editor, edits: Vec<Edit>) -> Vec<Edit> {
-    let d = e.here()
+/// The one way text changes, undo aside.
+pub fn Editor.change_doc(mut e: Editor, d: u64, move edits: Vec<Edit>) {
+    if edits.is_empty() { return }
+    let before = e.sel_in(d)
+    let back = e.apply(d, edits)
+    e.docs[d].history.record(Step { edits: move edits, back: move back }, before)
+}
+
+/// The selections that stand for a document in its history: the focused view's, or any view's.
+priv fn Editor.sel_in(e: Editor, d: u64) -> Sel {
+    if d == e.here() { return e.sel() }
+    if e.docs[d].sels.is_empty() { Sel.one(Range.at(0)) } else { e.docs[d].sels[0].1.clone() }
+}
+
+/// Change the text without recording it.
+priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     let back = e.docs[d].text.apply(edits)
     e.docs[d].version += 1
+    e.docs[d].changed_at = e.tick()
     for i in 0..e.docs[d].sels.len() {
         e.docs[d].sels[i].1 = e.docs[d].sels[i].1.moved(edits).whole(e.docs[d].text)
     }
@@ -158,11 +224,8 @@ priv fn Editor.apply(mut e: Editor, edits: Vec<Edit>) -> Vec<Edit> {
 }
 
 /// End the undo step being built.
-pub fn Editor.checkpoint(mut e: Editor) {
-    let sel = e.sel()
-    let d = e.here()
-    e.docs[d].history.commit(sel, e.now_ns)
-}
+pub fn Editor.checkpoint(mut e: Editor) { let d = e.here(); e.checkpoint_doc(d) }
+pub fn Editor.checkpoint_doc(mut e: Editor, d: u64) { let sel = e.sel_in(d); e.docs[d].history.commit(sel, e.now_ns) }
 
 pub fn Editor.go_to_revision(mut e: Editor, to: u64) {
     e.checkpoint()
@@ -172,7 +235,7 @@ pub fn Editor.go_to_revision(mut e: Editor, to: u64) {
         for i in 0..n {
             let edits = if hop.undo { copy_edits(e.docs[d].history.revs[hop.rev].steps[n - 1 - i].back) }
                 else { copy_edits(e.docs[d].history.revs[hop.rev].steps[i].edits) }
-            let _ = e.apply(edits)
+            let _ = e.apply(d, edits)
         }
         let sel = if hop.undo { e.docs[d].history.revs[hop.rev].before.clone() } else { e.docs[d].history.revs[hop.rev].after.clone() }
         e.set_sel(sel)
@@ -191,9 +254,28 @@ pub fn Editor.say(mut e: Editor, text: str) { e.status = text.clone(); e.failed 
 
 pub fn Editor.times(e: Editor) -> u64 { std.num.max(e.count, 1) }
 
+/// Take a key the user pressed. `run_todo` handles it once nothing before it is unfinished.
+pub fn Editor.type_key(mut e: Editor, key: Key) {
+    if e.recording.is_some() && e.todo.is_empty() { e.macro.push(key) }
+    put_at(mut e.todo, 0, key)
+}
+
+/// Handle waiting keys until there are none, or one asks for work outside the editor.
+pub fn Editor.run_todo(mut e: Editor) {
+    while e.jobs.is_empty() && !e.quit {
+        let key = e.todo.pop() catch { NotFound { .. } => return }
+        if key.code == MACRO_END { let _ = e.replaying.pop() ?? 0; continue }
+        e.press(key)
+    }
+}
+/// Marks the end of a macro among the waiting keys.
+pub const MACRO_END: u32 = 0x1f0000
+
 /// Handle one key.
 pub fn Editor.press(mut e: Editor, key: Key) {
+    e.info = ""
     if e.wait != Wait.Nothing { e.take_key(key); return }
+    if e.prompt.is_some() { e.prompt_key(key); return }
     if e.mode != Mode.Insert && e.keys.is_empty() && key.mods == 0 {
         if key.code >= '1' && key.code <= '9' || key.code == '0' && e.count > 0 {
             e.count = std.num.min(e.count * 10 + (key.code - '0').to_u64(), 100_000_000)
@@ -218,8 +300,8 @@ pub fn Editor.press(mut e: Editor, key: Key) {
     }
 }
 
-priv fn Editor.finish_command(mut e: Editor) {
-    if e.wait != Wait.Nothing { return }
+pub fn Editor.finish_command(mut e: Editor) {
+    if e.wait != Wait.Nothing || e.prompt.is_some() { return }
     e.count = 0
     e.register = 0
     // Insert mode is one undo step, closed on the way out.
@@ -230,6 +312,12 @@ priv fn Editor.take_key(mut e: Editor, key: Key) {
     let wait = e.wait
     e.wait = Wait.Nothing
     if key.code == KEY_ESC { e.finish_command(); return }
+    if e.prompt is .Some(p) {
+        // `C-r` in a prompt.
+        let values = e.reg(key.code)
+        if !values.is_empty() { let q = p.clone(); q.put(std.sys.decode_utf8_lossy(values[0].clone())); e.prompt = .Some(move q); e.prompt_changed() }
+        return
+    }
     match wait {
         .Find { till, back, extend } => {
             let f = Find { key, till, back, extend, count: e.times() }
@@ -237,7 +325,11 @@ priv fn Editor.take_key(mut e: Editor, key: Key) {
             find_char(mut e, f)
         }
         .Replace => replace_with(mut e, key)
-        .Register => { e.register = key.code; return }
+        .Register => {
+            e.register = key.code
+            if key.code == '+' || key.code == '*' { e.jobs.push(Job.CopyIn { then: NO_CMD }) }
+            return
+        }
         .InsertRegister => put_register(mut e, key.code)
         .SurroundAdd => add_surround(mut e, key)
         .SurroundDelete => delete_surround(mut e, key)

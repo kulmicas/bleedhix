@@ -1,0 +1,53 @@
+namespace bx
+
+const PATH_MARKS: str = "/._-+~#$$%@:"
+/// Brackets and quotes that wrap a file name, and the punctuation that may follow one.
+const WRAP_START: str = "'\"`(<[{,;:"
+const WRAP_END: str = "'\"`)>]},;:."
+
+priv fn in_path(t: Text, at: u64) -> bool {
+    let b = t.byte(at)
+    b > 127 || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || PATH_MARKS.contains(std.text.from_scalar(b.to_u32()))
+}
+
+priv fn unwrap(name: str) -> str {
+    let from: u64 = 0
+    let to = name.len()
+    while from < to && WRAP_START.contains(std.text.from_scalar(name.byte(from).to_u32())) { from += 1 }
+    while to > from && WRAP_END.contains(std.text.from_scalar(name.byte(to - 1).to_u32())) { to -= 1 }
+    name[from..to].clone()
+}
+
+/// The file names the selections stand for: each selected line, or the path around a cursor.
+priv fn named_files(e: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    let t = e.text()
+    for r in e.sel().ranges {
+        let from = r.from()
+        let to = r.to()
+        if r.len() > 0 && t.next(from) >= to {
+            // On the opening quote, the name starts right after.
+            if from + 1 < t.len() && !in_path(t, from) && in_path(t, from + 1) { from += 1 }
+            to = from
+            while from > 0 && in_path(t, from - 1) { from -= 1 }
+            while to < t.len() && in_path(t, to) { to += 1 }
+        }
+        for line in std.sys.decode_utf8_lossy(t.bytes.view_range(from, to).to_vec()).lines() {
+            let name = unwrap(line.trim())
+            if !name.is_empty() { out.push(name) }
+        }
+    }
+    out
+}
+
+priv fn open_named(mut e: Editor, how: Where) {
+    let names = named_files(e)
+    if names.is_empty() { e.fail("no file name here"); return }
+    for n in names { e.jobs.push(Job.Find { name: n.clone(), how }) }
+}
+/// Open the file named under the cursor.
+fn goto_file(mut e: Editor) { open_named(mut e, Where.Here) }
+/// Open the file named under the cursor in a split below.
+fn goto_file_hsplit(mut e: Editor) { open_named(mut e, Where.Below) }
+/// Open the file named under the cursor in a split to the right.
+fn goto_file_vsplit(mut e: Editor) { open_named(mut e, Where.Right) }

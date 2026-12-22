@@ -1,0 +1,85 @@
+namespace bx
+
+/// Work outside the editor. Jobs run in order, and when one fails the rest are dropped, so
+/// `:wq` is a save and then a goodbye.
+pub enum Job {
+    /// Show a file, in this view or a new one, at a place when `line` is set (from 1).
+    Open { path: str, how: Where, line: u64, col: u64 }
+    /// Open a file named in the text: next to that text's own file, else from the working directory.
+    Find { name: str, how: Where }
+    /// Write a document to its path, or to `path` from now on.
+    Save { doc: u64, path: str, force: bool }
+    Format { doc: u64 }
+    Reload { doc: u64 }
+    /// Close a document.
+    Drop { doc: u64, force: bool }
+    /// Insert a file after each selection.
+    Read { path: str }
+    Move { doc: u64, path: str, force: bool }
+    /// Close a view, or the editor when it is the last.
+    Leave { view: u64, force: bool }
+    Quit { force: bool, code: u8 }
+    Pipe { cmd: str, how: Pipe }
+    /// Run a command and show what it prints.
+    Shell { cmd: str }
+    /// Run a command for `%sh{..}`, keep what it prints, then try the line again.
+    Expand { cmd: str, line: str }
+    ChangeDir { path: str }
+    CopyOut { text: Vec<u8> }
+    /// Bring the clipboard into register `+`, then run a command by number.
+    CopyIn { then: u32 }
+}
+
+@derive(Copy, Eq)
+pub enum Where { Here, Below, Right }
+
+pub fn Editor.unsaved(e: Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in e.docs { if d.is_changed() { out.push(d.name()) } }
+    out
+}
+
+pub fn Doc.name(d: Doc) -> str { if d.path.is_empty() { "[scratch]" } else { d.path.clone() } }
+pub fn Doc.is_changed(d: Doc) -> bool { d.history.at != d.saved || d.history.is_open() }
+
+/// Say no when leaving would lose work.
+pub fn Editor.may_quit(mut e: Editor) -> bool {
+    let left = e.unsaved()
+    if left.is_empty() { return true }
+    e.fail("${left.len()} unsaved buffer${if left.len() == 1 { "" } else { "s" }} remaining: ${std.text.join(left, ", ")}")
+    false
+}
+
+/// Take what a shell command printed for each selection.
+pub fn Editor.piped(mut e: Editor, how: Pipe, outs: Vec<Vec<u8>>, good: Vec<bool>) {
+    let s = e.sel()
+    if how == Pipe.Ignore { return }
+    if how == Pipe.Keep {
+        let out: Vec<Range> = []
+        let primary: u64 = 0
+        for i in 0..s.ranges.len() { if good[i] { if i <= s.primary { primary = out.len() }; out.push(s.ranges[i]) } }
+        if out.is_empty() { e.fail("No selections remaining") } else { e.set_sel(Sel.of(move out, primary)) }
+        return
+    }
+    let edits: Vec<Edit> = []
+    let ranges: Vec<Range> = []
+    let grown: u64 = 0
+    let shrunk: u64 = 0
+    for i in 0..s.ranges.len() {
+        let r = s.ranges[i]
+        let text = outs[i].clone()
+        // Keep the text's own habit about a final newline.
+        let t = e.text()
+        let ended = r.len() > 0 && t.byte(r.to() - 1) == '\n'
+        if !ended && text.len() > 0 && text[text.len() - 1] == '\n' { let _ = text.pop() ?? 0 }
+        let (from, to) = match how { .Replace => (r.from(), r.to()), .Before => (r.from(), r.from()), _ => (r.to(), r.to()) }
+        let at = from + grown - shrunk
+        ranges.push(Range.facing(at, at + text.len(), r))
+        grown += text.len()
+        shrunk += to - from
+        edits.push(Edit { from, to, text: move text })
+    }
+    e.change(move edits, .Some(Sel.of(move ranges, s.primary)))
+    exit_select_mode(mut e)
+    e.checkpoint()
+}

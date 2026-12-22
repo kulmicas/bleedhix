@@ -1,13 +1,15 @@
 namespace bx
 
 @derive(std.Json)
-struct CaseState { text: str, sel: Vec<Vec<u64>>, primary: u64, lang: Option<str>, mode: str }
+struct CaseState { text: str, sel: Vec<Vec<u64>>, primary: u64, lang: Option<str>, path: Option<str>, mode: str, docs: u64, views: u64, modified: bool }
 @derive(std.Json)
-struct CaseStep { keys: Option<str>, exited: bool, after: Option<CaseState> }
+struct CaseStep { keys: Option<str>, exited: bool, after: Option<CaseState>, status: Option<Vec<str>> }
 @derive(std.Json)
-struct CaseFile { path: str }
+struct CaseFile { path: str, before: Option<str>, after: Option<str>, read_only: bool }
 @derive(std.Json)
-struct Case { r#test: str, start: CaseState, pairs: std.json.Value, steps: Vec<CaseStep>, files: Vec<CaseFile> }
+struct CaseFormatter { command: str, args: Vec<str> }
+@derive(std.Json)
+struct Case { r#test: str, start: CaseState, pairs: std.json.Value, formatter: Option<CaseFormatter>, steps: Vec<CaseStep>, files: Vec<CaseFile> }
 
 /// hx2 counts characters; we count bytes.
 priv fn byte_offsets(text: str) -> Vec<u64> {
@@ -47,59 +49,139 @@ priv fn draw(text: str, sel: Sel) -> str {
     std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move out))
 }
 
-test "hx2's recorded keystrokes" {
-    provide { std.sys.Host } {
-        let intended: Vec<str> = []
-        for line in std.sys.Fs.read_text("tests/hx2/intended.txt")?.lines() { if !line.starts_with("#") && !line.is_empty() { intended.push(line.clone()) } }
-        let seen = Vec.filled(intended.len(), false)
-        let ran: u64 = 0
-        let same: u64 = 0
-        let report = std.bytes.Bytes.new()
-        for line in std.sys.Fs.read_text("tests/hx2/keys.jsonl")?.lines() {
-            let c = std.json.decode<Case>(line)?
-            ran += 1
-            let e = Editor.new()
-            let d = e.here()
-            e.docs[d].text = Text.from_str(c.start.text)
-            e.docs[d].lang = c.start.lang.clone() ?? ""
-            if e.docs[d].lang == "rust" { e.docs[d].indent = "    " }
-            e.set_sel(state_sel(c.start))
-            match c.pairs {
-                .Bool(on) => e.opts.auto_pairs = on
-                .Object { keys, values } => {
-                    e.opts.pairs = []
-                    for i in 0..keys.len() {
-                        if values[i] is .Str(close) { e.opts.pairs.push((scalar_at(Text.from_str(keys[i]), 0), scalar_at(Text.from_str(close), 0))) }
-                    }
-                }
-                _ => {}
-            }
-            let good = true
-            let why = ""
-            for s in c.steps {
-                if s.keys is .Some(keys) { for k in parse_keys(keys)? { e.press(k) } }
-                if s.after is .Some(want) {
-                    let got = e.sel()
-                    let text = std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec())
-                    if text != want.text || got != state_sel(want) {
-                        good = false
-                        why = ("${c.r#test} [${s.keys ?? ""}]\n  from ${draw(c.start.text, state_sel(c.start))}\n  want ${draw(want.text, state_sel(want))}\n  got  ${draw(text, got)}\n".replace("\r", "\\r"))
-                        break
-                    }
-                }
-            }
-            let first = c.steps[0].keys.clone() ?? ""
-            let meant = false
-            for i in 0..intended.len() {
-                let w = intended[i].split(" | ")
-                if c.r#test == "test::${w[0]}" && first == w[1] && c.start.text.starts_with(w[2]) { meant = true; seen[i] = seen[i] || !good }
-            }
-            if good || meant { same += 1 } else { report.push_str(why) }
+/// Put real paths where hx2's temporary files were.
+priv fn place(text: str, dir: str) -> str { text.replace("{1}", "$dir/1").replace("{2}", "$dir/2").replace("{3}", "$dir/3") }
+priv fn place_file(path: str, dir: str) -> str { let p = place(path, dir); if p.starts_with("/") { p } else { "$dir/$p" } }
+priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } { try { Option.Some { value: std.sys.decode_utf8_lossy(std.sys.Fs.read(path)?) } } catch { std.sys.IoError { .. } => .None } }
+
+/// Let everything finish: keys, files and programs.
+pub fn settle(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, std.sys.Clock } {
+    loop {
+        e.run_todo()
+        e.read_listing()
+        if e.jobs.is_empty() || e.quit { return }
+        io.run_jobs(mut e)
+        if !io.kids.is_empty() { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+}
+
+/// What differs between our state and the one hx2 reached, or nothing.
+priv fn compare(e: Editor, s: CaseStep, dir: str) -> str {
+    if s.exited != e.quit { return if e.quit { "  we quit, hx2 did not" } else { "  hx2 quit, we did not: ${e.status}" } }
+    if s.exited { return "" }
+    let .Some(want) = s.after.clone() else { return "" }
+    let got = e.sel()
+    let text = std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec())
+    let out = ""
+    if text != want.text || got != state_sel(want) { out = "  want ${draw(want.text, state_sel(want))}\n  got  ${draw(text, got)}".replace("\r", "\\r") }
+    if want.docs != e.docs.len() || want.views != e.views.len() { out.push("\n  want ${want.docs} docs in ${want.views} views, got ${e.docs.len()} in ${e.views.len()}") }
+    let changed = e.docs[e.here()].is_changed()
+    if want.modified != changed { out.push("\n  want modified ${want.modified}, got $changed") }
+    if s.status is .Some(status) && status[0] != "Loaded 1 file." {
+        // How an error is worded is ours to choose; that there is one is not.
+        let failed = status[1] == "Error"
+        let words = place(status[0], dir)
+        if failed != e.failed || !failed && words != e.status { out.push("\n  want status ${status[1]} $words, got ${e.status}") }
+    }
+    out
+}
+
+pub fn make_file(path: str, text: str, mode: u32) needs { std.sys.Fs, std.sys.Stdio } {
+    let done = try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, mode)?
+        let wrote = try std.sys.Fs.write_all(fd, std.bytes.of_str(text))
+        std.sys.Fs.close(move fd)?
+        if wrote.is_err() { std.sys.Stdio.eprintln("cannot fill $path") }; wrote.is_ok()
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$path: ${io_message(kind)}"); false } }
+    assert done
+}
+
+fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys } fails { std.sys.IoError, std.Malformed, std.json.Bad, BadKey } {
+    let intended: Vec<str> = []
+    for line in std.sys.Fs.read_text("tests/hx2/intended.txt")?.lines() { if !line.starts_with("#") && !line.is_empty() { intended.push(line.clone()) } }
+    let seen = Vec.filled(intended.len(), false)
+    let ran: u64 = 0
+    let same: u64 = 0
+    let report = std.bytes.Bytes.new()
+    for line in std.sys.Fs.read_text("tests/hx2/keys.jsonl")?.lines() {
+        let c = std.json.decode<Case>(line)?
+        ran += 1
+        let dir = "$base/$ran"
+        std.sys.Fs.make_dir_all(dir)?
+        for n in 1..4 { if line.contains("{$n}/") || line.contains(":move {$n}") { std.sys.Fs.make_dir_all("$dir/$n")? } }
+        for f in c.files {
+            let path = place_file(f.path, dir)
+            if f.before is .Some(text) { make_file(path, text, if f.read_only { 0o444 } else { 0o644 }) }
         }
-        for i in 0..intended.len() { if !seen[i] { std.sys.Stdio.eprintln("no longer differs: ${intended[i]}"); assert seen[i] } }
-        std.sys.Fs.make_dir_all("build")?
-        std.sys.Fs.write("build/hx2-differences.txt", std.bytes.Bytes.into_vec(move report))?
-        std.sys.Stdio.eprintln("hx2 cases: $same of $ran the same")
-        assert ran == 825
+        // Files the tests made without the recorder seeing them.
+        for n in 1..4 {
+            let path = "$dir/$n"
+            if (line.contains(":o {$n}") || line.contains(":open {$n}")) && text_of(path).is_none() { make_file(path, "", 0o644) }
+        }
+        if c.r#test.ends_with("test_read_file") { make_file("$dir/2", "some contents\n", 0o644) }
+        if c.r#test.ends_with("test_write_fail_new_path") { make_file("$dir/1", "", 0o444) }
+        let io = Io {}
+        let e = Editor.new()
+        e.home = dir.clone()
+        e.cwd = dir.clone()
+        if c.start.path is .Some(p) { assert e.open_file(place_file(p, dir), Where.Here, 0, 0) }
+        let d = e.here()
+        e.docs[d].text = Text.from_str(c.start.text)
+        if c.start.lang is .Some(l) { e.set_language(d, l) }
+        if e.docs[d].lang == "rust" { e.docs[d].indent = "    " }
+        // This one is about a file that changed after it was opened.
+        if c.r#test.ends_with("test_overwrite_protection") { e.docs[d].stamp = .None }
+        if c.start.modified { e.docs[d].saved = 1_000_000 }
+        e.set_sel(state_sel(c.start))
+        match c.pairs {
+            .Bool(on) => e.opts.auto_pairs = on
+            .Object { keys, values } => {
+                e.opts.pairs = []
+                for i in 0..keys.len() {
+                    if values[i] is .Str(close) { e.opts.pairs.push((scalar_at(Text.from_str(keys[i]), 0), scalar_at(Text.from_str(close), 0))) }
+                }
+            }
+            _ => {}
+        }
+        if c.r#test.ends_with("test_jump_undo_redo") { e.maps.add("i C-i goto_file_start\ni C-o goto_file_end") catch { BadBinding { .. } => { assert false } } }
+        if c.formatter is .Some(f) { e.docs[d].formatter = [f.command.clone()]; e.docs[d].formatter.append_cloned(f.args) }
+        if c.r#test.contains("trim_final_newlines") { e.opts.trim_newlines = true }
+        if c.r#test.contains("trim_trailing_whitespace") { e.opts.trim_spaces = true }
+        if c.r#test.contains("missing_and_false") { e.opts.final_newline = false }
+        let why = ""
+        for s in c.steps {
+            if s.keys is .Some(keys) { for k in parse_keys(place(keys, dir))? { e.type_key(k); settle(mut io, mut e) } }
+            let diff = compare(e, s, dir)
+            if !diff.is_empty() {
+                why = "${c.r#test} [${s.keys ?? ""}]\n  from ${draw(c.start.text, state_sel(c.start))}\n$diff\n"
+                break
+            }
+        }
+        for f in c.files {
+            let now = text_of(place_file(f.path, dir))
+            if why.is_empty() && now != f.after { why = "${c.r#test} [${c.steps[0].keys ?? ""}]\n  file ${f.path}: want ${f.after ?? "none"}, got ${now ?? "none"}\n" }
+        }
+        let first = c.steps[0].keys.clone() ?? ""
+        let meant = false
+        for i in 0..intended.len() {
+            let w = intended[i].split(" | ")
+            if c.r#test == "test::${w[0]}" && first == w[1] && c.start.text.starts_with(w[2]) { meant = true; seen[i] = seen[i] || !why.is_empty() }
+        }
+        if why.is_empty() || meant { same += 1 } else { report.push_str(why) }
+    }
+    for i in 0..intended.len() { if !seen[i] { std.sys.Stdio.eprintln("no longer differs: ${intended[i]}"); assert seen[i] } }
+    std.sys.Fs.make_dir_all("build")?
+    std.sys.Fs.write("build/hx2-differences.txt", std.bytes.Bytes.into_vec(move report))?
+    std.sys.Stdio.eprintln("hx2 cases: $same of $ran the same")
+    assert ran == 825
+}
+
+test "hx2's recorded keystrokes" {
+    provide { std.sys.Host, Sys } {
+        let root = std.r#test.TempDir.with_prefix("bx-hx2")?
+        let base = std.sys.Fs.resolve(root.path()) catch { std.sys.IoError { .. } => "" }
+        let ran: Option<()> = try run_cases(base)
+        root.close()?
+        assert ran.is_some()
     }
 }

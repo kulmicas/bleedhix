@@ -3,7 +3,7 @@ namespace bx
 pub fn eol(e: Editor) -> str { if e.docs[e.here()].crlf { "\r\n" } else { "\n" } }
 
 /// Replace each range with what `f(text, index, range)` gives.
-priv fn replace_each(mut e: Editor, f: (Text, u64, Range) -> Vec<u8>) {
+pub fn replace_each(mut e: Editor, f: (Text, u64, Range) -> Vec<u8>) {
     let sel = e.sel()
     let edits: Vec<Edit> = []
     let ranges: Vec<Range> = []
@@ -48,6 +48,11 @@ pub fn type_at_cursors(mut e: Editor, f: (Editor, u64, u64) -> Typed) {
     let anchors: Vec<u64> = []
     for r in sel.ranges { anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { follow(edits, r.anchor) }) }
     if !edits.is_empty() { e.change(move edits, .None) }
+    // A selection that reaches the cursor needs a character under it, even at the very end.
+    let end = e.text().len()
+    for i in 0..ends.len() {
+        if ends[i] == end && anchors[i] != NO_ANCHOR && anchors[i] < end { let nl = eol(e); e.change([Edit { from: end, to: end, text: std.bytes.of_str(nl) }], .None); break }
+    }
     let ranges: Vec<Range> = []
     for i in 0..ends.len() {
         let at = ends[i]
@@ -211,14 +216,85 @@ fn open_below(mut e: Editor) { open_line(mut e, true) }
 fn open_above(mut e: Editor) { open_line(mut e, false) }
 
 /// What a register holds, one value per selection. 0 stands for the default one.
+/// What a register holds. Some are made up on the spot: `#` numbers the selections, `.` is
+/// their text, `%` the file's path, and `/`, `:` and `|` the last line of those prompts.
 pub fn Editor.reg(e: Editor, reg: u32) -> Vec<Vec<u8>> {
-    e.regs.lookup(if reg == 0 { '"' } else { reg }) ?? []
+    let out: Vec<Vec<u8>> = []
+    match reg {
+        '_' => {}
+        '#' => for i in 0..e.sel().ranges.len() { out.push(std.bytes.of_str("${i + 1}")) }
+        '.' => for r in e.sel().ranges { out.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+        '%' => out.push(std.bytes.of_str(e.docs[e.here()].name()))
+        '/' | ':' | '|' => { let past = e.past_of(reg); if !past.is_empty() { out.push(std.bytes.of_str(past[past.len() - 1])) } }
+        _ => return e.regs.lookup(if reg == 0 { '"' } else { reg }) ?? []
+    }
+    out
+}
+
+pub fn Editor.set_reg(mut e: Editor, reg: u32, move values: Vec<Vec<u8>>) {
+    match reg {
+        '_' | '#' | '.' | '%' => {}
+        '/' | ':' | '|' => if !values.is_empty() { e.remember(reg, std.sys.decode_utf8_lossy(values[values.len() - 1].clone())) }
+        '+' | '*' => {
+            let all = std.bytes.Bytes.new()
+            for i in 0..values.len() { if i > 0 { all.push_str("\n") }; all.push_bytes(values[i]) }
+            e.jobs.push(Job.CopyOut { text: std.bytes.Bytes.into_vec(move all) })
+            e.regs.insert('+', move values)
+        }
+        _ => e.regs.insert(if reg == 0 { '"' } else { reg }, move values)
+    }
 }
 
 priv fn save_to(mut e: Editor, reg: u32) {
     let out: Vec<Vec<u8>> = []
     for r in e.sel().ranges { out.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
-    if reg != '_' { e.regs.insert(if reg == 0 { '"' } else { reg }, move out) }
+    e.set_reg(reg, move out)
+}
+
+/// Copy the selections to the clipboard.
+fn yank_to_clipboard(mut e: Editor) { save_to(mut e, '+'); exit_select_mode(mut e) }
+/// Copy the main selection to the clipboard.
+fn yank_main_selection_to_clipboard(mut e: Editor) {
+    let r = e.sel().lead()
+    let text = e.text().bytes.view_range(r.from(), r.to()).to_vec()
+    e.set_reg('+', [move text])
+    exit_select_mode(mut e)
+}
+priv fn with_clipboard(mut e: Editor, name: str) { e.jobs.push(Job.CopyIn { then: find_command(name) ?? NO_CMD }) }
+/// Paste the clipboard after each selection.
+fn paste_clipboard_after(mut e: Editor) { with_clipboard(mut e, "paste_after") }
+/// Paste the clipboard before each selection.
+fn paste_clipboard_before(mut e: Editor) { with_clipboard(mut e, "paste_before") }
+/// Replace the selections with the clipboard.
+fn replace_selections_with_clipboard(mut e: Editor) { with_clipboard(mut e, "replace_with_yanked") }
+
+/// Start recording keys into a register, `@` unless picked, or stop.
+fn record_macro(mut e: Editor) {
+    if e.recording is .Some(reg) {
+        // The key that stops it is not part of it.
+        let _ = e.macro.pop() ?? Key { code: 0 }
+        let keys = std.mem.take(mut e.macro)
+        e.recording = .None
+        e.set_reg(reg, [std.bytes.of_str(show_keys(keys))])
+        e.say("Recorded to register [${std.text.from_scalar(reg)}]")
+        return
+    }
+    let reg = if e.register == 0 { '@' } else { e.register }
+    e.macro = []
+    e.recording = .Some(reg)
+    e.say("Recording to register [${std.text.from_scalar(reg)}]")
+}
+/// Play the keys in a register, `@` unless picked.
+fn replay_macro(mut e: Editor) {
+    let reg = if e.register == 0 { '@' } else { e.register }
+    let name = std.text.from_scalar(reg)
+    if e.replaying.contains(reg) { e.fail("Cannot replay from register [$name] because already replaying from same register"); return }
+    let values = e.reg(reg)
+    if values.is_empty() { e.fail("Register [$name] empty"); return }
+    let keys = parse_keys(std.sys.decode_utf8_lossy(values[0].clone())) catch { BadKey { text } => { e.fail("Invalid macro: $text"); return } }
+    e.replaying.push(reg)
+    e.todo.push(Key { code: MACRO_END })
+    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(keys[keys.len() - 1 - i]) } }
 }
 
 fn yank(mut e: Editor) {
@@ -353,6 +429,28 @@ fn later(mut e: Editor) {
     let at = e.docs[e.here()].history.at
     let n = std.num.min(e.times(), e.docs[e.here()].history.revs.len() - 1 - at)
     if n == 0 { e.say("Already at newest change") } else { e.go_to_revision(at + n) }
+}
+/// `:earlier` and `:later`: a number of steps, or a span of time such as `30s`, `5m`, `2h`, `1d`.
+pub fn travel(mut e: Editor, by: str, back: bool) {
+    let digits: u64 = 0
+    while digits < by.len() && by.byte(digits) >= '0' && by.byte(digits) <= '9' { digits += 1 }
+    let n = if by.is_empty() { 1 } else { number(by[0..digits]) ?? { e.fail("not a number of steps or a time: $by"); return } }
+    let unit = by[digits..by.len()].trim().clone()
+    if unit.is_empty() { e.count = n; if back { earlier(mut e) } else { later(mut e) }; e.count = 0; return }
+    let secs: u64 = match unit.byte(0) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => 0 }
+    if secs == 0 { e.fail("not a number of steps or a time: $by"); return }
+    let span = n * secs * 1_000_000_000
+    let h = e.docs[e.here()].history.at
+    let revs = e.docs[e.here()].history.revs.len()
+    let to = h
+    if back {
+        let want = if e.now_ns > span { e.now_ns - span } else { 0 }
+        while to > 0 && e.docs[e.here()].history.revs[to].time_ns > want { to -= 1 }
+    } else {
+        let want = e.docs[e.here()].history.revs[h].time_ns + span
+        while to + 1 < revs && e.docs[e.here()].history.revs[to + 1].time_ns <= want { to += 1 }
+    }
+    if to == h { e.say(if back { "Already at oldest change" } else { "Already at newest change" }) } else { e.go_to_revision(to) }
 }
 fn commit_undo_checkpoint(mut e: Editor) { e.checkpoint() }
 

@@ -129,6 +129,8 @@ priv fn go_to_line(mut e: Editor, line: u64) {
 }
 fn goto_file_start(mut e: Editor) { let n = e.times(); go_to_line(mut e, n - 1) }
 fn goto_line(mut e: Editor) { if e.count > 0 { let n = e.count; go_to_line(mut e, n - 1) } }
+/// Go to the end of the file.
+fn goto_file_end(mut e: Editor) { e.push_jump(); move_cursors(mut e) { t, _ => t.len() } }
 fn goto_last_line(mut e: Editor) { go_to_line(mut e, 0xffff_ffff) }
 fn goto_column(mut e: Editor) {
     let n = e.times()

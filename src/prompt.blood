@@ -1,0 +1,191 @@
+namespace bx
+
+/// What the line at the bottom of the screen is for.
+@derive(Copy, Eq)
+pub enum Ask { Command, Search { back: bool }, Select, Split, Keep, Remove, Pipe { how: Pipe } }
+
+/// What becomes of a shell command's output.
+@derive(Copy, Eq)
+pub enum Pipe { Replace, Ignore, Before, After, Keep }
+
+pub struct Prompt {
+    pub ask: Ask
+    pub line: Text
+    pub at: u64 = 0
+    /// The selections to go back to on Esc.
+    pub before: Sel
+    pub extend: bool
+    pub count: u64
+    /// Which earlier line is shown, when not a new one.
+    pub past: Option<u64> = .None
+    /// Completions, which replace the line from `from` on.
+    pub items: Vec<Item> = []
+    pub from: u64 = 0
+    pub pick: Option<u64> = .None
+}
+
+pub struct Item { pub text: str, pub note: str = "" }
+
+/// The register that keeps each prompt's earlier lines.
+pub fn Ask.reg(a: Ask) -> u32 { match a { .Command => ':', .Pipe { .. } => '|', _ => '/' } }
+
+pub fn Ask.label(a: Ask) -> str {
+    match a {
+        .Command => ":", .Search { back } => if back { "rsearch:" } else { "search:" }
+        .Select => "select:", .Split => "split:", .Keep => "keep:", .Remove => "remove:"
+        .Pipe { how } => match how { .Replace => "pipe:", .Ignore => "pipe-to:", .Before => "insert-output:", .After => "append-output:", .Keep => "keep-pipe:" }
+    }
+}
+
+pub fn Editor.ask(mut e: Editor, ask: Ask, text: str) {
+    let before = e.sel()
+    let count = e.times()
+    e.prompt = .Some(Prompt { ask, line: Text.from_str(text), at: text.len(), before, extend: e.mode == Mode.Select, count })
+    e.complete_prompt()
+}
+
+/// Run a command by name, or one that starts with `:`.
+fn command_mode(mut e: Editor) { e.ask(Ask.Command, "") }
+/// Search for a pattern.
+fn search(mut e: Editor) { e.ask(Ask.Search { back: false }, "") }
+/// Search backwards for a pattern.
+fn rsearch(mut e: Editor) { e.ask(Ask.Search { back: true }, "") }
+/// Select every match of a pattern in the selections.
+fn select_regex(mut e: Editor) { e.ask(Ask.Select, "") }
+/// Split the selections at every match of a pattern.
+fn split_selection(mut e: Editor) { e.ask(Ask.Split, "") }
+/// Keep the selections that match a pattern.
+fn keep_selections(mut e: Editor) { e.ask(Ask.Keep, "") }
+/// Drop the selections that match a pattern.
+fn remove_selections(mut e: Editor) { e.ask(Ask.Remove, "") }
+/// Replace each selection with what a shell command makes of it.
+fn shell_pipe(mut e: Editor) { e.ask(Ask.Pipe { how: Pipe.Replace }, "") }
+/// Send each selection to a shell command and ignore its output.
+fn shell_pipe_to(mut e: Editor) { e.ask(Ask.Pipe { how: Pipe.Ignore }, "") }
+/// Insert a shell command's output before each selection.
+fn shell_insert_output(mut e: Editor) { e.ask(Ask.Pipe { how: Pipe.Before }, "") }
+/// Insert a shell command's output after each selection.
+fn shell_append_output(mut e: Editor) { e.ask(Ask.Pipe { how: Pipe.After }, "") }
+/// Keep the selections for which a shell command succeeds.
+fn shell_keep_pipe(mut e: Editor) { e.ask(Ask.Pipe { how: Pipe.Keep }, "") }
+
+pub fn Editor.past_of(e: Editor, reg: u32) -> Vec<str> { e.past.lookup(reg) ?? [] }
+pub fn Editor.remember(mut e: Editor, reg: u32, line: str) {
+    if line.is_empty() { return }
+    let past = e.past_of(reg)
+    past.retain { x => x != line }
+    past.push(line.clone())
+    e.past.insert(reg, move past)
+}
+
+pub fn Prompt.text(p: Prompt) -> str { std.sys.decode_utf8_lossy(p.line.bytes.view_of().to_vec()) }
+
+/// One key while a prompt is open.
+pub fn Editor.prompt_key(mut e: Editor, key: Key) {
+    let .Some(p) = std.mem.take(mut e.prompt) else { return }
+    let edited = true
+    let c = key.code
+    let ctrl = key.mods == CTRL
+    let alt = key.mods == ALT
+    if c == KEY_ESC || ctrl && c == 'c' {
+        e.set_sel(p.before)
+        e.finish_command()
+        return
+    }
+    if c == KEY_RET || ctrl && (c == 'j' || c == 'm') { e.answer(move p); return }
+    if c == KEY_TAB && key.mods == 0 || c == KEY_TAB && key.mods == SHIFT || (ctrl && (c == 'n' || c == 'p') || c == KEY_DOWN || c == KEY_UP) && p.pick.is_some() {
+        let back = key.mods == SHIFT || ctrl && c == 'p' || c == KEY_UP
+        p.step_item(back)
+        e.prompt = .Some(move p)
+        return
+    }
+    if ctrl && (c == 'p' || c == 'n') || c == KEY_UP || c == KEY_DOWN {
+        let past = e.past_of(p.ask.reg())
+        let n = past.len()
+        let i = p.past ?? n
+        if ctrl && c == 'p' || c == KEY_UP { if i > 0 { i -= 1 } } else if i < n { i += 1 }
+        p.past = .Some(i)
+        p.line = Text.from_str(if i < n { past[i] } else { "" })
+        p.at = p.line.len()
+    } else if ctrl && c == 'r' {
+        e.prompt = .Some(move p)
+        e.wait = Wait.InsertRegister
+        return
+    } else if key.mods == 0 && c < KEY_ESC { p.put(std.text.from_scalar(c)) } else {
+        let t = p.line.clone()
+        let at = p.at
+        if ctrl && c == 'a' || c == KEY_HOME { p.at = 0; edited = false }
+        else if ctrl && c == 'e' || c == KEY_END { p.at = t.len(); edited = false }
+        else if alt && c == 'b' || ctrl && c == KEY_LEFT { p.at = word_back(t, at, 1); edited = false }
+        else if alt && c == 'f' || ctrl && c == KEY_RIGHT { p.at = word_ahead(t, at, 1); edited = false }
+        else if ctrl && c == 'b' || c == KEY_LEFT { p.at = t.prev(at); edited = false }
+        else if ctrl && c == 'f' || c == KEY_RIGHT { p.at = t.next(at); edited = false }
+        else if ctrl && c == 'w' || alt && c == KEY_BACKSPACE { p.cut(word_back(t, at, 1), at) }
+        else if alt && (c == 'd' || c == KEY_DEL) { p.cut(at, word_ahead(t, at, 1)) }
+        else if ctrl && c == 'u' { p.cut(0, at) }
+        else if ctrl && c == 'k' { p.cut(at, t.len()) }
+        else if ctrl && c == 'h' || c == KEY_BACKSPACE {
+            // Deleting past the start leaves the prompt.
+            if t.len() == 0 { e.set_sel(p.before); e.finish_command(); return }
+            p.cut(t.prev(at), at)
+        }
+        else if ctrl && c == 'd' || c == KEY_DEL { p.cut(at, t.next(at)) }
+        else { edited = false }
+    }
+    e.prompt = .Some(move p)
+    if edited { e.prompt_changed() }
+}
+
+pub fn Prompt.put(mut p: Prompt, text: str) {
+    let _ = p.line.apply([Edit { from: p.at, to: p.at, text: std.bytes.of_str(text) }])
+    p.at += text.len()
+}
+priv fn Prompt.cut(mut p: Prompt, from: u64, to: u64) {
+    if from < to { let _ = p.line.apply([Edit { from, to, text: [] }]) }
+    p.at = from
+}
+priv fn Prompt.step_item(mut p: Prompt, back: bool) {
+    let n = p.items.len()
+    if n == 0 { return }
+    let i = if p.pick is .Some(k) { (k + (if back { n - 1 } else { 1 })) % n } else if back { n - 1 } else { 0 }
+    p.pick = .Some(i)
+    let from = p.from
+    p.cut(from, p.line.len())
+    p.put(p.items[i].text.clone())
+}
+
+/// Show what the line would do so far, and what could complete it.
+pub fn Editor.prompt_changed(mut e: Editor) {
+    let .Some(p) = std.mem.take(mut e.prompt) else { return }
+    let text = p.text()
+    e.status = ""
+    e.failed = false
+    e.set_sel(p.before)
+    match p.ask {
+        .Search { back } => { let _ = e.search(text, back, p.extend, p.count) }
+        .Select | .Split | .Keep | .Remove => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
+        _ => {}
+    }
+    p.pick = .None
+    e.prompt = .Some(move p)
+    e.complete_prompt()
+}
+
+priv fn Editor.answer(mut e: Editor, move p: Prompt) {
+    let text = p.text()
+    let past = e.past_of(p.ask.reg())
+    // An empty line means the last one again.
+    if text.is_empty() && p.ask != Ask.Command && !past.is_empty() { text = past[past.len() - 1].clone() }
+    e.remember(p.ask.reg(), text)
+    e.set_sel(p.before)
+    match p.ask {
+        .Command => if !text.is_empty() { e.run_line(text) }
+        .Search { back } => { e.push_jump(); let _ = e.search(text, back, p.extend, p.count) }
+        .Pipe { how } => if !text.is_empty() { e.jobs.push(Job.Pipe { cmd: text, how }) }
+        _ => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
+    }
+    e.finish_command()
+}
+
+/// Find a command by name and run it.
+fn command_palette(mut e: Editor) { e.ask(Ask.Command, "") }

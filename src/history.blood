@@ -37,6 +37,8 @@ pub fn History.record(mut h: History, move step: Step, before: Sel) {
     h.open.push(move step)
 }
 
+pub fn History.is_open(h: History) -> bool { !h.open.is_empty() }
+
 /// Close the revision being built, if it holds anything.
 pub fn History.commit(mut h: History, after: Sel, now_ns: u64) {
     if h.open.is_empty() { return }

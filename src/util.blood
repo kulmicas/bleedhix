@@ -1,0 +1,12 @@
+namespace bx
+
+/// Drop the item at `i`, which must be there.
+pub fn take_at<T>(mut v: Vec<T>, i: u64) { let gone = try v.remove(i); assert gone.is_ok() }
+pub fn put_at<T>(mut v: Vec<T>, i: u64, move x: T) { v.insert(i, move x) catch { NotFound { .. } => assert i <= v.len() } }
+
+pub fn number(s: str) -> Option<u64> {
+    if s.is_empty() || s.len() > 12 { return .None }
+    let n: u64 = 0
+    for i in 0..s.len() { let b = s.byte(i); if b < '0' || b > '9' { return .None }; n = n * 10 + (b - '0').to_u64() }
+    .Some(n)
+}

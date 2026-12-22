@@ -8,7 +8,7 @@ fn keep_primary_selection(mut e: Editor) { let r = e.sel().lead(); e.set_sel(Sel
 fn remove_primary_selection(mut e: Editor) {
     let s = e.sel()
     if s.ranges.len() == 1 { e.fail("no selections remaining"); return }
-    let _ = try s.ranges.remove(s.primary)
+    take_at(mut s.ranges, s.primary)
     e.set_sel(Sel { primary: std.num.min(s.primary, s.ranges.len() - 1), ranges: move s.ranges })
 }
 fn rotate_selections_forward(mut e: Editor) {
@@ -300,13 +300,3 @@ fn add_newline_below(mut e: Editor) { add_newlines(mut e, true) }
 
 fn select_register(mut e: Editor) { e.wait = Wait.Register }
 fn insert_register(mut e: Editor) { e.wait = Wait.InsertRegister }
-
-/// Remember where we are, for `C-o`.
-pub fn Editor.push_jump(mut e: Editor) {
-    let v = e.focus
-    let jump = Jump { doc: e.views[v].doc, sel: e.sel() }
-    e.views[v].jumps.truncate(e.views[v].jump_at)
-    e.views[v].jumps.push(move jump)
-    if e.views[v].jumps.len() > 30 { let _ = try e.views[v].jumps.remove(0) }
-    e.views[v].jump_at = e.views[v].jumps.len()
-}

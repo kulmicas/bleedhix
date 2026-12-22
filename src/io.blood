@@ -1,0 +1,190 @@
+namespace bx
+
+/// Programs running for the job at the front of the queue.
+pub struct Io { pub kids: Vec<Child> = [] }
+
+/// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
+/// until they finish, and keys wait behind it.
+pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys } {
+    while !e.jobs.is_empty() && !e.quit {
+        if !io.kids.is_empty() {
+            let left = false
+            for i in 0..io.kids.len() { let _ = io.kids[i].step(); if !io.kids[i].is_done() { left = true } }
+            if left { return }
+        }
+        let good = io.run_job(mut e)
+        if good is .Some(ok) {
+            io.kids = []
+            if ok { take_at(mut e.jobs, 0) } else { e.jobs = [] }
+        } else if io.kids.is_empty() { return }
+    }
+}
+
+/// Stop what the front job is running, and drop the jobs behind it.
+pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
+    for i in 0..io.kids.len() { io.kids[i].stop() }
+    io.kids = []
+    e.jobs = []
+    e.fail("cancelled")
+}
+
+priv fn Io.start(mut io: Io, e: Editor, cmd: str, move input: Vec<u8>, merge: bool) -> bool needs { Sys } {
+    let args = e.opts.shell.clone()
+    args.push(cmd.clone())
+    let c = Child.start(args, e.cwd, move input, merge) ?? { return false }
+    io.kids.push(move c)
+    true
+}
+
+priv fn Io.failed(io: Io, mut e: Editor, i: u64) -> bool {
+    if io.kids[i].status == .Some(0) { return false }
+    let why = std.sys.decode_utf8_lossy(io.kids[i].errors.view_of().to_vec()).trim().clone()
+    e.fail(if why.is_empty() { "Shell command failed" } else { why })
+    true
+}
+
+/// Start or finish the front job: whether it went well, or nothing while its programs run.
+priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs, Sys } {
+    let ran = !io.kids.is_empty()
+    let job = e.jobs[0].clone()
+    match job {
+        .Open { path, how, line, col } => return .Some(e.open_file(path, how, line, col))
+        .Find { name, how } => {
+            if name.starts_with("http://") || name.starts_with("https://") {
+                if !ran {
+                    let c = Child.start([OPENER, name.clone()], e.cwd, [], true) ?? { e.fail("cannot open $name"); return .Some(false) }
+                    io.kids.push(move c)
+                    return .None
+                }
+                return .Some(true)
+            }
+            let (path, line, col) = split_place(name)
+            let own = e.docs[e.here()].path.clone()
+            let far = e.full_path(path)
+            let near = if path.starts_with("/") || path.starts_with("~") || own.is_empty() { far.clone() } else { std.path.normalize(std.path.join(std.path.parent(own) ?? "/", path)) }
+            let pick = if Sys.facts(std.bytes.of_str(near)) < 0 && Sys.facts(std.bytes.of_str(far)) >= 0 { far } else { near }
+            return .Some(e.open_file(pick, how, line, col))
+        }
+        .Save { doc, path, force } => return .Some(e.save_file(doc, path, force))
+        .Reload { doc } => return .Some(e.reload_file(doc))
+        .Drop { doc, force } => {
+            let d = e.doc_at(doc) ?? { return .Some(true) }
+            if !force && e.docs[d].is_changed() { let n = e.docs[d].name(); e.fail("unsaved changes in $n, use :bc! to drop them"); return .Some(false) }
+            e.forget(doc)
+        }
+        .Leave { view, force } => {
+            if e.views.len() == 1 && !force && !e.may_quit() { return .Some(false) }
+            e.close_view(view)
+        }
+        .Quit { force, code } => {
+            if !force && !e.may_quit() { return .Some(false) }
+            e.quit = true
+            e.exit_code = code
+        }
+        .Read { path } => {
+            let full = e.full_path(path)
+            let bytes = std.sys.Fs.read(full) catch { std.sys.IoError { kind, .. } => { e.fail("cannot read $path: ${io_message(kind)}"); return .Some(false) } }
+            let edits: Vec<Edit> = []
+            for r in e.sel().ranges { edits.push(Edit { from: r.from(), to: r.from(), text: bytes.clone() }) }
+            e.change(move edits, .None)
+        }
+        .Move { doc, path, force } => return .Some(e.move_file(doc, path, force))
+        .ChangeDir { path } => {
+            let full = if path.is_empty() { e.home.clone() } else { e.full_path(path) }
+            let st = std.sys.Fs.stat(full) catch { std.sys.IoError { kind, .. } => { e.fail("cannot go to $path: ${io_message(kind)}"); return .Some(false) } }
+            if !(st.kind is .Dir) { e.fail("$path is not a directory"); return .Some(false) }
+            e.cwd = full.clone()
+            e.say("Current working directory is now $full")
+        }
+        .Shell { cmd } => {
+            if !ran { return if io.start(e, cmd, [], true) { .None } else { .Some(false) } }
+            let out = std.sys.decode_utf8_lossy(io.kids[0].got.view_of().to_vec())
+            let ok = io.kids[0].status == .Some(0)
+            e.info = out.trim_end().clone()
+            if ok { e.say("Command run") } else { e.fail("Command failed") }
+        }
+        .Expand { cmd, line } => {
+            if !ran { return if io.start(e, cmd, [], false) { .None } else { .Some(false) } }
+            if io.failed(mut e, 0) { return .Some(false) }
+            let out = std.sys.decode_utf8_lossy(io.kids[0].got.view_of().to_vec())
+            e.outputs.insert(cmd, if out.ends_with("\n") { out[0..out.len() - 1].clone() } else { out })
+            e.run_line(line)
+        }
+        .Pipe { cmd, how } => {
+            let s = e.sel()
+            if !ran {
+                for r in s.ranges {
+                    let input: Vec<u8> = if how == Pipe.Before || how == Pipe.After { [] } else { e.text().bytes.view_range(r.from(), r.to()).to_vec() }
+                    if !io.start(e, cmd, move input, false) { io.cancel(mut e); e.fail("cannot start the shell"); return .Some(false) }
+                }
+                return .None
+            }
+            let outs: Vec<Vec<u8>> = []
+            let good: Vec<bool> = []
+            for i in 0..io.kids.len() {
+                if how != Pipe.Keep && io.failed(mut e, i) { return .Some(false) }
+                outs.push(io.kids[i].got.view_of().to_vec())
+                good.push(io.kids[i].status == .Some(0))
+            }
+            e.piped(how, outs, good)
+        }
+        .Format { doc } => {
+            let d = e.doc_at(doc) ?? { return .Some(true) }
+            let cmd = e.docs[d].formatter.clone()
+            if cmd.is_empty() { return .Some(true) }
+            if !ran {
+                e.formatting = e.docs[d].version
+                let c = Child.start(cmd, e.cwd, e.docs[d].text.bytes.view_of().to_vec(), false) ?? { return .Some(true) }
+                io.kids.push(move c)
+                return .None
+            }
+            // A failed formatter must not stand in the way of saving.
+            if io.kids[0].status == .Some(0) && io.kids[0].got.len() > 0 && e.docs[d].version == e.formatting {
+                let out = io.kids[0].got.view_of().to_vec()
+                e.replace_text(d, out)
+            }
+        }
+        .CopyOut { text } => {
+            if !ran { return if io.start(e, COPY, text, true) { .None } else { .Some(true) } }
+        }
+        .CopyIn { then } => {
+            if !ran { return if io.start(e, PASTE, [], false) { .None } else { .Some(false) } }
+            if io.kids[0].status == .Some(0) {
+                let got = io.kids[0].got.view_of().to_vec()
+                // Our own yank, with its selections still apart, if the clipboard still holds it.
+                let own = std.bytes.Bytes.new()
+                let have = e.regs.lookup('+') ?? []
+                for i in 0..have.len() { if i > 0 { own.push_str("\n") }; own.push_bytes(have[i]) }
+                if own.view_of() != got.view_of() { e.regs.insert('+', [move got]) }
+            }
+            if then != NO_CMD { e.register = '+'; run_command(mut e, then); e.finish_command() }
+        }
+    }
+    .Some(true)
+}
+
+/// What opens a web address.
+const OPENER: str = if std.os.macos() { "open" } else { "xdg-open" }
+
+/// The clipboard: macOS, then Wayland, then X11.
+const COPY: str = "if command -v pbcopy; then exec pbcopy; elif [ -n \"$$WAYLAND_DISPLAY\" ]; then exec wl-copy; else exec xclip -i -selection clipboard; fi >/dev/null 2>&1"
+const PASTE: str = "if command -v pbpaste >/dev/null; then exec pbpaste; elif [ -n \"$$WAYLAND_DISPLAY\" ]; then exec wl-paste --no-newline; else exec xclip -o -selection clipboard; fi"
+
+pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool needs { std.sys.Fs, Sys } {
+    let d = e.doc_at(id) ?? { return true }
+    let from = e.docs[d].path.clone()
+    let to = e.full_path(path)
+    if Sys.facts(std.bytes.of_str(to)) >= 0 {
+        let st = std.sys.Fs.stat(to) catch { std.sys.IoError { .. } => return false }
+        // Into a directory, under the same name.
+        if st.kind is .Dir { to = std.path.join(to, std.path.file_name(from) ?? "") }
+    }
+    if Sys.facts(std.bytes.of_str(to)) >= 0 && !force { e.fail("$to already exists, use :mv! to overwrite"); return false }
+    if !from.is_empty() && Sys.facts(std.bytes.of_str(from)) >= 0 {
+        std.sys.Fs.rename(from, to) catch { std.sys.IoError { kind, .. } => { e.fail("cannot move $from: ${io_message(kind)}"); return false } }
+    }
+    e.docs[d].path = to.clone()
+    e.docs[d].stamp = stamp_of(to)
+    e.set_language(d, language_of(to))
+    true
+}

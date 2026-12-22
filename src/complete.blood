@@ -1,0 +1,58 @@
+namespace bx
+
+/// A directory's entries, read for a prompt that is completing a path.
+pub struct Listing { pub dir: str, pub names: Vec<str> }
+
+/// Work out what could complete the open `:` line. Paths need a directory read first: its name
+/// goes in `want_dir`, and this runs again once `listing` holds it.
+pub fn Editor.complete_prompt(mut e: Editor) {
+    let .Some(p) = std.mem.take(mut e.prompt) else { return }
+    p.items = []
+    if p.ask == Ask.Command {
+        let text = p.text()
+        let space = text.find(" ") catch { NotFound { .. } => text.len() }
+        if space == text.len() {
+            p.from = 0
+            for t in TYPED { if t.0.starts_with(text) { p.items.push(Item { text: t.0.clone(), note: t.3.clone() }) } }
+            for t in TYPED { if !t.0.starts_with(text) && (t.0.contains(text) || t.1.split(" ").contains(text)) { p.items.push(Item { text: t.0.clone(), note: t.3.clone() }) } }
+        } else if find_typed(text[0..space]) is .Some(id) {
+            let usage = TYPED[id.to_u64()].2
+            let last = space
+            for i in 0..text.len() { if text.byte(i) == ' ' { last = i } }
+            p.from = last + 1
+            let word = text[last + 1..text.len()].clone()
+            if usage.contains("[path]") { e.complete_path(mut p, word) }
+            else { for o in e.choices(usage) { if o.contains(word) { p.items.push(Item { text: o.clone() }) } } }
+        }
+    }
+    e.prompt = .Some(move p)
+}
+
+priv fn Editor.choices(e: Editor, usage: str) -> Vec<str> {
+    if usage.contains("[language]") { return language_names() }
+    if usage.contains("[ending]") { return ["lf", "crlf"] }
+    []
+}
+
+priv fn Editor.complete_path(mut e: Editor, mut p: Prompt, word: str) {
+    let cut: u64 = 0
+    for i in 0..word.len() { if word.byte(i) == '/' { cut = i + 1 } }
+    let dir = e.full_path(if cut == 0 { "." } else { word[0..cut].clone() })
+    let start = word[cut..word.len()].clone()
+    if e.listing.dir != dir { e.want_dir = dir; return }
+    for n in e.listing.names {
+        if !n.starts_with(start) || n.starts_with(".") && !start.starts_with(".") { continue }
+        p.items.push(Item { text: "${word[0..cut]}$n" })
+    }
+}
+
+pub fn Editor.read_listing(mut e: Editor) needs { std.sys.Fs } {
+    let dir = std.mem.take(mut e.want_dir)
+    if dir.is_empty() { return }
+    let names: Vec<str> = []
+    let found: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    for f in found { names.push(if f.kind is .Dir { "${f.name}/" } else { f.name.clone() }) }
+    names.sort()
+    e.listing = Listing { dir, names }
+    e.complete_prompt()
+}

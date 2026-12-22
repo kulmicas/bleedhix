@@ -1,0 +1,218 @@
+namespace bx
+
+pub fn Editor.doc_at(e: Editor, id: u64) -> Option<u64> {
+    for i in 0..e.docs.len() { if e.docs[i].id == id { return .Some(i) } }
+    .None
+}
+pub fn Editor.view_at(e: Editor, id: u64) -> Option<u64> {
+    for i in 0..e.views.len() { if e.views[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// A scratch buffer nobody has typed in.
+priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
+
+/// Show a document in the focused view.
+pub fn Editor.show(mut e: Editor, id: u64) {
+    let v = e.focus
+    let old = e.views[v].doc
+    if old == id { return }
+    e.checkpoint()
+    let blank = e.is_blank(e.here())
+    if !blank { e.push_jump() }
+    e.views[v].doc = id
+    e.docs[e.here()].seen = e.tick()
+    let has = false
+    for s in e.docs[e.here()].sels { if s.0 == e.views[v].id { has = true } }
+    if !has { e.set_sel(Sel.one(Range.at(0))) }
+    if blank && !e.is_shown(old) { e.forget(old) }
+}
+
+priv fn Editor.is_shown(e: Editor, id: u64) -> bool { e.views.any { v => v.doc == id } }
+
+pub fn Editor.tick(mut e: Editor) -> u64 { e.ticks += 1; e.ticks }
+
+/// Drop a document. Views on it go back to what they showed before.
+pub fn Editor.forget(mut e: Editor, id: u64) {
+    let d = e.doc_at(id) ?? { return }
+    take_at(mut e.docs, d)
+    for v in 0..e.views.len() {
+        let kept: Vec<Jump> = []
+        for j in e.views[v].jumps { if j.doc != id { kept.push(Jump { doc: j.doc, sel: j.sel.clone() }) } }
+        e.views[v].jump_at = kept.len()
+        e.views[v].jumps = move kept
+    }
+    if e.docs.is_empty() { let _ = e.add_doc(Text.from_str("\n")) }
+    let next = e.last_seen(0)
+    let focus = e.focus
+    for v in 0..e.views.len() {
+        if e.views[v].doc == id { e.focus = v; e.views[v].doc = next; let s = e.sel(); e.set_sel(s) }
+    }
+    e.focus = focus
+}
+
+/// The document looked at most recently, other than `but`.
+priv fn Editor.last_seen(e: Editor, but: u64) -> u64 {
+    let best: u64 = 0
+    let when: u64 = 0
+    for d in e.docs { if d.id != but && (best == 0 || d.seen > when) { best = d.id; when = d.seen } }
+    best
+}
+
+/// Another view on the focused document, below or to the right.
+pub fn Editor.split(mut e: Editor, down: bool) {
+    let v = e.focus
+    let id = e.fresh_id()
+    let sel = e.sel()
+    let jumps: Vec<Jump> = []
+    for j in e.views[v].jumps { jumps.push(Jump { doc: j.doc, sel: j.sel.clone() }) }
+    let doc = e.views[v].doc
+    let from = e.views[v].id
+    let top = e.views[v].top
+    e.panes.add(from, id, down)
+    e.views.push(View { id, doc, jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
+    e.focus = e.views.len() - 1
+    e.set_sel(sel)
+}
+
+/// Close a view. The last one closes the editor.
+pub fn Editor.close_view(mut e: Editor, id: u64) {
+    if e.views.len() == 1 { e.quit = true; return }
+    let places = e.places()
+    let at = e.view_at(id) ?? { return }
+    let next = e.views[e.focus].id
+    if next == id {
+        for i in 0..places.len() { if places[i].0 == id { next = places[if i + 1 < places.len() { i + 1 } else { i - 1 }].0 } }
+    }
+    e.panes.remove(id)
+    take_at(mut e.views, at)
+    for d in 0..e.docs.len() {
+        for i in 0..e.docs[d].sels.len() { if e.docs[d].sels[i].0 == id { take_at(mut e.docs[d].sels, i); break } }
+    }
+    e.focus = e.view_at(next) ?? 0
+}
+
+pub fn Editor.places(e: Editor) -> Vec<(u64, Rect)> {
+    let out: Vec<(u64, Rect)> = []
+    e.panes.place(e.area, mut out)
+    out
+}
+
+priv fn step_view(mut e: Editor, side: Side, swap: bool) {
+    let id = e.views[e.focus].id
+    let to = beside(e.places(), id, side) ?? { return }
+    if swap { e.panes.swap(id, to); return }
+    if e.mode == Mode.Insert { normal_mode(mut e) }
+    e.focus = e.view_at(to) ?? e.focus
+    e.mode = Mode.Normal
+}
+/// Go to the split on the left.
+fn jump_view_left(mut e: Editor) { step_view(mut e, Side.Left, false) }
+/// Go to the split below.
+fn jump_view_down(mut e: Editor) { step_view(mut e, Side.Down, false) }
+/// Go to the split above.
+fn jump_view_up(mut e: Editor) { step_view(mut e, Side.Up, false) }
+/// Go to the split on the right.
+fn jump_view_right(mut e: Editor) { step_view(mut e, Side.Right, false) }
+/// Swap with the split on the left.
+fn swap_view_left(mut e: Editor) { step_view(mut e, Side.Left, true) }
+/// Swap with the split below.
+fn swap_view_down(mut e: Editor) { step_view(mut e, Side.Down, true) }
+/// Swap with the split above.
+fn swap_view_up(mut e: Editor) { step_view(mut e, Side.Up, true) }
+/// Swap with the split on the right.
+fn swap_view_right(mut e: Editor) { step_view(mut e, Side.Right, true) }
+
+/// Go to the next split.
+fn rotate_view(mut e: Editor) {
+    let places = e.places()
+    let id = e.views[e.focus].id
+    for i in 0..places.len() { if places[i].0 == id { e.focus = e.view_at(places[(i + 1) % places.len()].0) ?? 0; return } }
+}
+/// Turn this row of splits into a column, or back.
+fn transpose_view(mut e: Editor) { let id = e.views[e.focus].id; e.panes.turn(id) }
+/// Split below.
+fn hsplit(mut e: Editor) { e.split(true) }
+/// Split to the right.
+fn vsplit(mut e: Editor) { e.split(false) }
+/// Split below with a new scratch buffer.
+fn hsplit_new(mut e: Editor) { e.split(true); let d = e.add_doc(Text.from_str("\n")); e.show(d) }
+/// Split to the right with a new scratch buffer.
+fn vsplit_new(mut e: Editor) { e.split(false); let d = e.add_doc(Text.from_str("\n")); e.show(d) }
+/// Close this split.
+fn wclose(mut e: Editor) { let id = e.views[e.focus].id; e.jobs.push(Job.Leave { view: id, force: false }) }
+/// Close every other split.
+fn wonly(mut e: Editor) {
+    let keep = e.views[e.focus].id
+    let ids = e.views.map { v => v.id }
+    for id in ids { if id != keep { e.close_view(id) } }
+}
+
+/// Remember where we are, for `C-o`.
+pub fn Editor.push_jump(mut e: Editor) {
+    // Typing after a jump is a change of its own.
+    e.checkpoint()
+    let v = e.focus
+    let doc = e.views[v].doc
+    let sel = e.sel()
+    let n = e.views[v].jump_at
+    e.views[v].jumps.truncate(n)
+    // The same place twice is one jump.
+    if n == 0 || e.views[v].jumps[n - 1].doc != doc || e.views[v].jumps[n - 1].sel != sel { e.views[v].jumps.push(Jump { doc, sel }) }
+    if e.views[v].jumps.len() > 100 { take_at(mut e.views[v].jumps, 0) }
+    e.views[v].jump_at = e.views[v].jumps.len()
+}
+
+priv fn go_to_jump(mut e: Editor, at: u64) {
+    let v = e.focus
+    let doc = e.views[v].jumps[at].doc
+    let sel = e.views[v].jumps[at].sel.clone()
+    e.checkpoint()
+    e.views[v].doc = doc
+    e.views[v].jump_at = at
+    e.docs[e.here()].seen = e.tick()
+    e.set_sel(sel)
+}
+/// Go back to where we jumped from.
+fn jump_backward(mut e: Editor) {
+    let v = e.focus
+    let n = e.times()
+    let at = e.views[v].jump_at
+    if at == e.views[v].jumps.len() {
+        // Coming from the present, which must be there to come back to.
+        e.push_jump()
+        at = e.views[v].jumps.len() - 1
+    }
+    if at >= n { go_to_jump(mut e, at - n) } else { e.views[v].jump_at = if at + 1 == e.views[v].jumps.len() { at + 1 } else { at } }
+}
+/// Go forward again after going back.
+fn jump_forward(mut e: Editor) {
+    let v = e.focus
+    let at = e.views[v].jump_at + e.times()
+    if at < e.views[v].jumps.len() { go_to_jump(mut e, at) }
+}
+/// Remember these selections in the jump list.
+fn save_selection(mut e: Editor) { e.push_jump(); e.say("Selection saved to jumplist") }
+
+priv fn step_doc(mut e: Editor, by: u64) {
+    let n = e.docs.len()
+    let to = e.docs[(e.here() + by) % n].id
+    e.show(to)
+}
+/// Go to the next buffer.
+fn goto_next_buffer(mut e: Editor) { let n = e.times(); step_doc(mut e, n) }
+/// Go to the previous buffer.
+fn goto_previous_buffer(mut e: Editor) { let n = e.docs.len(); let k = e.times() % n; step_doc(mut e, n - k) }
+/// Go to the buffer we looked at before this one.
+fn goto_last_accessed_file(mut e: Editor) {
+    let to = e.last_seen(e.views[e.focus].doc)
+    if to == 0 { e.fail("no last accessed buffer") } else { e.show(to) }
+}
+/// Go to the buffer we changed before this one.
+fn goto_last_modified_file(mut e: Editor) {
+    let here = e.views[e.focus].doc
+    let best: u64 = 0
+    let when: u64 = 0
+    for d in e.docs { if d.id != here && d.changed_at > when { best = d.id; when = d.changed_at } }
+    if best == 0 { e.fail("no last modified buffer") } else { e.show(best) }
+}

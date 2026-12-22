@@ -1,0 +1,155 @@
+namespace bx
+
+/// A compiled pattern. `^` and `$` match at every line, and case is ignored until the pattern
+/// has a capital.
+pub struct Regex { m: regex.Matcher, ordered: Option<regex.Pike>, spare: Option<regex.PikeWork> }
+
+pub fn Regex.new(pattern: str) -> Regex fails { regex.Refused } {
+    let capital = false
+    let escaped = false
+    for c in pattern.chars() {
+        if !escaped { let s = std.text.from_scalar(c); if std.text.lower(s) != s { capital = true } }
+        escaped = !escaped && c == '\\'
+    }
+    let full = "${if capital { "(?m)" } else { "(?im)" }}$pattern"
+    let m = regex.Matcher.compile(full, regex.CompileOptions { budget: .Runtime })?
+    // The fast matcher prefers the longest of several alternatives and hx2 the first, so with
+    // alternatives a second, ordered search settles where a match ends.
+    let ordered: Option<regex.Pike> = if pattern.contains("|") { .Some(regex.pike_unicode(full)?) } else { .None }
+    let spare: Option<regex.PikeWork> = if ordered is .Some(p) { .Some(p.work()) } else { .None }
+    Regex { m: move m, ordered: move ordered, spare: move spare }
+}
+
+/// The first match at or after `from`.
+pub fn Regex.find(mut r: Regex, d: [u8], from: u64) -> Option<(u64, u64)> {
+    let hit = r.m.find_bytes_at(d, from) ?? { return .None }
+    if r.ordered is .Some(p) {
+        if r.spare is .Some(w) {
+            let work = p.work()
+            if regex.find_first_bytes(p, mut work, d, hit.lo) is .Some(s) { return .Some((s.lo, s.hi)) }
+        }
+    }
+    .Some((hit.lo, hit.hi))
+}
+
+/// Every match in `d`.
+pub fn Regex.all(mut r: Regex, d: [u8]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at <= d.len() {
+        let (lo, hi) = r.find(d, at) ?? { break }
+        out.push((lo, hi))
+        at = if hi > lo { hi } else { hi + 1 }
+        while at < d.len() && d[at] & 0xc0 == 0x80 { at += 1 }
+    }
+    out
+}
+
+/// The last match that starts before `end`. Looks back in growing steps, so a near match in a
+/// huge file is found at once.
+priv fn Regex.last(mut r: Regex, t: Text, end: u64) -> Option<(u64, u64)> {
+    let d = t.bytes.view_of()
+    let span: u64 = 4096
+    let limit = end
+    loop {
+        let from = if limit > span { t.line_start(t.line_of(limit - span)) } else { 0 }
+        let best: Option<(u64, u64)> = .None
+        let at = from
+        while at < end {
+            let (lo, hi) = r.find(d, at) ?? { break }
+            if lo >= end { break }
+            best = .Some((lo, hi))
+            at = if hi > lo { hi } else { t.next(lo) }
+        }
+        if best.is_some() || from == 0 { return best }
+        span *= 4
+    }
+}
+
+/// Go to the next or previous match, around the end of the text if need be. In select mode the
+/// match joins the selections.
+pub fn Editor.search(mut e: Editor, pattern: str, back: bool, extend: bool, n: u64) -> bool {
+    if pattern.is_empty() { return true }
+    let r = Regex.new(pattern) catch { regex.Refused { .. } => { e.fail("Invalid regex: $pattern"); return false } }
+    let s = e.sel()
+    let wrapped = false
+    for _ in 0..n {
+        let lead = s.lead()
+        let found: Option<(u64, u64)> = if back { r.last(e.text(), lead.from()) } else { r.find(e.text().bytes.view_of(), lead.to()) }
+        if found.is_none() {
+            wrapped = true
+            found = if back { r.last(e.text(), e.text().len() + 1) } else { r.find(e.text().bytes.view_of(), 0) }
+        }
+        let .Some((lo, hi)) = found else { e.fail("No more matches"); return false }
+        if hi == lo { e.fail("No more matches"); return false }
+        let hit = Range.facing(lo, hi, lead)
+        if extend { let k = s.ranges.len(); s.ranges.push(hit); s = Sel.of(s.ranges, k) } else { s.ranges[s.primary] = hit; s = Sel.of(s.ranges, s.primary) }
+    }
+    if wrapped { e.say("Wrapped around document") }
+    e.set_sel(s)
+    true
+}
+
+priv fn again(mut e: Editor, back: bool) {
+    let past = e.past_of('/')
+    if past.is_empty() { return }
+    let n = e.times()
+    let extend = e.mode == Mode.Select
+    e.push_jump()
+    let _ = e.search(past[past.len() - 1], back, extend, n)
+}
+/// Go to the next match of the last search.
+fn search_next(mut e: Editor) { again(mut e, false) }
+/// Go to the previous match of the last search.
+fn search_prev(mut e: Editor) { again(mut e, true) }
+
+const SPECIAL: str = "\\.+*?()|[]{}^$$#&-~/"
+
+priv fn search_for_selection(mut e: Editor, whole: bool) {
+    let parts: Vec<str> = []
+    for r in e.sel().ranges {
+        let t = e.text()
+        let d = t.bytes.view_range(r.from(), r.to())
+        let text = std.sys.decode_utf8_lossy(d.to_vec())
+        let out = ""
+        for c in text.chars() { let s = std.text.from_scalar(c); if SPECIAL.contains(s) { out.push("\\") }; out.push(s) }
+        if whole && class_at(t, r.from()) == Class.Word && (r.from() == 0 || class_at(t, t.prev(r.from())) != Class.Word) { out = "\\b$out" }
+        if whole && class_at(t, t.prev(r.to())) == Class.Word && class_at(t, r.to()) != Class.Word { out = "$out\\b" }
+        if !parts.contains(out) { parts.push(out) }
+    }
+    let pattern = std.text.join(parts, "|")
+    e.remember('/', pattern)
+    e.say("register '/' set to '$pattern'")
+}
+/// Search for the selected text.
+fn search_selection(mut e: Editor) { search_for_selection(mut e, false) }
+/// Search for the selected text, as whole words when it is whole words.
+fn search_selection_detect_word_boundaries(mut e: Editor) { search_for_selection(mut e, true) }
+
+/// `s`, `S`, `K` and `A-K` with a pattern, starting from the selections `from`.
+pub fn Editor.pick_by_regex(mut e: Editor, ask: Ask, pattern: str, from: Sel) -> bool {
+    let r = Regex.new(pattern) catch { regex.Refused { .. } => { e.fail("Invalid regex: $pattern"); return false } }
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    for i in 0..from.ranges.len() {
+        let s = from.ranges[i]
+        let a = s.from()
+        let hits = r.all(e.text().bytes.view_range(a, s.to()))
+        let first = out.len()
+        match ask {
+            .Select => for h in hits { if h.1 > h.0 || a + h.0 < s.to() { out.push(Range.facing(a + h.0, a + h.1, s)) } }
+            .Split => {
+                let at = a
+                for h in hits { if h.1 > h.0 { out.push(Range.facing(at, a + h.0, s)); at = a + h.1 } }
+                if at < s.to() || at == a { out.push(Range.facing(at, s.to(), s)) }
+            }
+            .Keep => if !hits.is_empty() { out.push(s) }
+            _ => if hits.is_empty() { out.push(s) }
+        }
+        if i == from.primary { primary = first }
+    }
+    if out.is_empty() { e.fail(if ask == Ask.Select { "nothing selected" } else { "no selections remaining" }); return false }
+    let n = out.len()
+    e.set_sel(Sel.of(move out, std.num.min(primary, n - 1)))
+    true
+}

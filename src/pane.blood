@@ -1,0 +1,79 @@
+namespace bx
+
+/// How the screen is split. A pane shows `view`, or, when it has `kids`, holds them side by
+/// side, or stacked when `down`.
+pub struct Pane { pub view: u64 = 0, pub down: bool = false, pub kids: Vec<Pane> = [] }
+
+@derive(Copy, Eq)
+pub struct Rect { pub x: u64, pub y: u64, pub w: u64, pub h: u64 }
+
+@derive(Copy, Eq)
+pub enum Side { Left, Down, Up, Right }
+
+/// Put `new` after `at`, splitting that pane when its row or column runs the other way.
+pub fn Pane.add(mut p: Pane, at: u64, new: u64, down: bool) {
+    if p.kids.is_empty() {
+        if p.view == at { p.down = down; p.kids = [Pane { view: at }, Pane { view: new }]; p.view = 0 }
+        return
+    }
+    for i in 0..p.kids.len() {
+        if p.kids[i].kids.is_empty() && p.kids[i].view == at && p.down == down { put_at(mut p.kids, i + 1, Pane { view: new }); return }
+        p.kids[i].add(at, new, down)
+    }
+}
+
+pub fn Pane.remove(mut p: Pane, view: u64) {
+    for i in 0..p.kids.len() {
+        if p.kids[i].kids.is_empty() && p.kids[i].view == view {
+            take_at(mut p.kids, i)
+            break
+        }
+        p.kids[i].remove(view)
+    }
+    if p.kids.len() == 1 { let only = p.kids.pop() catch { NotFound { .. } => Pane {} }; p.view = only.view; p.down = only.down; p.kids = move only.kids }
+}
+
+pub fn Pane.swap(mut p: Pane, a: u64, b: u64) {
+    if p.kids.is_empty() { if p.view == a { p.view = b } else if p.view == b { p.view = a } }
+    for i in 0..p.kids.len() { p.kids[i].swap(a, b) }
+}
+
+/// Turn the row or column that holds `view` the other way.
+pub fn Pane.turn(mut p: Pane, view: u64) {
+    for i in 0..p.kids.len() {
+        if p.kids[i].kids.is_empty() && p.kids[i].view == view { p.down = !p.down; return }
+        p.kids[i].turn(view)
+    }
+}
+
+/// Where each view goes in `area`. Panes side by side have a one-column line between them.
+pub fn Pane.place(p: Pane, area: Rect, mut out: Vec<(u64, Rect)>) {
+    let n = p.kids.len()
+    if n == 0 { out.push((p.view, area)); return }
+    let gaps = if p.down { 0 } else { n - 1 }
+    let room = if p.down { area.h } else { area.w - std.num.min(area.w, gaps) }
+    let at: u64 = 0
+    for i in 0..n {
+        let size = room * (i + 1) / n - room * i / n
+        if p.down { p.kids[i].place(Rect { x: area.x, y: area.y + at, w: area.w, h: size }, mut out) }
+        else { p.kids[i].place(Rect { x: area.x + at + i, y: area.y, w: size, h: area.h }, mut out) }
+        at += size
+    }
+}
+
+/// The view next to `view` on one side, the one nearest its top left corner.
+pub fn beside(places: Vec<(u64, Rect)>, view: u64, side: Side) -> Option<u64> {
+    let r = Rect { x: 0, y: 0, w: 0, h: 0 }
+    for p in places { if p.0 == view { r = p.1 } }
+    for p in places {
+        let o = p.1
+        let touches = match side {
+            .Left => o.x + o.w + 1 == r.x && o.y <= r.y && r.y < o.y + o.h
+            .Right => r.x + r.w + 1 == o.x && o.y <= r.y && r.y < o.y + o.h
+            .Up => o.y + o.h == r.y && o.x <= r.x && r.x < o.x + o.w + 1
+            .Down => r.y + r.h == o.y && o.x <= r.x && r.x < o.x + o.w + 1
+        }
+        if touches { return .Some(p.0) }
+    }
+    .None
+}

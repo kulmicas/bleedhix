@@ -1,0 +1,242 @@
+namespace bx
+
+/// What a failed file operation says to the user.
+pub fn io_message(k: std.sys.IoKind) -> str {
+    match k {
+        .NotFound => "no such file or directory", .Denied => "permission denied", .Exists => "already exists"
+        .NotDir => "not a directory", .IsDir => "is a directory", .NotEmpty => "directory not empty"
+        .Other { code } => if code == 28 { "no space left on device" } else if code == 30 { "read-only file system" } else if code == 69 || code == 122 { "disk quota exceeded" } else { "input/output error ($code)" }
+        _ => "input/output error"
+    }
+}
+
+/// An absolute path: `~` is home, and anything relative starts at `cwd`.
+pub fn Editor.full_path(e: Editor, path: str) -> str {
+    if path == "~" { return e.home.clone() }
+    let p = if path.starts_with("~/") { std.path.join(e.home, path[2..path.len()].clone()) } else if path.starts_with("/") { path.clone() } else { std.path.join(e.cwd, path) }
+    std.path.normalize(p)
+}
+
+pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
+    try { let s = std.sys.Fs.stat(path)?; Option.Some { value: Stamp { size: s.len, modified_ns: s.modified.ns, inode: s.inode } } } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Replace the file at `path`, so that at every moment either the old or the new content is
+/// whole on disk. `backup` is where a copy goes when the file has to be written in place.
+pub fn write_safely(path: str, bytes: [u8], backup: str) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
+    let facts = Sys.facts(std.bytes.of_str(real))
+    let temp = "$real.bx-tmp"
+    if facts < 0 {
+        // Nothing to lose yet, but a half-written new file should not look like a whole one.
+        put_new(temp, bytes)?
+        std.sys.Fs.rename(temp, real) catch { e => { drop_file(temp); fail e } }
+        return
+    }
+    // Renaming a new file into place is safest, but it would cut the other names of a file with
+    // hard links, and cannot keep an owner we may not set.
+    if facts & 2 == 0 {
+        let staged = try { put_new(temp, bytes)?; true } catch { std.sys.IoError { kind, path } => { drop_file(temp); if kind is .Denied { false } else { fail std.sys.IoError { kind, path } } } }
+        if staged {
+            if Sys.dress(std.bytes.of_str(real), std.bytes.of_str(temp)) == 0 {
+                std.sys.Fs.rename(temp, real) catch { e => { drop_file(temp); fail e } }
+                sync_parent(real)
+                return
+            }
+            drop_file(temp)
+        }
+    }
+    let old = std.sys.Fs.read(real)?
+    put_new(backup, old)?
+    try { put_over(real, bytes)? } catch { e => {
+        // Put the old text back. Its room was never given up, so this works on a full disk.
+        let back = try { put_over(real, old)?; true } catch { std.sys.IoError { .. } => false }
+        if back { drop_file(backup) }
+        fail e
+    } }
+    drop_file(backup)
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+
+priv fn put_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Truncate)?
+    try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)? } catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+    std.sys.Fs.close(move fd)?
+}
+
+/// Write over a file without letting go of its blocks first, then cut it to size.
+priv fn put_over(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+    try {
+        let at: u64 = 0
+        while at < bytes.len() { at += std.sys.Fs.write_at(fd, at, bytes[at..bytes.len()])? }
+        std.sys.Fs.truncate(fd, bytes.len())?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+    } catch { e => { std.sys.Fs.close_quiet(move fd); fail e } }
+    std.sys.Fs.close(move fd)?
+}
+
+priv fn sync_parent(path: str) needs { std.sys.Fs } {
+    let dir = std.path.parent(path) catch { NotFound { .. } => return }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Turn file bytes into a document.
+pub fn Doc.fill(mut d: Doc, move bytes: Vec<u8>) {
+    d.bom = bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
+    d.text = Text.from_bytes(if d.bom { bytes.slice(3, bytes.len()) } else { move bytes })
+    let end = d.text.line_end(0)
+    d.crlf = end < d.text.len() && d.text.byte(end) == '\r'
+    d.indent = guess_indent(d.text) ?? d.indent
+}
+
+/// The indentation most lines step by, from the first thousand.
+pub fn guess_indent(t: Text) -> Option<str> {
+    let votes: Vec<u64> = Vec.filled(9, 0)
+    let last: u64 = 0
+    for l in 0..std.num.min(t.line_count(), 1000) {
+        let from = t.line_start(l)
+        let at = text_start(t, l)
+        if at == t.line_end(l) { continue }
+        if at > from && t.byte(from) == '\t' { votes[0] += 1; last = 0; continue }
+        let width = at - from
+        if width > last && width - last >= 2 && width - last <= 8 { votes[width - last] += 1 }
+        last = width
+    }
+    let best: u64 = 0
+    for i in 1..9 { if votes[i] > votes[best] { best = i } }
+    if votes[best] == 0 { .None } else if best == 0 { .Some("\t") } else { .Some(std.text.repeat(" ", best)) }
+}
+
+pub fn Editor.open_file(mut e: Editor, path: str, how: Where, line: u64, col: u64) -> bool needs { std.sys.Fs } {
+    let full = e.full_path(path)
+    let id: u64 = 0
+    for d in e.docs { if d.path == full { id = d.id } }
+    if id == 0 {
+        let bytes: Option<Vec<u8>> = try { Option.Some { value: std.sys.Fs.read(full)? } } catch { std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound) { e.fail("cannot open $path: ${io_message(kind)}"); return false }
+            .None
+        } }
+        id = e.add_doc(Text.from_str("\n"))
+        let d = e.docs.len() - 1
+        e.docs[d].path = full.clone()
+        e.set_language(d, language_of(full))
+        if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp_of(full) }
+    }
+    match how { .Here => {}, .Below => e.split(true), .Right => e.split(false) }
+    e.show(id)
+    if line > 0 {
+        let t = e.text()
+        let l = std.num.min(line - 1, last_line(t))
+        let at = std.num.min(t.line_start(l) + std.num.max(col, 1) - 1, t.line_end(l))
+        e.set_sel(Sel.one(Range.at(at)))
+    }
+    true
+}
+
+/// Tidy the text the way the options ask before it is saved. Undo brings it back.
+priv fn Editor.tidy(mut e: Editor, d: u64) {
+    let edits: Vec<Edit> = []
+    {
+        let t = e.docs[d].text
+        if t.len() == 0 { return }
+        let end = t.len()
+        if e.opts.trim_newlines {
+            // Leave one newline of those at the end.
+            let l = t.line_count() - 1
+            while l > 1 && t.line_start(l) == end && t.line_start(l - 1) == t.line_end(l - 1) { l -= 1; end = t.line_start(l) }
+        }
+        if e.opts.trim_spaces {
+            for l in 0..t.line_count() {
+                let to = t.line_end(l)
+                if t.line_start(l) >= end { break }
+                let from = to
+                while from > t.line_start(l) && is_blank(t.byte(from - 1)) { from -= 1 }
+                if from < to { edits.push(Edit { from, to, text: [] }) }
+            }
+        }
+        if end < t.len() { edits.push(Edit { from: end, to: t.len(), text: [] }) }
+        else if e.opts.final_newline && t.byte(end - 1) != '\n' { edits.push(Edit { from: end, to: end, text: std.bytes.of_str(if e.docs[d].crlf { "\r\n" } else { "\n" }) }) }
+    }
+    e.change_doc(d, move edits)
+    e.checkpoint_doc(d)
+}
+
+pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool needs { std.sys.Fs, Sys } {
+    let d = e.doc_at(id) ?? { return true }
+    let to = if path.is_empty() { e.docs[d].path.clone() } else { e.full_path(path) }
+    if to.is_empty() { e.fail("Can't save with no path set!"); return false }
+    e.checkpoint_doc(d)
+    let now = stamp_of(to)
+    let moved = to != e.docs[d].path
+    if !force {
+        if now is .Some(s) {
+            if moved && s.size > 0 { e.fail("$to already exists, use :w! to overwrite"); return false }
+            if !moved && e.docs[d].stamp != now { e.fail("file modified by an external process, use :w! to overwrite"); return false }
+        }
+    }
+    let facts = Sys.facts(std.bytes.of_str(to))
+    if facts >= 0 && facts & 1 == 0 && !force { e.fail("Path is read only"); return false }
+    if facts < 0 {
+        let dir = std.path.parent(to) catch { NotFound { .. } => "/" }
+        if Sys.facts(std.bytes.of_str(dir)) < 0 {
+            if !force { e.fail("can't save file, parent directory does not exist (use :w! to create it)"); return false }
+            std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => { e.fail("cannot create $dir: ${io_message(kind)}"); return false } }
+        }
+    }
+    e.tidy(d)
+    let bom: Vec<u8> = if e.docs[d].bom { [0xef, 0xbb, 0xbf] } else { [] }
+    let backup = "${e.state_dir()}/${std.text.replace(to, "/", "%")}.backup"
+    let done = try {
+        if bom.is_empty() { write_safely(to, e.docs[d].text.bytes, backup)? } else {
+            let all = std.bytes.Bytes.new()
+            all.push_bytes(bom)
+            all.push_bytes(e.docs[d].text.bytes)
+            write_safely(to, all, backup)?
+        }
+        true
+    } catch { std.sys.IoError { kind, .. } => { e.fail("cannot save $to: ${io_message(kind)}"); false } }
+    if !done { return false }
+    if moved && e.docs[d].lang.is_empty() { e.set_language(d, language_of(to)) }
+    e.docs[d].path = to.clone()
+    e.docs[d].stamp = stamp_of(to)
+    e.docs[d].saved = e.docs[d].history.at
+    e.say("'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B")
+    true
+}
+
+/// Read a file again, changing only the lines that differ so that cursors and undo stay.
+pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
+    let d = e.doc_at(id) ?? { return true }
+    let path = e.docs[d].path.clone()
+    if path.is_empty() { e.fail("this buffer has no file"); return false }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => { e.fail("cannot read $path: ${io_message(kind)}"); return false } }
+    e.checkpoint_doc(d)
+    let fresh = Doc { id: 0, text: Text.from_str(""), history: History.new() }
+    fresh.fill(move bytes)
+    e.docs[d].bom = fresh.bom
+    e.docs[d].crlf = fresh.crlf
+    e.replace_text(d, fresh.text.bytes.view_of())
+    e.docs[d].stamp = stamp_of(path)
+    e.docs[d].saved = e.docs[d].history.at
+    true
+}
+
+/// Make a document's text `want`, touching only what lies between the shared start and end.
+pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
+    let edits: Vec<Edit> = []
+    {
+        let have = e.docs[d].text.bytes.view_of()
+        let most = std.num.min(have.len(), want.len())
+        let a: u64 = 0
+        while a < most && have[a] == want[a] { a += 1 }
+        let b: u64 = 0
+        while b < most - a && have[have.len() - 1 - b] == want[want.len() - 1 - b] { b += 1 }
+        if a < have.len() - b || a < want.len() - b { edits.push(Edit { from: a, to: have.len() - b, text: want[a..want.len() - b].to_vec() }) }
+    }
+    e.change_doc(d, move edits)
+    e.checkpoint_doc(d)
+}
+
+pub fn Editor.state_dir(e: Editor) -> str { "${e.home}/.local/state/bleedhex" }

@@ -1,0 +1,227 @@
+namespace bx
+
+priv fn here_id(e: Editor) -> u64 { e.docs[e.here()].id }
+priv fn view_id(e: Editor) -> u64 { e.views[e.focus].id }
+priv fn save(mut e: Editor, doc: u64, a: Args) { save_as(mut e, doc, a.get(0), a.force, !a.has("--no-format")) }
+priv fn save_as(mut e: Editor, doc: u64, path: str, force: bool, format: bool) {
+    if format && e.opts.auto_format { e.jobs.push(Job.Format { doc }) }
+    e.jobs.push(Job.Save { doc, path: path.clone(), force })
+}
+priv fn save_changed(mut e: Editor, a: Args) {
+    for d in e.docs.map({ d => (d.id, d.is_changed()) }) { if d.1 { save(mut e, d.0, a) } }
+}
+
+/// :write|w ! [path] [--no-format] - Write the file.
+fn ex_write(mut e: Editor, a: Args) { let d = here_id(e); save(mut e, d, a) }
+/// :write-quit|wq ! [path] [--no-format] - Write the file and close this view.
+fn ex_write_quit(mut e: Editor, a: Args) {
+    let d = here_id(e)
+    let view = view_id(e)
+    save(mut e, d, a)
+    e.jobs.push(Job.Leave { view, force: false })
+}
+/// :exit|x|xit ! [path] [--no-format] - Write the file if it changed, and close this view.
+fn ex_exit(mut e: Editor, a: Args) {
+    let d = here_id(e)
+    let view = view_id(e)
+    if !a.words.is_empty() || e.docs[e.here()].is_changed() && !e.docs[e.here()].path.is_empty() { save(mut e, d, a) }
+    e.jobs.push(Job.Leave { view, force: false })
+}
+/// :update|u ! [--no-format] - Write the file if it changed.
+fn ex_update(mut e: Editor, a: Args) { if e.docs[e.here()].is_changed() { let d = here_id(e); save(mut e, d, a) } }
+/// :write-all|wa ! [--no-format] - Write every file that changed.
+fn ex_write_all(mut e: Editor, a: Args) { save_changed(mut e, a) }
+/// :write-quit-all|wqa|xa ! [--no-format] - Write every file that changed, and quit.
+fn ex_write_quit_all(mut e: Editor, a: Args) { save_changed(mut e, a); e.jobs.push(Job.Quit { force: false, code: 0 }) }
+/// :write-buffer-close|wbc ! [path] [--no-format] - Write the file and close the buffer.
+fn ex_write_buffer_close(mut e: Editor, a: Args) { let d = here_id(e); save(mut e, d, a); e.jobs.push(Job.Drop { doc: d, force: false }) }
+/// :quit|q ! - Close this view. The last one quits.
+fn ex_quit(mut e: Editor, a: Args) { let view = view_id(e); e.jobs.push(Job.Leave { view, force: a.force }) }
+/// :quit-all|qa ! - Quit.
+fn ex_quit_all(mut e: Editor, a: Args) { e.jobs.push(Job.Quit { force: a.force, code: 0 }) }
+/// :cquit|cq ! [code] - Quit with an exit code, 1 unless given.
+fn ex_cquit(mut e: Editor, a: Args) { e.jobs.push(Job.Quit { force: a.force, code: (number(a.get(0)) ?? 1).to_u8() }) }
+
+/// :open|o|e|edit [path] - Open a file. `path:line:column` goes there.
+fn ex_open(mut e: Editor, a: Args) {
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Here, line, col }) }
+}
+/// :hsplit|hs|sp [path] - Split below, showing this file or another.
+fn ex_hsplit(mut e: Editor, a: Args) {
+    if a.words.is_empty() { hsplit(mut e) }
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Below, line, col }) }
+}
+/// :vsplit|vs [path] - Split to the right, showing this file or another.
+fn ex_vsplit(mut e: Editor, a: Args) {
+    if a.words.is_empty() { vsplit(mut e) }
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Right, line, col }) }
+}
+/// :hsplit-new|hnew - Split below with a new scratch buffer.
+fn ex_hsplit_new(mut e: Editor, a: Args) { hsplit_new(mut e) }
+/// :vsplit-new|vnew - Split to the right with a new scratch buffer.
+fn ex_vsplit_new(mut e: Editor, a: Args) { vsplit_new(mut e) }
+/// :new|n - Open a new scratch buffer.
+fn ex_new(mut e: Editor, a: Args) { let d = e.add_doc(Text.from_str("\n")); e.push_jump(); let v = e.focus; e.views[v].doc = d; e.docs[e.here()].seen = e.tick(); e.set_sel(Sel.one(Range.at(0))) }
+
+/// Take `path:12:3` apart. The numbers count from 1; 0 stands for none.
+pub fn split_place(text: str) -> (str, u64, u64) {
+    let parts = text.split(":")
+    let n = parts.len()
+    if n > 2 && number(parts[n - 2]).is_some() && number(parts[n - 1]).is_some() {
+        return (std.text.join(parts.slice(0, n - 2), ":"), number(parts[n - 2]) ?? 0, number(parts[n - 1]) ?? 0)
+    }
+    if n > 1 && number(parts[n - 1]).is_some() { return (std.text.join(parts.slice(0, n - 1), ":"), number(parts[n - 1]) ?? 0, 1) }
+    (text.clone(), 0, 0)
+}
+
+/// :buffer-close|bc|bclose ! - Close this buffer.
+fn ex_buffer_close(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push(Job.Drop { doc, force: a.force }) }
+/// :buffer-close-others|bco|bcloseother ! - Close every other buffer.
+fn ex_buffer_close_others(mut e: Editor, a: Args) { let keep = here_id(e); for id in e.docs.map({ d => d.id }) { if id != keep { e.jobs.push(Job.Drop { doc: id, force: a.force }) } } }
+/// :buffer-close-all|bca|bcloseall ! - Close every buffer.
+fn ex_buffer_close_all(mut e: Editor, a: Args) { for id in e.docs.map({ d => d.id }) { e.jobs.push(Job.Drop { doc: id, force: a.force }) } }
+/// :buffer-next|bn|bnext - Go to the next buffer.
+fn ex_buffer_next(mut e: Editor, a: Args) { goto_next_buffer(mut e) }
+/// :buffer-previous|bp|bprev - Go to the previous buffer.
+fn ex_buffer_previous(mut e: Editor, a: Args) { goto_previous_buffer(mut e) }
+
+/// :reload|rl - Read the file from disk again.
+fn ex_reload(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push(Job.Reload { doc }) }
+/// :reload-all|rla - Read every file from disk again.
+fn ex_reload_all(mut e: Editor, a: Args) { for d in e.docs.map({ d => (d.id, d.path.is_empty()) }) { if !d.1 { e.jobs.push(Job.Reload { doc: d.0 }) } } }
+/// :read|r [path] - Insert a file.
+fn ex_read(mut e: Editor, a: Args) { if a.words.is_empty() { e.fail("'read': needs a file") } else { e.jobs.push(Job.Read { path: a.get(0) }) } }
+/// :move|mv ! [path] - Move the file to another path.
+fn ex_move(mut e: Editor, a: Args) { let doc = here_id(e); if a.words.is_empty() { e.fail("'move': needs a path") } else { e.jobs.push(Job.Move { doc, path: a.get(0), force: a.force }) } }
+/// :change-current-directory|cd [path] - Change the working directory.
+fn ex_cd(mut e: Editor, a: Args) { e.jobs.push(Job.ChangeDir { path: a.get(0) }) }
+/// :show-directory|pwd - Show the working directory.
+fn ex_pwd(mut e: Editor, a: Args) { let d = e.cwd.clone(); e.say("Current working directory is $d") }
+
+/// :goto|g [line] - Go to a line.
+fn ex_goto(mut e: Editor, a: Args) {
+    let n = number(a.get(0)) ?? { e.fail("'goto': needs a line number"); return }
+    e.count = std.num.max(n, 1)
+    goto_line(mut e)
+    e.count = 0
+}
+/// :earlier|ear [steps] - Go back in the undo tree, by steps or by time as in 5m.
+fn ex_earlier(mut e: Editor, a: Args) { travel(mut e, a.get(0), true) }
+/// :later|lat [steps] - Go forward in the undo tree, by steps or by time as in 5m.
+fn ex_later(mut e: Editor, a: Args) { travel(mut e, a.get(0), false) }
+
+/// :set-language|lang [language] - Set or show the language.
+fn ex_language(mut e: Editor, a: Args) {
+    let d = e.here()
+    if a.words.is_empty() { let l = e.docs[d].lang.clone(); e.say(if l.is_empty() { "text" } else { l }); return }
+    e.set_language(d, a.get(0))
+}
+/// :indent-style [style] - Set or show the indentation: tabs, or 1 to 16 spaces.
+fn ex_indent_style(mut e: Editor, a: Args) {
+    let d = e.here()
+    let w = a.get(0)
+    if w.is_empty() { let u = e.docs[d].indent.clone(); e.say(if u == "\t" { "tabs" } else { "${u.len()} spaces" }); return }
+    if w == "t" || w == "tab" || w == "tabs" || w == "0" { e.docs[d].indent = "\t"; return }
+    let n = number(w) ?? 0
+    if n == 0 || n > 16 { e.fail("'indent-style': not an indent style: $w"); return }
+    e.docs[d].indent = std.text.repeat(" ", n)
+}
+/// :line-ending [ending] - Set or show the line ending: lf or crlf.
+fn ex_line_ending(mut e: Editor, a: Args) {
+    let d = e.here()
+    let w = a.get(0)
+    if w.is_empty() { let c = e.docs[d].crlf; e.say(if c { "crlf" } else { "line feed" }); return }
+    if w != "lf" && w != "crlf" { e.fail("'line-ending': not a line ending: $w"); return }
+    e.docs[d].crlf = w == "crlf"
+    let edits: Vec<Edit> = []
+    {
+        let t = e.text()
+        for l in 0..t.line_count() - 1 {
+            let from = t.line_end(l)
+            let to = t.line_start(l + 1)
+            if (to - from == 2) != (w == "crlf") { edits.push(if w == "crlf" { Edit { from, to: from, text: ['\r'] } } else { Edit { from, to: to - 1, text: [] } }) }
+        }
+    }
+    e.change(move edits, .None)
+}
+/// :character-info|char - Describe the character under the cursor.
+fn ex_character_info(mut e: Editor, a: Args) {
+    let t = e.text()
+    let at = e.sel().lead().cursor(t)
+    let to = t.next(at)
+    if at == to { return }
+    let bytes = t.bytes.view_range(at, to)
+    let shown = ""
+    let codes = ""
+    let hex = ""
+    let p = at
+    while p < to {
+        let c = scalar_at(t, p)
+        let size = std.text.from_scalar(c).len()
+        shown.push(match c { '\r' => "\\r", '\n' => "\\n", '\t' => "\\t", 0 => "\\0", _ => std.text.from_scalar(c) })
+        codes.push("${if codes.is_empty() { "" } else { " " }}U+${to_hex(c.to_u64(), 4)}")
+        if !hex.is_empty() { hex.push(" +") }
+        for i in 0..size { hex.push(" ${to_hex(t.byte(p + i).to_u64(), 2)}") }
+        p += size
+    }
+    let dec = if bytes.len() == 1 { " Dec ${bytes[0]}" } else { "" }
+    e.say("\"$shown\" ($codes)$dec Hex$hex")
+}
+pub fn to_hex(n: u64, width: u64) -> str {
+    let out = ""
+    let digits: u64 = 1
+    while digits < 16 && n >> (digits * 4) > 0 { digits += 1 }
+    for i in 0..std.num.max(digits, width) { let d = std.num.max(digits, width) - 1 - i; out.push("0123456789abcdef"[(n >> (d * 4)) & 15..((n >> (d * 4)) & 15) + 1]) }
+    out
+}
+
+/// :echo [text] - Show text in the status line.
+fn ex_echo(mut e: Editor, a: Args) { e.say(std.text.join(a.words, " ")) }
+/// :set-register [register] [text] - Put text in a register.
+fn ex_set_register(mut e: Editor, a: Args) {
+    if a.words.len() < 2 { e.fail("'set-register': needs a register and text"); return }
+    e.set_reg(scalar_at(Text.from_str(a.get(0)), 0), [std.bytes.of_str(std.text.join(a.words.slice(1, a.words.len()), " "))])
+}
+/// :clear-register [register] - Empty a register, or all of them.
+fn ex_clear_register(mut e: Editor, a: Args) { if a.words.is_empty() { e.regs = Map.new() } else { let _ = e.regs.remove(scalar_at(Text.from_str(a.get(0)), 0)) } }
+/// :yank-join [separator] - Yank the selections as one, with a separator between them.
+fn ex_yank_join(mut e: Editor, a: Args) {
+    let out = std.bytes.Bytes.new()
+    let sep = if a.words.is_empty() { eol(e) } else { a.get(0) }
+    let s = e.sel()
+    for i in 0..s.ranges.len() { if i > 0 { out.push_str(sep) }; out.push_bytes(e.text().bytes.view_range(s.ranges[i].from(), s.ranges[i].to())) }
+    e.set_reg('"', [std.bytes.Bytes.into_vec(move out)])
+}
+
+/// :sort [-r] [--reverse] [-i] [--insensitive] - Sort the selections; -r reverses, -i ignores case.
+fn ex_sort(mut e: Editor, a: Args) {
+    let s = e.sel()
+    if s.ranges.len() < 2 { e.fail("'sort': Sorting requires multiple selections. Hint: split selection first"); return }
+    let texts: Vec<Vec<u8>> = []
+    for r in s.ranges { texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+    let fold = a.has("-i") || a.has("--insensitive")
+    let back = a.has("-r") || a.has("--reverse")
+    texts.sort_by { a, b => { let o = if fold { lower(a).cmp(lower(b)) } else { a.cmp(b) }; if back { o.reverse() } else { o } } }
+    replace_each(mut e) { _, i, _ => texts[i].clone() }
+}
+priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b.clone())) }
+
+/// :run-shell-command|sh|! command... - Run a shell command and show what it prints.
+fn ex_sh(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Shell { cmd: a.get(0) }) } }
+/// :pipe|| command... - Replace each selection with what a shell command makes of it.
+fn ex_pipe(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Replace }) } }
+/// :pipe-to command... - Send each selection to a shell command.
+fn ex_pipe_to(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Ignore }) } }
+/// :insert-output command... - Insert a shell command's output before each selection.
+fn ex_insert_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Before }) } }
+/// :append-output command... - Insert a shell command's output after each selection.
+fn ex_append_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.After }) } }
+
+/// :clipboard-yank - Copy the selections to the clipboard.
+fn ex_clipboard_yank(mut e: Editor, a: Args) { yank_to_clipboard(mut e) }
+/// :clipboard-paste-after - Paste the clipboard after each selection.
+fn ex_clipboard_paste_after(mut e: Editor, a: Args) { paste_clipboard_after(mut e) }
+/// :clipboard-paste-before - Paste the clipboard before each selection.
+fn ex_clipboard_paste_before(mut e: Editor, a: Args) { paste_clipboard_before(mut e) }
+/// :clipboard-paste-replace - Replace the selections with the clipboard.
+fn ex_clipboard_paste_replace(mut e: Editor, a: Args) { replace_selections_with_clipboard(mut e) }

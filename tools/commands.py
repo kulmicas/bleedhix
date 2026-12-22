@@ -20,7 +20,22 @@ out += ['        _ => {}', '    }', '}', '', 'pub fn find_command(name: str) -> 
         '    let hi: u64 = COMMANDS.len()', '    while lo < hi {', '        let mid = (lo + hi) / 2',
         '        if COMMANDS[mid].0 == name { return .Some(mid.to_u32()) }',
         '        if COMMANDS[mid].0 < name { lo = mid + 1 } else { hi = mid }', '    }', '    .None', '}', '']
+typed = []
+for path in sorted(src.glob("*.blood")):
+    for m in re.finditer(r"^/// :(\S+?)((?: \S+)*?) - (.*)\nfn (ex_[a-z_]+)\(", path.read_text(), re.M):
+        name, *others = m[1].split("|") if m[1] != "pipe||" else ["pipe", "|"]
+        typed.append((name, " ".join(others), m[2].strip(), m[3], m[4]))
+typed.sort()
+out += ['/// Every `:` command: name, other names, usage and help. `!` in the usage means it can be forced;',
+        '/// `...` that it takes the rest of the line as it is.',
+        f'const TYPED: [(str, str, str, str); {len(typed)}] = [']
+out += [f'    ("{a}", "{b}", "{c}", "{d}"),' for a, b, c, d, _ in typed]
+out += [']', '', 'pub fn run_typed(mut e: Editor, id: u32, a: Args) {', '    match id {']
+out += [f'        {i} => {t[4]}(mut e, a)' for i, t in enumerate(typed)]
+out += ['        _ => {}', '    }', '}', '', 'pub fn find_typed(name: str) -> Option<u32> {',
+        '    for i in 0..TYPED.len() {', '        let t = TYPED[i]',
+        '        if t.0 == name || t.1.split(" ").contains(name) { return .Some(i.to_u32()) }', '    }', '    .None', '}', '']
 (src / "commands.blood").write_text("\n".join(out))
-print(len(names), "commands")
+print(len(names), "commands,", len(typed), "typed")
 bound = set(re.findall(r"^[nsi]+ \S+ (\w+)$", (src / "keymap.blood").read_text(), re.M))
 if bound - set(names): raise SystemExit(f"bound to no command: {sorted(bound - set(names))}")

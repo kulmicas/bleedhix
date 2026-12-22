@@ -1,0 +1,8 @@
+namespace bx
+
+/// The language of a file, by its name; empty when unknown.
+pub fn language_of(path: str) -> str { "" }
+
+pub fn Editor.set_language(mut e: Editor, d: u64, name: str) { e.docs[d].lang = name.clone() }
+
+pub fn language_names() -> Vec<str> { [] }

@@ -1,0 +1,91 @@
+namespace bx
+
+@repr(C) @derive(Copy)
+pub struct Spawned { pub pid: i32, pub inn: i32, pub out: i32, pub err: i32 }
+
+/// `src/c/sys.c`.
+pub extern service Sys {
+    fn spawn(args: [u8], cwd: [u8], merge: i32, mut c: Spawned) -> i32 = "bx_spawn";
+    fn read(fd: i32, mut b: [u8]) -> i64 = "bx_read";
+    fn write(fd: i32, b: [u8]) -> i64 = "bx_write";
+    fn close(fd: i32) = "bx_close";
+    fn kill(pid: i32) = "bx_kill";
+    fn wait(pid: i32) -> i32 = "bx_wait";
+    fn facts(path: [u8]) -> i32 = "bx_facts";
+    fn dress(from: [u8], to: [u8]) -> i32 = "bx_dress";
+}
+
+/// A running program. Its pipes never block; `step` moves what it can.
+pub struct Child {
+    pub pid: i32
+    pub inn: i32
+    pub out: i32
+    pub err: i32
+    pub input: Vec<u8>
+    pub sent: u64 = 0
+    pub got: std.bytes.Bytes
+    pub errors: std.bytes.Bytes
+    pub status: Option<i32> = .None
+    /// Keep stdin open for more, as a language server needs.
+    pub stay: bool = false
+}
+
+pub fn Child.start(args: Vec<str>, cwd: str, move input: Vec<u8>, merge: bool) -> Option<Child> needs { Sys } {
+    let c = Spawned { pid: 0, inn: -1, out: -1, err: -1 }
+    let line = std.bytes.Bytes.new()
+    for a in args { line.push_str(a); line.push_byte(0) }
+    if Sys.spawn(line, std.bytes.of_str(cwd), if merge { 1 } else { 0 }, mut c) != 0 { return .None }
+    .Some(Child { pid: c.pid, inn: c.inn, out: c.out, err: c.err, input: move input, got: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() })
+}
+
+pub fn Child.is_done(c: Child) -> bool { c.out < 0 && c.err < 0 && c.status.is_some() }
+
+/// Send and take what is ready, up to 256 KB. Answers whether anything moved.
+pub fn Child.step(mut c: Child) -> bool needs { Sys } {
+    let moved = false
+    if c.inn >= 0 {
+        while c.sent < c.input.len() {
+            let n = Sys.write(c.inn, c.input[c.sent..std.num.min(c.input.len(), c.sent + 65536)])
+            if n < 0 { break }
+            // It closed its input; the rest has nowhere to go.
+            if n == 0 { c.sent = c.input.len(); break }
+            c.sent += n.to_u64()
+            moved = true
+        }
+        if c.sent == c.input.len() {
+            c.input = []
+            c.sent = 0
+            if !c.stay { Sys.close(c.inn); c.inn = -1 }
+        }
+    }
+    if c.out >= 0 { let (more, open) = drain(c.out, mut c.got); moved = moved || more; if !open { Sys.close(c.out); c.out = -1 } }
+    if c.err >= 0 { let (more, open) = drain(c.err, mut c.errors); moved = moved || more; if !open { Sys.close(c.err); c.err = -1 } }
+    if c.out < 0 && c.err < 0 && c.status.is_none() {
+        let s = Sys.wait(c.pid)
+        if s >= 0 { c.status = .Some(s) }
+        moved = true
+    }
+    moved
+}
+
+priv fn drain(fd: i32, mut into: std.bytes.Bytes) -> (bool, bool) needs { Sys } {
+    let moved = false
+    for _ in 0..4 {
+        let at = into.len()
+        into.resize(at + 65536, 0)
+        let n = { let w = into.slice_mut(at, at + 65536); Sys.read(fd, mut w) }
+        into.truncate(at + (if n > 0 { n.to_u64() } else { 0 }))
+        if n == 0 { return (moved, false) }
+        if n < 0 { return (moved, true) }
+        moved = true
+    }
+    (moved, true)
+}
+
+pub fn Child.stop(mut c: Child) needs { Sys } {
+    Sys.kill(c.pid)
+    for fd in [c.inn, c.out, c.err] { if fd >= 0 { Sys.close(fd) } }
+    c.inn = -1
+    c.out = -1
+    c.err = -1
+}
