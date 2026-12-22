@@ -1,7 +1,7 @@
 namespace bx
 
 /// Programs running for the job at the front of the queue.
-pub struct Io { pub kids: Vec<Child> = [] }
+pub struct Io { pub kids: Vec<Child> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
 /// until they finish, and keys wait behind it.
@@ -49,6 +49,16 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
     let job = e.jobs[0].clone()
     match job {
         .Open { path, how, line, col } => return .Some(e.open_file(path, how, line, col))
+        .Show { path, doc, how, from, to } => {
+            if path.is_empty() {
+                if e.doc_at(doc).is_none() { e.fail("that buffer is closed"); return .Some(false) }
+                if how != Where.Here { e.split(how == Where.Below) }
+                e.show(doc)
+            } else if !e.open_file(path, how, 0, 0) { return .Some(false) }
+            let end = e.text().len()
+            e.set_sel(Sel.one(Range { anchor: std.num.min(from, end), head: std.num.min(to, end) }))
+            align_view_center(mut e)
+        }
         .Find { name, how } => {
             if name.starts_with("http://") || name.starts_with("https://") {
                 if !ran {
@@ -94,6 +104,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             let st = std.sys.Fs.stat(full) catch { std.sys.IoError { kind, .. } => { e.fail("cannot go to $path: ${io_message(kind)}"); return .Some(false) } }
             if !(st.kind is .Dir) { e.fail("$path is not a directory"); return .Some(false) }
             e.cwd = full.clone()
+            e.root = project_of(full)
             e.say("Current working directory is now $full")
         }
         .Shell { cmd } => {
@@ -161,6 +172,17 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
         }
     }
     .Some(true)
+}
+
+/// The nearest directory at or above `dir` that holds a repository or our own settings.
+pub fn project_of(dir: str) -> str needs { Sys } {
+    let at = dir.clone()
+    loop {
+        for mark in [".git", ".jj", ".bleedhex", ".helix"] { if Sys.facts(std.bytes.of_str(std.path.join(at, mark))) >= 0 { return at } }
+        let up = std.path.parent(at) ?? { return dir.clone() }
+        if up == at || up.is_empty() { return dir.clone() }
+        at = up
+    }
 }
 
 /// What opens a web address.

@@ -1,0 +1,179 @@
+namespace bx
+
+/// How lines become rows on screen.
+@derive(Copy, Eq)
+pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool }
+
+/// The part of a line one row shows. `col` is the line's column where it starts, `pad` the
+/// empty cells in front of it.
+@derive(Copy, Eq)
+pub struct Row { pub from: u64, pub to: u64, pub col: u64 = 0, pub pad: u64 = 0 }
+
+/// A row on screen: the line, and which of its rows.
+@derive(Copy, Eq)
+pub struct Spot { pub line: u64, pub row: u64 = 0 }
+
+/// Words longer than this break where the row ends.
+const LONGEST_WORD: u64 = 20
+/// Wrapped rows keep the line's indentation, unless it is deeper than this.
+const DEEPEST_PAD: u64 = 40
+/// Room for the mark in front of a wrapped row.
+pub const WRAP_MARK: u64 = 2
+
+pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
+    let from = t.line_start(line)
+    let end = t.line_end(line)
+    // A character never takes more cells than bytes, tabs aside.
+    if !w.on || end - from <= w.width && std.bytes.find_byte(t.bytes.view_of(), from, end, '\t') == end { return [Row { from, to: end }] }
+    let rows: Vec<Row> = []
+    let pad = column_of(t, text_start(t, line), w.tab)
+    pad = if pad > DEEPEST_PAD || pad + WRAP_MARK + 10 > w.width { WRAP_MARK } else { pad + WRAP_MARK }
+    let row = Row { from, to: end }
+    // Where the row can break: the start of the word being read.
+    let word = from
+    let word_col: u64 = 0
+    let col: u64 = 0
+    let p = from
+    while p < end {
+        let next = t.next(p)
+        let cells = width_between(t, p, next, col, w.tab)
+        if row.pad + col + cells - row.col > w.width && p > row.from {
+            let at_word = word > row.from && col - word_col <= LONGEST_WORD
+            let cut = if at_word { word } else { p }
+            rows.push(Row { from: row.from, to: cut, col: row.col, pad: row.pad })
+            row = Row { from: cut, to: end, col: if at_word { word_col } else { col }, pad }
+        }
+        col += cells
+        if is_blank(t.byte(p)) { word = next; word_col = col }
+        p = next
+    }
+    rows.push(row)
+    rows
+}
+
+pub fn row_with(rows: Vec<Row>, at: u64) -> u64 {
+    let i = rows.len() - 1
+    while i > 0 && rows[i].from > at { i -= 1 }
+    i
+}
+
+pub fn spot_of(t: Text, at: u64, w: Wrap) -> Spot {
+    let line = t.line_of(at)
+    Spot { line, row: if w.on { row_with(wrap_line(t, line, w), at) } else { 0 } }
+}
+
+/// The row `n` rows below or above, as far as the text goes.
+pub fn Spot.step(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
+    if !w.on { return Spot { line: if down { std.num.min(s.line + n, t.line_count() - 1) } else { s.line - std.num.min(s.line, n) } } }
+    let line = s.line
+    // Rows from the start of `line` to where we want to be.
+    if down {
+        let left = s.row + n
+        loop {
+            let rows = wrap_line(t, line, w).len()
+            if left < rows { return Spot { line, row: left } }
+            if line + 1 >= t.line_count() { return Spot { line, row: rows - 1 } }
+            left -= rows
+            line += 1
+        }
+    }
+    let left = n
+    let row = s.row
+    while left > row {
+        if line == 0 { return Spot { line: 0 } }
+        left -= row + 1
+        line -= 1
+        row = wrap_line(t, line, w).len() - 1
+    }
+    Spot { line, row: row - left }
+}
+
+/// Rows from `a` down to `b`, counting no further than `cap`.
+pub fn rows_between(t: Text, a: Spot, b: Spot, w: Wrap, cap: u64) -> u64 {
+    if b.line - a.line >= cap { return cap }
+    if !w.on { return b.line - a.line }
+    let n = b.row
+    for l in a.line..b.line { n += wrap_line(t, l, w).len(); if n > cap + a.row { return cap } }
+    n - a.row
+}
+
+pub fn Spot.above(a: Spot, b: Spot) -> bool { a.line < b.line || a.line == b.line && a.row < b.row }
+
+/// The character at screen column `col` of a row, or the row's last place for a cursor.
+pub fn at_cell(t: Text, r: Row, last: bool, col: u64, tab: u64) -> u64 {
+    let c = r.pad
+    let p = r.from
+    while p < r.to {
+        let next = t.next(p)
+        c += width_between(t, p, next, r.col + c - r.pad, tab)
+        if c > col { return p }
+        p = next
+    }
+    if last || r.to == r.from { r.to } else { t.prev(r.to) }
+}
+
+/// Where a view's text goes: right of its line numbers, above its status line.
+pub fn Editor.text_area(e: Editor, v: u64, r: Rect) -> Rect {
+    let left = std.num.min(e.gutter(v), r.w)
+    Rect { x: r.x + left, y: r.y, w: r.w - left, h: r.h - std.num.min(r.h, 1) }
+}
+
+/// Columns for the marks and line numbers beside the text.
+pub fn Editor.gutter(e: Editor, v: u64) -> u64 {
+    let n = e.docs[e.doc_at(e.views[v].doc) ?? 0].text.line_count()
+    let digits: u64 = 1
+    while n >= 10 { n /= 10; digits += 1 }
+    std.num.max(digits, 3) + 4
+}
+
+pub fn Editor.rect_of(e: Editor, v: u64) -> Rect {
+    for p in e.places() { if p.0 == e.views[v].id { return p.1 } }
+    e.area
+}
+
+pub fn Editor.wrap_in(e: Editor, a: Rect) -> Wrap {
+    // One column stays free for a cursor on the line's end.
+    Wrap { width: std.num.max(a.w, 2) - 1, tab: e.opts.tab_width, on: e.opts.soft_wrap }
+}
+
+pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {
+    let d = e.doc_at(e.views[v].doc) ?? 0
+    for s in e.docs[d].sels { if s.0 == e.views[v].id { return s.1.clone() } }
+    Sel.one(Range.at(0))
+}
+
+/// Scroll a view as little as it takes to show its cursor; a far jump puts it in the middle.
+pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
+    let r = e.rect_of(v)
+    let a = e.text_area(v, r)
+    if a.h == 0 { return }
+    let w = e.wrap_in(a)
+    let d = e.doc_at(e.views[v].doc) ?? { return }
+    let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
+    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }
+    let left = e.views[v].left
+    {
+        let t = e.docs[d].text
+        if top.line >= t.line_count() { top = Spot { line: t.line_count() - 1 } }
+        top.row = if w.on { std.num.min(top.row, wrap_line(t, top.line, w).len() - 1) } else { 0 }
+        let cursor = e.sel_of(v).lead().cursor(t)
+        let at = spot_of(t, cursor, w)
+        // At the very top the cursor may stay in the margin.
+        let least = if top.line == 0 && top.row == 0 { 0 } else { off }
+        if at.above(top) || rows_between(t, top, at, w, a.h) < least {
+            let far = at.above(top) && rows_between(t, at, top, w, a.h) >= a.h
+            top = at.step(t, w, if far { a.h / 2 } else { off }, false)
+        } else {
+            let down = rows_between(t, top, at, w, a.h * 2)
+            if down + off >= a.h { top = at.step(t, w, if down >= a.h * 2 { a.h / 2 } else { a.h - 1 - off }, false) }
+        }
+        let col = column_of(t, cursor, w.tab)
+        let side = std.num.min(5, w.width / 2)
+        if w.on { left = 0 }
+        else if col < left + side { left = col - std.num.min(col, side) }
+        else if col + side >= left + w.width { left = col + side + 1 - w.width }
+    }
+    e.views[v].top = top.line
+    e.views[v].top_row = top.row
+    e.views[v].left = left
+}

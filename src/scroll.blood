@@ -1,0 +1,128 @@
+namespace bx
+
+/// The focused view's text area and wrapping.
+priv fn frame(e: Editor) -> (Rect, Wrap) {
+    let a = e.text_area(e.focus, e.rect_of(e.focus))
+    (a, e.wrap_in(a))
+}
+
+/// Move cursors up or down by rows on screen, which differ from lines when long lines wrap.
+priv fn move_rows(mut e: Editor, n: u64, down: bool) {
+    let (_, w) = frame(e)
+    let extend = extending(e)
+    let sel = e.sel()
+    let goals: Vec<u64> = []
+    let ranges: Vec<Range> = []
+    let known = e.views[e.focus].goal_sel == sel && e.views[e.focus].goals.len() == sel.ranges.len()
+    {
+        let t = e.text()
+        for i in 0..sel.ranges.len() {
+            let r = sel.ranges[i]
+            let at = r.cursor(t)
+            let line = t.line_of(at)
+            let rows = wrap_line(t, line, w)
+            let k = row_with(rows, at)
+            let goal = if known { e.views[e.focus].goals[i] } else { rows[k].pad + width_between(t, rows[k].from, at, rows[k].col, w.tab) }
+            goals.push(goal)
+            let to = Spot { line, row: k }.step(t, w, n, down)
+            if extend && t.line_start(to.line) == t.len() { ranges.push(r); continue }
+            let there = wrap_line(t, to.line, w)
+            ranges.push(r.put_cursor(t, at_cell(t, there[to.row], to.row + 1 == there.len(), goal, w.tab), extend))
+        }
+    }
+    let next = Sel.of(move ranges, sel.primary)
+    e.set_sel(next)
+    let now = e.sel()
+    e.views[e.focus].goal_sel = move now
+    e.views[e.focus].goals = move goals
+}
+/// Move down one row on screen.
+fn move_visual_line_down(mut e: Editor) { let n = e.times(); if e.opts.soft_wrap { move_rows(mut e, n, true) } else { move_line_down(mut e) } }
+/// Move up one row on screen.
+fn move_visual_line_up(mut e: Editor) { let n = e.times(); if e.opts.soft_wrap { move_rows(mut e, n, false) } else { move_line_up(mut e) } }
+
+/// Scroll by rows, taking the cursor along only when it would leave the screen.
+pub fn scroll(mut e: Editor, n: u64, down: bool) {
+    let (a, w) = frame(e)
+    if a.h == 0 { return }
+    let v = e.focus
+    let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
+    let sel = e.sel()
+    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(e.text(), w, n, down)
+    let last = last_line(e.text())
+    if top.line > last { top = Spot { line: last } }
+    e.views[v].top = top.line
+    e.views[v].top_row = top.row
+    {
+        let t = e.text()
+        let r = sel.lead()
+        let at = r.cursor(t)
+        let spot = spot_of(t, at, w)
+        // At the very top the cursor may stay in the margin.
+        let high = if top.line == 0 && top.row == 0 { top } else { top.step(t, w, off, true) }
+        let low = top.step(t, w, a.h - 1 - off, true)
+        let to = if spot.above(high) { high } else if low.above(spot) { low } else { return }
+        let rows = wrap_line(t, to.line, w)
+        let mine = wrap_line(t, spot.line, w)[spot.row]
+        let col = mine.pad + width_between(t, mine.from, at, mine.col, w.tab)
+        sel.ranges[sel.primary] = r.put_cursor(t, at_cell(t, rows[to.row], to.row + 1 == rows.len(), col, w.tab), extending(e))
+    }
+    let next = Sel.of(move sel.ranges, sel.primary)
+    e.set_sel(next)
+}
+
+priv fn page(e: Editor) -> u64 { let (a, _) = frame(e); std.num.max(a.h, 1) }
+/// Scroll up a page.
+fn page_up(mut e: Editor) { let n = page(e); scroll(mut e, n, false) }
+/// Scroll down a page.
+fn page_down(mut e: Editor) { let n = page(e); scroll(mut e, n, true) }
+priv fn half(mut e: Editor, down: bool) {
+    let n = std.num.max(page(e) / 2, 1)
+    move_rows(mut e, n, down)
+    let (_, w) = frame(e)
+    let v = e.focus
+    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(e.text(), w, n, down)
+    e.views[v].top = top.line
+    e.views[v].top_row = top.row
+}
+/// Move and scroll half a page up.
+fn page_cursor_half_up(mut e: Editor) { half(mut e, false) }
+/// Move and scroll half a page down.
+fn page_cursor_half_down(mut e: Editor) { half(mut e, true) }
+/// Scroll up.
+fn scroll_up(mut e: Editor) { let n = e.times(); scroll(mut e, n, false) }
+/// Scroll down.
+fn scroll_down(mut e: Editor) { let n = e.times(); scroll(mut e, n, true) }
+
+/// Put the cursor's row `above` rows below the top of the screen.
+priv fn align(mut e: Editor, above: u64) {
+    let (_, w) = frame(e)
+    let v = e.focus
+    let top = spot_of(e.text(), e.sel().lead().cursor(e.text()), w).step(e.text(), w, above, false)
+    e.views[v].top = top.line
+    e.views[v].top_row = top.row
+}
+/// Put the cursor's line at the top of the screen.
+fn align_view_top(mut e: Editor) { align(mut e, 0) }
+/// Put the cursor's line in the middle of the screen.
+fn align_view_center(mut e: Editor) { let n = page(e) / 2; align(mut e, n) }
+/// Put the cursor's line at the bottom of the screen.
+fn align_view_bottom(mut e: Editor) { let n = page(e) - 1; align(mut e, n) }
+
+priv fn go_to_row(mut e: Editor, n: u64) {
+    let (a, w) = frame(e)
+    if a.h == 0 { return }
+    let v = e.focus
+    let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
+    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }
+    let least = if top.line == 0 && top.row == 0 { 0 } else { off }
+    let to = top.step(e.text(), w, std.num.clamp(n, least, a.h - 1 - off), true)
+    e.push_jump()
+    move_cursors(mut e) { t, _ => wrap_line(t, std.num.min(to.line, last_line(t)), w)[if to.line > last_line(t) { 0 } else { to.row }].from }
+}
+/// Go to the top of the screen.
+fn goto_window_top(mut e: Editor) { let n = e.times() - 1; go_to_row(mut e, n) }
+/// Go to the middle of the screen.
+fn goto_window_center(mut e: Editor) { let n = page(e) / 2; go_to_row(mut e, n) }
+/// Go to the bottom of the screen.
+fn goto_window_bottom(mut e: Editor) { let n = page(e) - std.num.min(page(e), e.times()); go_to_row(mut e, n) }

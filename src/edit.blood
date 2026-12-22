@@ -360,6 +360,29 @@ priv fn paste(mut e: Editor, after: bool) {
 }
 fn paste_after(mut e: Editor) { paste(mut e, true) }
 fn paste_before(mut e: Editor) { paste(mut e, false) }
+/// Take text the terminal pasted, as typed at each cursor but without pairs or indentation.
+pub fn Editor.paste_text(mut e: Editor, bytes: [u8]) {
+    let nl = eol(e)
+    let text = std.bytes.Bytes.new()
+    for i in 0..bytes.len() {
+        // Terminals send Return for a newline.
+        if bytes[i] == '\r' { if i + 1 < bytes.len() && bytes[i + 1] == '\n' { continue }; text.push_str(nl) }
+        else if bytes[i] == '\n' { text.push_str(nl) } else { text.push_byte(bytes[i]) }
+    }
+    if text.len() == 0 { return }
+    if e.prompt is .Some(p) {
+        let q = p.clone()
+        q.put(std.sys.decode_utf8_lossy(text.view_of().to_vec()).trim().replace("\n", " "))
+        e.prompt = .Some(move q)
+        e.prompt_changed()
+        return
+    }
+    let edits: Vec<Edit> = []
+    for r in e.sel().ranges { let at = r.cursor(e.text()); edits.push(Edit { from: at, to: at, text: text.view_of().to_vec() }) }
+    e.change(move edits, .None)
+    if e.mode != Mode.Insert { e.checkpoint() }
+}
+
 fn replace_with_yanked(mut e: Editor) {
     let n = e.times()
     let texts: Vec<Vec<u8>> = []

@@ -1,0 +1,148 @@
+namespace bx
+
+/// How long a turn may gather entries before keys are looked at again.
+const FEED_NS: u64 = 4_000_000
+/// Files larger than this are not searched or shown in a picker.
+const LARGEST: u64 = 10_000_000
+const LONGEST_LIST: u64 = 500_000
+
+/// What a picker's entries are being gathered with.
+pub struct Gather { pub round: u64 = 0, pub title: str = "", pub walk: Option<walk.Walk> = .None, pub regex: Option<Regex> = .None, pub git: Option<Child> = .None }
+
+priv fn walk_of(dir: str) -> walk.Walk needs { std.sys.Fs, std.sys.Env } {
+    let o = walk.Options.new([dir.clone()])
+    o.gitignore = walk.GitIgnorePolicy.RepoOnly
+    walk.Walk.new(o)
+}
+
+/// Do a turn's worth of work for the open picker. Answers whether there is more to do.
+pub fn Io.feed(mut io: Io, mut e: Editor) -> bool needs { std.sys.Fs, std.sys.Env, Sys } {
+    let .Some(p) = std.mem.take(mut e.picker) else {
+        if io.gather.git is .Some(_) { io.stop_git() }
+        return false
+    }
+    if p.feeding { io.gather_some(mut e, mut p) }
+    if p.is_behind() { p.step() }
+    io.show_chosen(e, mut p)
+    let more = p.feeding || p.is_behind()
+    e.picker = .Some(move p)
+    more
+}
+
+priv fn Io.stop_git(mut io: Io) needs { Sys } {
+    let .Some(c) = std.mem.take(mut io.gather.git) else { return }
+    c.stop()
+}
+
+priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys.Fs, std.sys.Env, Sys } {
+    let end = std.perf.now_ns() + FEED_NS
+    // A new picker, or a new pattern: start over.
+    let fresh = io.gather.round != p.round || io.gather.title != p.title || p.texts.is_empty() && io.gather.walk.is_none() && io.gather.git.is_none()
+    match p.feed {
+        .Nothing => p.feeding = false
+        .Files { dir } => {
+            if fresh { io.gather = Gather { round: p.round, title: p.title.clone(), walk: .Some(walk_of(dir)) } }
+            let .Some(w) = std.mem.take(mut io.gather.walk) else { p.feeding = false; return }
+            while std.perf.now_ns() < end {
+                let f = w.next() ?? { p.feeding = false; return }
+                if f.kind is .Dir { continue }
+                p.add(if f.path.starts_with(p.hide) { f.path[p.hide.len()..f.path.len()].clone() } else { f.path.clone() }, Go.File { path: f.path.clone(), line: 0, col: 0 })
+                if p.texts.len() >= LONGEST_LIST { p.note = "only the first $LONGEST_LIST files"; p.feeding = false; return }
+            }
+            io.gather.walk = .Some(move w)
+        }
+        .Entries { dir } => {
+            let found: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { kind, .. } => { p.note = io_message(kind); [] } }
+            if dir != "/" { p.add("../", Go.Dir { path: std.path.parent(dir) ?? "/" }) }
+            found.sort_by { a, b => if (a.kind is .Dir) != (b.kind is .Dir) { if a.kind is .Dir { std.Ordering.Less } else { std.Ordering.Greater } } else { a.name.cmp(b.name) } }
+            for f in found {
+                let path = std.path.join(dir, f.name)
+                if f.kind is .Dir { p.add("${f.name}/", Go.Dir { path }) } else { p.add(f.name, Go.File { path, line: 0, col: 0 }) }
+            }
+            p.feeding = false
+        }
+        .Changed => {
+            if fresh {
+                io.stop_git()
+                let c = Child.start(["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"], e.root, [], false) ?? { p.note = "cannot run git"; p.feeding = false; return }
+                io.gather = Gather { round: p.round, title: p.title.clone(), git: .Some(move c) }
+            }
+            let .Some(c) = std.mem.take(mut io.gather.git) else { p.feeding = false; return }
+            let _ = c.step()
+            if !c.is_done() { io.gather.git = .Some(move c); return }
+            p.feeding = false
+            if c.status != .Some(0) { p.note = "not a git repository"; return }
+            let parts = std.sys.decode_utf8_lossy(c.got.view_of().to_vec()).split("\0")
+            let i: u64 = 0
+            while i < parts.len() {
+                let x = parts[i].clone()
+                i += 1
+                if x.len() < 4 { continue }
+                let code = x[0..2].clone()
+                // A rename is followed by its old name.
+                if code.contains("R") { i += 1 }
+                let what = if code == "??" { "new     " } else if code.contains("U") { "conflict" } else if code.contains("D") { "deleted " } else if code.contains("R") { "renamed " } else { "changed " }
+                // git names files from the repository's top.
+                let name = x[3..x.len()].clone()
+                p.add("$what  $name", Go.File { path: std.path.join(e.root, name).clone(), line: 0, col: 0 })
+            }
+        }
+        .Matches { dir } => {
+            if io.gather.round != p.round || io.gather.title != p.title {
+                let r: Option<Regex> = .Some(Regex.new(p.query) catch { regex.Refused { .. } => { p.note = "invalid pattern"; p.feeding = false; return } })
+                io.gather = Gather { round: p.round, title: p.title.clone(), walk: .Some(walk_of(dir)), regex: move r }
+            }
+            let .Some(w) = std.mem.take(mut io.gather.walk) else { p.feeding = false; return }
+            let .Some(r) = std.mem.take(mut io.gather.regex) else { p.feeding = false; return }
+            while std.perf.now_ns() < end {
+                let f = w.next() ?? { p.feeding = false; return }
+                if f.kind is .Dir { continue }
+                e.search_file(mut r, mut p, f.path, "$dir/")
+                if p.texts.len() >= MOST_MATCHES { p.note = "only the first $MOST_MATCHES matches"; p.feeding = false; return }
+            }
+            io.gather.walk = .Some(move w)
+            io.gather.regex = .Some(move r)
+        }
+    }
+}
+
+/// Add a file's matches, one per line. An open file is searched as it is in the editor.
+priv fn Editor.search_file(e: Editor, mut r: Regex, mut p: Picker, path: str, hide: str) needs { std.sys.Fs } {
+    let open = e.doc_of_path(path)
+    let t = if open is .Some(d) { e.docs[d].text.clone() } else { read_text_file(path) ?? { return } }
+    let d = t.bytes.view_of()
+    let at: u64 = 0
+    let name = if path.starts_with(hide) { path[hide.len()..path.len()].clone() } else { path.clone() }
+    while at <= d.len() {
+        let (lo, hi) = r.find(d, at) ?? { return }
+        if lo >= d.len() && lo > 0 { return }
+        let line = t.line_of(lo)
+        p.add("$name:${line + 1}  ${line_text(t, line)}", Go.Place { path: path.clone(), doc: 0, from: lo, to: hi })
+        at = t.line_start(line + 1)
+        if at <= lo { return }
+    }
+}
+
+/// A file's text, unless it is huge or not text.
+pub fn read_text_file(path: str) -> Option<Text> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if !(st.kind is .File) || st.len > LARGEST { return .None }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
+    let head = std.num.min(bytes.len(), 8000)
+    if std.bytes.find_byte(bytes, 0, head, 0) < head { return .None }
+    .Some(Text.from_bytes(move bytes))
+}
+
+pub fn Editor.doc_of_path(e: Editor, path: str) -> Option<u64> {
+    for i in 0..e.docs.len() { if e.docs[i].path == path { return .Some(i) } }
+    .None
+}
+
+/// Read the file the chosen entry is about, to show it beside the list.
+priv fn Io.show_chosen(io: Io, e: Editor, mut p: Picker) needs { std.sys.Fs } {
+    if !p.show_file { return }
+    let path = match p.chosen() ?? { p.shown = ""; return } { .File { path, .. } => path, .Place { path, .. } => path, .Doc { id } => if e.doc_at(id) is .Some(d) { e.docs[d].path.clone() } else { "" }, _ => "" }
+    if path == p.shown { return }
+    p.shown = path.clone()
+    p.text = if e.doc_of_path(path) is .Some(d) && !path.is_empty() { e.docs[d].text.clone() } else if path.is_empty() { Text.from_str("") } else { read_text_file(path) ?? Text.from_str("(not a text file)") }
+}

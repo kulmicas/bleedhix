@@ -12,6 +12,8 @@ pub extern service Sys {
     fn kill(pid: i32) = "bx_kill";
     fn wait(pid: i32) -> i32 = "bx_wait";
     fn facts(path: [u8]) -> i32 = "bx_facts";
+    fn cwd(mut into: [u8]) -> i64 = "bx_cwd";
+    fn asset(name: [u8], mut into: [u8]) -> i64 = "bx_asset";
     fn dress(from: [u8], to: [u8]) -> i32 = "bx_dress";
 }
 
@@ -36,6 +38,15 @@ pub fn Child.start(args: Vec<str>, cwd: str, move input: Vec<u8>, merge: bool) -
     for a in args { line.push_str(a); line.push_byte(0) }
     if Sys.spawn(line, std.bytes.of_str(cwd), if merge { 1 } else { 0 }, mut c) != 0 { return .None }
     .Some(Child { pid: c.pid, inn: c.inn, out: c.out, err: c.err, input: move input, got: std.bytes.Bytes.new(), errors: std.bytes.Bytes.new() })
+}
+
+/// Add its pipes to what `poll` waits for, as far as there is room.
+pub fn Child.watch(c: Child, mut fds: std.os.PollBatch, used: u64) -> u64 {
+    let n = used
+    for (fd, events) in [(c.out, std.os.POLLIN), (c.err, std.os.POLLIN), (if c.input.is_empty() { -1 } else { c.inn }, std.os.POLLOUT)] {
+        if fd >= 0 && n < 16 { fds.items[n] = std.os.PollFd { fd, events, revents: 0 }; n += 1 }
+    }
+    n
 }
 
 pub fn Child.is_done(c: Child) -> bool { c.out < 0 && c.err < 0 && c.status.is_some() }
@@ -88,4 +99,22 @@ pub fn Child.stop(mut c: Child) needs { Sys } {
     c.inn = -1
     c.out = -1
     c.err = -1
+}
+
+pub fn working_dir() -> str needs { Sys } {
+    let into: Vec<u8> = Vec.filled(4096, 0)
+    let n = Sys.cwd(mut into)
+    if n <= 0 { return "/" }
+    into.truncate(n.to_u64())
+    std.sys.decode_utf8_lossy(into)
+}
+
+/// A file built into the program, from `runtime/`.
+pub fn asset(name: str) -> Option<str> needs { Sys } {
+    let into: Vec<u8> = Vec.filled(1, 0)
+    let n = Sys.asset(std.bytes.of_str(name), mut into)
+    if n < 0 { return .None }
+    let all: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = Sys.asset(std.bytes.of_str(name), mut all)
+    .Some(std.sys.decode_utf8_lossy(all))
 }

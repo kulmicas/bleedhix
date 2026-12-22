@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -89,3 +90,6 @@ int bx_dress(const char *from, size_t fn, const char *to, size_t tn) {
   if ((s.st_uid != now.st_uid || s.st_gid != now.st_gid) && chown(t, s.st_uid, s.st_gid)) return -1;
   return chmod(t, s.st_mode & 07777);
 }
+
+// The working directory: its length, or -1.
+int64_t bx_cwd(char *into, uint64_t room) { return getcwd(into, room) ? (int64_t)strlen(into) : -1; }

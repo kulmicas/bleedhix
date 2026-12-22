@@ -47,6 +47,8 @@ pub struct View {
     /// The first line on screen, and how many of its wrapped rows are above the screen.
     pub top: u64 = 0
     pub top_row: u64 = 0
+    /// Columns scrolled off to the left, when lines do not wrap.
+    pub left: u64 = 0
 }
 
 /// What the next key is for, when it is not a command.
@@ -61,6 +63,8 @@ pub struct Options {
     pub auto_pairs: bool = true
     pub pairs: Vec<(u32, u32)>
     pub tab_width: u64 = 4
+    pub soft_wrap: bool = false
+    pub scrolloff: u64 = 5
     pub auto_format: bool = true
     pub trim_spaces: bool = false
     pub trim_newlines: bool = false
@@ -90,6 +94,8 @@ pub struct Editor {
     pub quit: bool = false
     pub exit_code: u8 = 0
     pub prompt: Option<Prompt> = .None
+    pub picker: Option<Picker> = .None
+    pub last_picker: Option<Picker> = .None
     /// Earlier lines of each prompt, by its register.
     pub past: Map<u32, Vec<str>>
     pub jobs: Vec<Job> = []
@@ -103,6 +109,8 @@ pub struct Editor {
     pub area: Rect = Rect { x: 0, y: 0, w: 120, h: 40 }
     pub cwd: str = "/"
     pub home: str = "/"
+    /// The project's directory: the nearest one above `cwd` with a `.git`, or `cwd`.
+    pub root: str = "/"
     pub ticks: u64 = 0
     /// The version of the document a formatter is working on.
     pub formatting: u64 = 0
@@ -206,13 +214,17 @@ priv fn Editor.sel_in(e: Editor, d: u64) -> Sel {
 
 /// Change the text without recording it.
 priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
+    // Other views of this text keep showing the same lines.
+    let id = e.docs[d].id
+    let tops: Vec<(u64, u64)> = []
+    for v in 0..e.views.len() { if v != e.focus && e.views[v].doc == id { tops.push((v, follow(edits, e.docs[d].text.line_start(e.views[v].top)))) } }
     let back = e.docs[d].text.apply(edits)
+    for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1
     e.docs[d].changed_at = e.tick()
     for i in 0..e.docs[d].sels.len() {
         e.docs[d].sels[i].1 = e.docs[d].sels[i].1.moved(edits).whole(e.docs[d].text)
     }
-    let id = e.docs[d].id
     for v in 0..e.views.len() {
         for j in 0..e.views[v].jumps.len() {
             if e.views[v].jumps[j].doc == id {
@@ -285,7 +297,8 @@ pub fn Editor.press(mut e: Editor, key: Key) {
     e.keys.push(key)
     match e.maps.find(e.mode, e.keys) {
         .Run(cmd) => {
-            e.keys.clear()
+            // `Z` stays: each key after it scrolls until Esc.
+            if e.keys[0] == (Key { code: 'Z' }) { e.keys.truncate(1) } else { e.keys.clear() }
             run_command(mut e, cmd)
             e.finish_command()
         }

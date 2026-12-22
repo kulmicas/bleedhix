@@ -10,7 +10,7 @@ pub fn pair_of(code: u32) -> (u32, u32) {
     }
     (code, code)
 }
-priv fn is_bracket(b: u8) -> bool { b != '<' && b != '>' && BRACKETS.contains(std.text.from_scalar(b.to_u32())) }
+pub fn is_bracket(b: u8) -> bool { b != '<' && b != '>' && BRACKETS.contains(std.text.from_scalar(b.to_u32())) }
 priv fn is_opener(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
 
 /// The closing bracket for the opener at `at`.

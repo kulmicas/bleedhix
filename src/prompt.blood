@@ -2,7 +2,7 @@ namespace bx
 
 /// What the line at the bottom of the screen is for.
 @derive(Copy, Eq)
-pub enum Ask { Command, Search { back: bool }, Select, Split, Keep, Remove, Pipe { how: Pipe } }
+pub enum Ask { Command, Pick, Search { back: bool }, Select, Split, Keep, Remove, Pipe { how: Pipe } }
 
 /// What becomes of a shell command's output.
 @derive(Copy, Eq)
@@ -27,11 +27,11 @@ pub struct Prompt {
 pub struct Item { pub text: str, pub note: str = "" }
 
 /// The register that keeps each prompt's earlier lines.
-pub fn Ask.reg(a: Ask) -> u32 { match a { .Command => ':', .Pipe { .. } => '|', _ => '/' } }
+pub fn Ask.reg(a: Ask) -> u32 { match a { .Command => ':', .Pick => 0, .Pipe { .. } => '|', _ => '/' } }
 
 pub fn Ask.label(a: Ask) -> str {
     match a {
-        .Command => ":", .Search { back } => if back { "rsearch:" } else { "search:" }
+        .Command => ":", .Pick => "", .Search { back } => if back { "rsearch:" } else { "search:" }
         .Select => "select:", .Split => "split:", .Keep => "keep:", .Remove => "remove:"
         .Pipe { how } => match how { .Replace => "pipe:", .Ignore => "pipe-to:", .Before => "insert-output:", .After => "append-output:", .Keep => "keep-pipe:" }
     }
@@ -82,12 +82,14 @@ pub fn Prompt.text(p: Prompt) -> str { std.sys.decode_utf8_lossy(p.line.bytes.vi
 
 /// One key while a prompt is open.
 pub fn Editor.prompt_key(mut e: Editor, key: Key) {
+    if e.picker_key(key) { return }
     let .Some(p) = std.mem.take(mut e.prompt) else { return }
     let edited = true
     let c = key.code
     let ctrl = key.mods == CTRL
     let alt = key.mods == ALT
     if c == KEY_ESC || ctrl && c == 'c' {
+        if std.mem.take(mut e.picker) is .Some(k) { e.close_picker(k) }
         e.set_sel(p.before)
         e.finish_command()
         return
@@ -126,8 +128,8 @@ pub fn Editor.prompt_key(mut e: Editor, key: Key) {
         else if ctrl && c == 'k' { p.cut(at, t.len()) }
         else if ctrl && c == 'h' || c == KEY_BACKSPACE {
             // Deleting past the start leaves the prompt.
-            if t.len() == 0 { e.set_sel(p.before); e.finish_command(); return }
-            p.cut(t.prev(at), at)
+            if t.len() == 0 && p.ask != Ask.Pick { e.set_sel(p.before); e.finish_command(); return }
+            if at > 0 { p.cut(t.prev(at), at) }
         }
         else if ctrl && c == 'd' || c == KEY_DEL { p.cut(at, t.next(at)) }
         else { edited = false }
@@ -164,6 +166,7 @@ pub fn Editor.prompt_changed(mut e: Editor) {
     match p.ask {
         .Search { back } => { let _ = e.search(text, back, p.extend, p.count) }
         .Select | .Split | .Keep | .Remove => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
+        .Pick => if std.mem.take(mut e.picker) is .Some(k) { let q = k.clone(); q.search_for(text); q.step(); e.picker = .Some(move q) }
         _ => {}
     }
     p.pick = .None
@@ -186,6 +189,3 @@ priv fn Editor.answer(mut e: Editor, move p: Prompt) {
     }
     e.finish_command()
 }
-
-/// Find a command by name and run it.
-fn command_palette(mut e: Editor) { e.ask(Ask.Command, "") }

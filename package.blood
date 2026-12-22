@@ -1,8 +1,9 @@
 Package {
     name: "bx"
+    entry: "bx.main"
     ffi: Ffi {
         symbols: ["bx_*"]
-        common: Link { c_sources: ["src/c/sys.c"], c_flags: ["-O2", "-std=gnu17"], include_dirs: [], lib_dirs: [], libs: [] }
+        common: Link { c_sources: ["src/c/sys.c", "src/c/assets.c"], c_flags: ["-O2", "-std=gnu17"], include_dirs: ["runtime"], lib_dirs: [], libs: [] }
     }
-    deps: [Dep { name: "regex", source: .Blood }]
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
 }

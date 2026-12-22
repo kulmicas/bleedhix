@@ -1,0 +1,248 @@
+namespace bx
+
+/// What picking an entry does.
+pub enum Go {
+    /// Open a file, at a line and column when `line` is set (from 1).
+    File { path: str, line: u64, col: u64 }
+    Doc { id: u64 }
+    /// A stretch of a document, open or not.
+    Place { path: str, doc: u64, from: u64, to: u64 }
+    /// List this directory instead.
+    Dir { path: str }
+    Run { cmd: u32 }
+}
+
+/// Where entries keep coming from while the picker is open.
+@derive(Eq)
+pub enum Feed { Nothing, Files { dir: str }, Entries { dir: str }, Changed, Matches { dir: str } }
+
+/// A list to choose from, narrowed by the line typed above it. That line is the open `Prompt`.
+pub struct Picker {
+    pub title: str
+    pub texts: Vec<str> = []
+    pub goes: Vec<Go> = []
+    pub query: str = ""
+    /// Entries that match, best first, as (index, score).
+    pub hits: Vec<(u64, i64)> = []
+    /// How many entries have been matched so far.
+    pub seen: u64 = 0
+    pub pick: u64 = 0
+    pub feed: Feed = .Nothing
+    /// Goes up when the feed has to start over.
+    pub round: u64 = 1
+    pub feeding: bool = false
+    pub show_file: bool = true
+    pub note: str = ""
+    /// The file shown beside the list.
+    pub shown: str = ""
+    pub text: Text
+    pub hide: str = ""
+}
+
+/// Entries matched before keys are looked at again.
+const SLICE: u64 = 4096
+/// A search of the project stops here.
+pub const MOST_MATCHES: u64 = 20000
+
+pub fn Picker.new(title: str) -> Picker { Picker { title: title.clone(), text: Text.from_str("") } }
+pub fn Picker.add(mut p: Picker, text: str, move go: Go) { p.texts.push(text.clone()); p.goes.push(move go) }
+
+/// Forget the matches and start again for a new query.
+pub fn Picker.search_for(mut p: Picker, query: str) {
+    p.query = query.clone()
+    p.hits = []
+    p.seen = 0
+    p.pick = 0
+    p.note = ""
+    if p.feed is .Matches { .. } { p.texts = []; p.goes = []; p.round += 1; p.feeding = !query.is_empty() }
+}
+
+pub fn Picker.is_behind(p: Picker) -> bool { p.seen < p.texts.len() }
+
+/// Match some more entries.
+pub fn Picker.step(mut p: Picker) {
+    let to = std.num.min(p.texts.len(), p.seen + SLICE)
+    if p.query.trim().is_empty() || p.feed is .Matches { .. } { for i in p.seen..to { p.hits.push((i, 0)) } }
+    else {
+        let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+        let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
+        if !got.is_empty() {
+            for g in got { p.hits.push((p.seen + g.index, g.score)) }
+            let texts = p.texts
+            p.hits.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else if texts[a.0].len() != texts[b.0].len() { texts[a.0].len().cmp(texts[b.0].len()) } else { a.0.cmp(b.0) } }
+        }
+    }
+    p.seen = to
+}
+
+pub fn Picker.chosen(p: Picker) -> Option<Go> { if p.pick < p.hits.len() { .Some(p.goes[p.hits[p.pick].0].clone()) } else { .None } }
+
+/// Open a picker.
+pub fn Editor.choose(mut e: Editor, move p: Picker, query: str) {
+    e.ask(Ask.Pick, query)
+    p.search_for(query)
+    p.step()
+    e.picker = .Some(move p)
+}
+
+/// The keys a picker takes before its line does. Answers whether it took one.
+pub fn Editor.picker_key(mut e: Editor, key: Key) -> bool {
+    let .Some(p) = std.mem.take(mut e.picker) else { return false }
+    let n = p.hits.len()
+    let page = std.num.max(e.area.h / 2, 1)
+    let c = key.code
+    let ctrl = key.mods == CTRL
+    let took = true
+    if c == KEY_UP || ctrl && c == 'p' || c == KEY_TAB && key.mods == SHIFT { if n > 0 { p.pick = (p.pick + n - 1) % n } }
+    else if c == KEY_DOWN || ctrl && c == 'n' || c == KEY_TAB { if n > 0 { p.pick = (p.pick + 1) % n } }
+    else if c == KEY_PAGEUP || ctrl && c == 'u' { p.pick -= std.num.min(p.pick, page) }
+    else if c == KEY_PAGEDOWN || ctrl && c == 'd' { p.pick = std.num.min(p.pick + page, n - std.num.min(n, 1)) }
+    else if c == KEY_HOME { p.pick = 0 }
+    else if c == KEY_END { p.pick = n - std.num.min(n, 1) }
+    else if ctrl && c == 't' { p.show_file = !p.show_file }
+    else if c == KEY_RET && key.mods == ALT { e.go(p.chosen(), Where.Here); took = true }
+    else if c == KEY_RET || ctrl && (c == 's' || c == 'v') {
+        let how = if c == KEY_RET { Where.Here } else if c == 's' { Where.Below } else { Where.Right }
+        let to = p.chosen()
+        if to is .Some(go) { if go is .Dir { path } { e.prompt = .None; explore(mut e, path); return true } }
+        e.close_picker(move p)
+        e.go(to, how)
+        e.finish_command()
+        return true
+    }
+    else { took = false }
+    e.picker = .Some(move p)
+    took
+}
+
+/// Put the picker away, where `last_picker` finds it.
+pub fn Editor.close_picker(mut e: Editor, move p: Picker) {
+    p.feeding = false
+    p.text = Text.from_str("")
+    p.shown = ""
+    e.last_picker = .Some(move p)
+    e.prompt = .None
+}
+
+pub fn Editor.go(mut e: Editor, to: Option<Go>, how: Where) {
+    let go = to ?? { return }
+    match go {
+        .File { path, line, col } => { e.push_jump(); e.jobs.push(Job.Open { path: path.clone(), how, line, col }) }
+        .Doc { id } => {
+            if e.doc_at(id).is_none() { e.fail("that buffer is closed"); return }
+            if how != Where.Here { e.split(how == Where.Below) }
+            e.show(id)
+        }
+        .Place { path, doc, from, to } => { e.push_jump(); e.jobs.push(Job.Show { path: path.clone(), doc, how, from, to }) }
+        .Dir { .. } => {}
+        .Run { cmd } => run_command(mut e, cmd)
+    }
+}
+
+/// The nearest directory above the working directory that is a project, or that directory.
+priv fn files_in(mut e: Editor, dir: str) {
+    let p = Picker.new("files")
+    p.feed = Feed.Files { dir: dir.clone() }
+    p.hide = "$dir/"
+    p.feeding = true
+    e.choose(move p, "")
+}
+/// Pick a file of the project.
+fn file_picker(mut e: Editor) { let d = e.root.clone(); files_in(mut e, d) }
+/// Pick a file under the working directory.
+fn file_picker_in_current_directory(mut e: Editor) { let d = e.cwd.clone(); files_in(mut e, d) }
+
+pub fn explore(mut e: Editor, dir: str) {
+    let p = Picker.new(e.short_path(dir))
+    p.feed = Feed.Entries { dir: dir.clone() }
+    p.feeding = true
+    e.choose(move p, "")
+}
+/// Browse directories from the project's.
+fn file_explorer(mut e: Editor) { let d = e.root.clone(); explore(mut e, d) }
+/// Browse directories from this file's.
+fn file_explorer_in_current_buffer_directory(mut e: Editor) {
+    let d = std.path.parent(e.docs[e.here()].path) ?? e.cwd.clone()
+    explore(mut e, d)
+}
+
+/// Pick an open buffer.
+fn buffer_picker(mut e: Editor) {
+    let p = Picker.new("buffers")
+    // The one last used first, after the one in front.
+    let order: Vec<(u64, u64)> = []
+    for i in 0..e.docs.len() { order.push((if i == e.here() { e.ticks + 1 } else { e.docs[i].seen }, i)) }
+    order.sort_by { a, b => b.0.cmp(a.0) }
+    for o in order {
+        let d = e.docs[o.1]
+        p.add("${e.short_path(d.path)}${if d.is_changed() { " [+]" } else { "" }}", Go.Doc { id: d.id })
+    }
+    let n = e.docs.len()
+    e.choose(move p, "")
+    // Enter alone goes back to the previous one.
+    if n > 1 { if e.picker is .Some(q) { let w = q.clone(); w.pick = 1; e.picker = .Some(move w) } }
+}
+
+/// Pick a place from the jumplist.
+fn jumplist_picker(mut e: Editor) {
+    let p = Picker.new("jumps")
+    let v = e.views[e.focus]
+    for i in 0..v.jumps.len() {
+        let j = v.jumps[v.jumps.len() - 1 - i]
+        let d = e.doc_at(j.doc) ?? { continue }
+        let t = e.docs[d].text
+        let r = j.sel.lead()
+        let line = t.line_of(r.cursor(t))
+        p.add("${e.short_path(e.docs[d].path)}:${line + 1}  ${line_text(t, line)}", Go.Place { path: e.docs[d].path.clone(), doc: j.doc, from: r.from(), to: r.to() })
+    }
+    e.choose(move p, "")
+}
+
+pub fn line_text(t: Text, line: u64) -> str {
+    let from = text_start(t, line)
+    std.sys.decode_utf8_lossy(t.bytes.view_range(from, std.num.min(t.line_end(line), from + 300)).to_vec())
+}
+
+/// Pick a file that git says has changed.
+fn changed_file_picker(mut e: Editor) {
+    let p = Picker.new("changed files")
+    p.feed = Feed.Changed
+    p.feeding = true
+    e.choose(move p, "")
+}
+
+/// Search every file of the project for a pattern.
+fn global_search(mut e: Editor) {
+    let p = Picker.new("search")
+    p.feed = Feed.Matches { dir: e.root.clone() }
+    e.choose(move p, "")
+}
+
+/// Find a command by name and run it.
+fn command_palette(mut e: Editor) {
+    let p = Picker.new("commands")
+    p.show_file = false
+    let keys: Map<u32, str> = Map.new()
+    name_keys(if e.mode == Mode.Select { e.maps.select } else { e.maps.normal }, "", mut keys)
+    for i in 0..COMMANDS.len() {
+        let k = keys.lookup(i.to_u32()) ?? ""
+        p.add("${COMMANDS[i].0}${if k.is_empty() { "" } else { "  ($k)" }}${if COMMANDS[i].1.is_empty() { "" } else { "  ${COMMANDS[i].1}" }}", Go.Run { cmd: i.to_u32() })
+    }
+    e.choose(move p, "")
+}
+priv fn name_keys(nodes: Vec<Node>, before: str, mut out: Map<u32, str>) {
+    for n in nodes {
+        let name = "$before${show_keys([n.key])}"
+        if n.kids.is_empty() { if n.cmd != NO_CMD && !out.contains(n.cmd) { out.insert(n.cmd, name) } } else { name_keys(n.kids, name, mut out) }
+    }
+}
+
+/// Open the last picker again, as it was.
+fn last_picker(mut e: Editor) {
+    let .Some(p) = std.mem.take(mut e.last_picker) else { e.fail("no picker yet"); return }
+    let pick = p.pick
+    let query = p.query.clone()
+    e.ask(Ask.Pick, query)
+    p.pick = pick
+    e.picker = .Some(move p)
+}

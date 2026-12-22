@@ -106,6 +106,13 @@ priv fn step_view(mut e: Editor, side: Side, swap: bool) {
     e.focus = e.view_at(to) ?? e.focus
     e.mode = Mode.Normal
 }
+/// Move to a view by its index, leaving insert mode behind.
+pub fn Editor.focus_view(mut e: Editor, v: u64) {
+    if v == e.focus { return }
+    if e.mode == Mode.Insert { normal_mode(mut e) }
+    e.focus = v
+    e.mode = Mode.Normal
+}
 /// Go to the split on the left.
 fn jump_view_left(mut e: Editor) { step_view(mut e, Side.Left, false) }
 /// Go to the split below.

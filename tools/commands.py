@@ -12,7 +12,7 @@ names = sorted(found)
 out = ['namespace bx', '', '// Written by tools/commands.py; do not edit.', '',
        '/// Every command: what keys, `:` and the command palette run. A command only changes the',
        '/// editor; reading files and running programs is asked for through `Editor.jobs`.',
-       f'const COMMANDS: [(str, str); {len(names)}] = [']
+       f'pub const COMMANDS: [(str, str); {len(names)}] = [']
 out += [f'    ("{n}", "{found[n].replace(chr(92), chr(92)*2).replace(chr(34), chr(92)+chr(34))}"),' for n in names]
 out += [']', '', 'pub fn run_command(mut e: Editor, id: u32) {', '    match id {']
 out += [f'        {i} => {n}(mut e)' for i, n in enumerate(names)]

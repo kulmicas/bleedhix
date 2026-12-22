@@ -1,0 +1,159 @@
+namespace bx
+
+/// At most this much is taken from one source before keys are looked at again.
+const TURN: u64 = 65536
+/// Changes that no key caused are drawn at most this often.
+const FRAME_NS: u64 = 8_000_000
+/// How long an Esc waits before it means Esc, and other quiet moments, in milliseconds.
+const NAP_MS: i32 = 1000
+
+const USAGE: str = """
+bx - a modal text editor
+
+bx [FILE[:LINE[:COLUMN]]]...     edit files
+bx DIR                           pick a file in a directory
+  --vsplit, --hsplit             open the files side by side, or stacked
+  -w, --working-dir DIR          start in DIR
+  -c, --config FILE              use this config file
+  --version, --help
+"""
+
+pub fn main() -> u8 {
+    provide { Sys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
+        let e = Editor.new()
+        e.home = std.sys.Env.var("HOME") ?? "/"
+        e.cwd = working_dir()
+        let split: Option<Where> = .None
+        let files: Vec<str> = []
+        let args = std.os.args()
+        let i: u64 = 0
+        while i < args.len() {
+            let a = args[i].clone()
+            i += 1
+            match a {
+                "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(USAGE)); return 0 }
+                "--version" | "-V" => { let _ = try std.sys.Stdio.write_out(b"bx 0.1.0\n"); return 0 }
+                "--vsplit" => split = .Some(Where.Right)
+                "--hsplit" => split = .Some(Where.Below)
+                "-w" | "--working-dir" => { if i < args.len() { e.cwd = e.full_path(args[i]); i += 1 } }
+                _ => if a.len() > 1 && a.starts_with("-") && a != "--" { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else if a != "--" { files.push(a) }
+            }
+        }
+        e.root = project_of(e.cwd)
+        // A directory opens the picker there.
+        if files.len() == 1 {
+            let full = e.full_path(files[0])
+            let st = try std.sys.Fs.stat(full)
+            if st is .Ok(s) { if s.kind is .Dir { e.cwd = full.clone(); e.root = full; files = []; file_picker(mut e) } }
+        }
+        for k in 0..files.len() {
+            let (path, line, col) = split_place(files[k])
+            let how = if k == 0 { Where.Here } else { split ?? Where.Here }
+            e.jobs.push(Job.Open { path: e.full_path(path), how, line, col })
+        }
+        let theme = toml.parse(asset("themes/aura-dark.toml") ?? "") catch { toml.Error { .. } => toml.Value.Table { entries: [] } }
+        let skin = Skin.of(Theme.parse("aura-dark", theme, Theme { looks: Map.new() }))
+        run(mut e, skin)
+        e.exit_code
+    }
+}
+
+/// The one loop: wait for keys, programs and time; handle keys first; draw what changed.
+fn run(mut e: Editor, skin: Skin) needs { Sys, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let h = terminal.Host.open()
+    let size = h.size()
+    let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
+    let io = Io {}
+    let buf: Vec<u8> = Vec.filled(TURN, 0)
+    let frames: u64 = 0
+    let drawn: u64 = 0
+    let dirty = true
+    let typed = true
+    let mouse = Mouse {}
+    let gathering = false
+    work(mut io, mut e)
+    while !e.quit {
+        e.now_ns = std.perf.now_ns()
+        if dirty && (typed || e.now_ns - drawn >= FRAME_NS) {
+            e.draw(mut u.grid, skin, u.cols.to_u64(), u.rows.to_u64())
+            frames += 1
+            let n = u.present(frames)
+            if !h.show(mut u, n) { break }
+            dirty = false
+            typed = false
+            drawn = e.now_ns
+        }
+        let fds = std.os.poll_batch(0, std.os.POLLIN)
+        let used: u64 = 1
+        for c in io.kids { used = c.watch(mut fds, used) }
+        let nap = if gathering { 0 } else if dirty { 8 } else if used > 1 { 20 } else { NAP_MS }
+        let due = u.wait_deadline(0)
+        if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
+        let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(used), nap) catch { std.os.Errno { .. } => 0 }
+        // A deadline in the past makes this return at once.
+        let n = h.read(1, mut buf)
+        if n < 0 { break }
+        u.keys_from_host(h)
+        loop {
+            let ev = u.read_event(buf.view_range(0, n.to_u64()))
+            match ev {
+                .None => break
+                .Key { code, mods, kind, .. } => {
+                    if kind == terminal.KEY_RELEASE { continue }
+                    let key = key_of(code, mods)
+                    // While a program holds up the editor, Esc gives up on it and keys wait.
+                    if key.code == KEY_ESC && !io.kids.is_empty() { io.cancel(mut e) } else { e.type_key(key) }
+                    typed = true
+                }
+                .Paste { span } => { 
+                    let from = span.off.to_u64()
+                    let bytes = u.rx.view_range(from, from + span.len.to_u64()).to_vec()
+                    if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
+                    typed = true
+                 }
+                .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
+                .Resize { .. } => { let s = h.size(); u.fit(s.ws_col, s.ws_row); typed = true }
+                _ => {}
+            }
+            // Keys and their jobs in order, so `:w` then `:q` works however fast they come.
+            work(mut io, mut e)
+            if e.quit { break }
+        }
+        let busy = io.feed(mut e)
+        if busy || gathering { dirty = true }
+        gathering = busy
+        if !e.jobs.is_empty() || !io.kids.is_empty() { work(mut io, mut e); dirty = true }
+        if typed { dirty = true }
+    }
+    for i in 0..io.kids.len() { io.kids[i].stop() }
+    let _ = h.close()
+}
+
+/// Handle keys and jobs until there are none, or a program has to finish first.
+fn work(mut io: Io, mut e: Editor) needs { Sys, std.sys.Fs } {
+    loop {
+        io.run_jobs(mut e)
+        e.read_listing()
+        if !e.jobs.is_empty() || e.quit || e.todo.is_empty() { return }
+        e.run_todo()
+    }
+}
+
+/// The keys that type nothing, as the terminal package names them and as we do.
+const NAMED_KEYS: [(u32, u32); 14] = [
+    (terminal.KEY_TAB, KEY_TAB), (terminal.KEY_ENTER, KEY_RET), (terminal.KEY_ESCAPE, KEY_ESC), (terminal.KEY_BACKSPACE, KEY_BACKSPACE),
+    (terminal.KEY_INSERT, KEY_INS), (terminal.KEY_DELETE, KEY_DEL), (terminal.KEY_LEFT, KEY_LEFT), (terminal.KEY_RIGHT, KEY_RIGHT),
+    (terminal.KEY_UP, KEY_UP), (terminal.KEY_DOWN, KEY_DOWN), (terminal.KEY_PAGE_UP, KEY_PAGEUP), (terminal.KEY_PAGE_DOWN, KEY_PAGEDOWN),
+    (terminal.KEY_HOME, KEY_HOME), (terminal.KEY_END, KEY_END),
+]
+
+fn key_of(code: u32, mods: u8) -> Key {
+    let named = if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 24 { KEY_F0 + 1 + code - terminal.KEY_F1 } else { code }
+    for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours } }
+    let m: u8 = 0
+    // Shift is part of the character, except on keys that type none.
+    if mods & terminal.MOD_SHIFT != 0 && named >= KEY_ESC { m |= SHIFT }
+    if mods & terminal.MOD_ALT != 0 { m |= ALT }
+    if mods & terminal.MOD_CTRL != 0 { m |= CTRL }
+    Key { code: named, mods: m }
+}
