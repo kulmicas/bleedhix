@@ -76,3 +76,22 @@ test "keys read and print the same way" {
     assert parse_keys(show_keys(keys))? == keys
     assert (try Key.parse("X-a")).is_err()
 }
+
+test "typing at several cursors is one change to undo" {
+    provide { Ts } {
+        let e = Editor.new()
+        e.change([Edit { from: 0, to: 1, text: std.bytes.of_str("one\ntwo\nthree\n") }], .None)
+        e.checkpoint()
+        let first = e.text().bytes.view_of().to_vec()
+        e.set_sel(Sel.of([Range.at(0), Range { anchor: 4, head: 7 }, Range.at(9)], 0))
+        run_command(mut e, find_command("change_selection") ?? 0)
+        for c in "héy you".chars() { e.press(Key { code: c }) }
+        e.press(Key { code: KEY_ESC })
+        assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) == "héy youne\nhéy you\nthéy youree\n"
+        assert e.docs[e.here()].history.revs[2].steps.len() <= 2
+        run_command(mut e, find_command("undo") ?? 0)
+        assert e.text().bytes.view_of() == first.view_of()
+        run_command(mut e, find_command("redo") ?? 0)
+        assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) == "héy youne\nhéy you\nthéy youree\n"
+    }
+}

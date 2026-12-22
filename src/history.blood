@@ -34,7 +34,26 @@ pub fn History.new() -> History {
 /// Add a change to the revision being built. `before` counts only for its first change.
 pub fn History.record(mut h: History, move step: Step, before: Sel) {
     if h.open.is_empty() { h.open_before = before.clone() }
-    h.open.push(move step)
+    let last = h.open.len()
+    if last > 0 && goes_on(h.open[last - 1], step) { h.open[last - 1].extend(step) } else { h.open.push(move step) }
+}
+
+/// Whether `next` only types on where `s` left off, at every cursor.
+priv fn goes_on(s: Step, next: Step) -> bool {
+    if s.back.len() != next.edits.len() { return false }
+    for i in 0..s.back.len() { if next.edits[i].from != s.back[i].to || next.edits[i].to != next.edits[i].from { return false } }
+    true
+}
+/// Take in a step that `goes_on`, so that a long stretch of typing is one change to undo.
+priv fn Step.extend(mut s: Step, next: Step) {
+    let grown: u64 = 0
+    for i in 0..s.back.len() {
+        let more = next.edits[i].text.len()
+        s.edits[i].text.append_copy(next.edits[i].text)
+        s.back[i].from += grown
+        grown += more
+        s.back[i].to += grown
+    }
 }
 
 pub fn History.is_open(h: History) -> bool { !h.open.is_empty() }
