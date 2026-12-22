@@ -1,0 +1,10 @@
+title = "a \"b\"" # note
+[server.http]
+ports = [ 80, 443, ]
+when = 1979-05-27T07:32:00Z
+raw = 'c:\x'
+long = """
+two
+lines"""
+[[item]]
+x = { y = 1.5, "z z" = true }

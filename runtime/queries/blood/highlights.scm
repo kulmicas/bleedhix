@@ -96,16 +96,18 @@
 ;;; Functions
 (fn_item name: [(identifier) (raw_identifier)] @function)
 (call_expr
-  function: (primary (path (path_segment (identifier) @function.call))))
+  function: (primary (path (path_segment (identifier) @function.call) .)))
 (call_expr
   function: (member_expr property: (identifier) @function.call))
 (generic_call_expr
-  function: (primary (path (path_segment (identifier) @function.call))))
+  function: (primary (path (path_segment (identifier) @function.call) .)))
 (generic_call_expr
   function: (member_expr property: (identifier) @function.call))
 
 ;;; Members, fields, parameters
 (member_expr property: [(identifier) (raw_identifier)] @property)
+; The grammar takes `a.b` for a path or for a member, whichever way it was reached: see tests/blood/two-trees.md.
+(path (path_segment) (path_segment [(identifier) (raw_identifier)] @property))
 (field name: [(identifier) (raw_identifier)] @property)
 (field_initializer name: [(identifier) (raw_identifier)] @property)
 (parameter name: [(identifier) (raw_identifier)] @variable.parameter)
@@ -114,7 +116,7 @@
 
 ;;; Constructors and variants
 (construct_expr
-  (path (path_segment (identifier) @constructor)))
+  (path (path_segment (identifier) @constructor) .))
 (construct_expr
   (member_expr property: (identifier) @constructor))
 (implicit_variant) @constructor

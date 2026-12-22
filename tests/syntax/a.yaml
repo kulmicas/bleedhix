@@ -1,0 +1,17 @@
+%YAML 1.2
+---
+name: &anchor "quoted: text"
+list:
+  - one
+  - {a: 1, b: [x, y]}
+  - key: value
+    other: *anchor
+block: |
+  line one
+    indented
+folded: >-
+  words that
+  fold
+? complex key
+: !!str 12
+...

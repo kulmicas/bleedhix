@@ -67,6 +67,27 @@ TSTree *bx_parse(TSParser *p, const TSLanguage *l, const TSTree *old, const char
 }
 
 void bx_tree_delete(TSTree *t) { ts_tree_delete(t); }
+// For the tests: where two trees first differ, or -1; and whether a tree holds an error.
+int64_t bx_differ(const TSTree *a, const TSTree *b) {
+  TSTreeCursor x = ts_tree_cursor_new(ts_tree_root_node(a)), y = ts_tree_cursor_new(ts_tree_root_node(b));
+  int64_t at = -1;
+  for (;;) {
+    TSNode m = ts_tree_cursor_current_node(&x), n = ts_tree_cursor_current_node(&y);
+    TSPoint p = ts_node_start_point(m), q = ts_node_start_point(n);
+    if (ts_node_symbol(m) != ts_node_symbol(n) || ts_node_start_byte(m) != ts_node_start_byte(n) || ts_node_end_byte(m) != ts_node_end_byte(n) ||
+        ts_node_is_missing(m) != ts_node_is_missing(n) || ts_node_is_extra(m) != ts_node_is_extra(n) || p.row != q.row || p.column != q.column ||
+        ts_tree_cursor_current_field_id(&x) != ts_tree_cursor_current_field_id(&y) || ts_node_child_count(m) != ts_node_child_count(n)) { at = ts_node_start_byte(m); break; }
+    if (ts_tree_cursor_goto_first_child(&x)) { ts_tree_cursor_goto_first_child(&y); continue; }
+    bool more = true;
+    while (!ts_tree_cursor_goto_next_sibling(&x)) if (!ts_tree_cursor_goto_parent(&x)) { more = false; break; } else ts_tree_cursor_goto_parent(&y);
+    if (!more) break;
+    ts_tree_cursor_goto_next_sibling(&y);
+  }
+  ts_tree_cursor_delete(&x);
+  ts_tree_cursor_delete(&y);
+  return at;
+}
+bool bx_has_error(const TSTree *t) { return ts_node_has_error(ts_tree_root_node(t)); }
 void bx_tree_edit(TSTree *t, TSInputEdit e) { ts_tree_edit(t, &e); }
 
 TSQuery *bx_query_new(const TSLanguage *l, const char *src, size_t n, uint32_t *at) {

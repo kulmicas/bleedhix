@@ -33,3 +33,75 @@ test "every grammar and query file loads" {
         assert std.text.join(bad, ", ") == ""
     }
 }
+
+const SAMPLES: [(str, str); 18] = [
+    ("blood", "src/search.blood"), ("c", "vendor/tree-sitter/src/tree.c"), ("cpp", "tests/syntax/a.cpp"), ("rust", "tests/syntax/a.rs"), ("python", "tests/syntax/a.py"), ("go", "tests/syntax/a.go"),
+    ("typescript", "tests/syntax/a.ts"), ("tsx", "tests/syntax/a.tsx"), ("javascript", "tests/syntax/a.js"), ("html", "tests/syntax/a.html"), ("css", "tests/syntax/a.css"), ("bash", "tests/syntax/a.sh"),
+    ("lua", "tests/syntax/a.lua"), ("yaml", "tests/syntax/a.yaml"), ("json", "tests/syntax/a.json"), ("toml", "tests/syntax/a.toml"), ("markdown", "tests/syntax/a.md"), ("markdown", "DESIGN.md"),
+]
+
+/// Whether the tree kept through the edits is the one a parse from nothing gives.
+fn as_fresh(mut e: Editor) -> bool needs { Ts } {
+    let d = e.here()
+    assert e.parse_doc(d, 0)
+    let none: Vec<Bit> = []
+    let fresh = Ts.parse(e.syntaxes.inner, e.syntaxes.id_of(e.docs[d].syntax.lang), 0, e.docs[d].text.bytes.view_of(), none, 0, true)
+    let at = Ts.differ(e.docs[d].syntax.tree, fresh)
+    // Blood's grammar has two trees for one text (tests/blood/two-trees.md); they must look the same.
+    if at >= 0 && e.docs[d].lang == "blood" && colours(mut e, e.docs[d].syntax.tree) == colours(mut e, fresh) { at = -1 }
+    Ts.delete(fresh)
+    at < 0
+}
+fn colours(mut e: Editor, tree: u64) -> Vec<Paint> needs { Ts } {
+    let d = e.here()
+    let lang = e.docs[d].syntax.lang
+    let _ = e.syntaxes.ready(e.langs, lang, HIGHLIGHTS)
+    let at = Bit { from: 0, to: e.docs[d].text.len().to_u32() }
+    let strokes: Vec<Stroke> = []
+    e.syntaxes.strokes(e.langs, lang, tree, e.docs[d].text.bytes.view_of(), at, 0, mut strokes)
+    e.syntaxes.flatten(mut strokes, at)
+}
+
+/// Break each sample in random places through the editor, reparsing after every edit, and undo it all.
+/// While code is broken, tree-sitter's guess may depend on what the tree was before; so those
+/// states are only counted. Whole code must give the same tree whichever way it was reached.
+test "random edits: undo restores the bytes, and the kept tree is what a fresh parse gives" {
+    provide { std.sys.Host, Ts } {
+        let bad: Vec<str> = []
+        let broken: u64 = 0
+        let apart: u64 = 0
+        let good: u64 = 0
+        for s in SAMPLES {
+            let text = std.sys.Fs.read_text(s.1)?
+            let e = showing(s.0, text)
+            let d = e.here()
+            assert e.load_theme("aura-dark")
+            let first = e.docs[d].text.bytes.view_of().to_vec()
+            assert e.parse_doc(d, 0)
+            if s.0 == "blood" { let all = colours(mut e, e.docs[d].syntax.tree); assert all.any({ p => p.look != all[0].look }) }
+            if !as_fresh(mut e) || Ts.has_error(e.docs[d].syntax.tree) { bad.push("${s.1} has an error"); continue }
+            for seed in 0..12 {
+                let r: u64 = seed * 7919 + 3
+                e.checkpoint()
+                for _ in 0..6 {
+                    // Mostly small: a word goes, or something is typed.
+                    let len = e.docs[d].text.len()
+                    let at = pick(mut r, len)
+                    let from = if at > 0 { e.docs[d].text.next(e.docs[d].text.prev(at)) } else { 0 }
+                    let to = std.num.min(from + pick(mut r, 6), len - 1)
+                    to = std.num.max(if to > 0 { e.docs[d].text.next(e.docs[d].text.prev(to)) } else { 0 }, from)
+                    let typed = ["", "x", "(", "\"", "\n", " ", "}", "/*", "1", "'"][pick(mut r, 10)]
+                    e.change([Edit { from, to, text: std.bytes.of_str(typed) }], .None)
+                    e.checkpoint()
+                    let same = as_fresh(mut e)
+                    if Ts.has_error(e.docs[d].syntax.tree) { broken += 1; if !same { apart += 1 } } else { good += 1; if !same { bad.push("${s.1} seed $seed: a whole text parsed differently") } }
+                }
+                for _ in 0..6 { if e.docs[d].text.bytes.view_of() != first.view_of() { run_command(mut e, find_command("undo") ?? 0) } }
+                if e.docs[d].text.bytes.view_of() != first.view_of() { bad.push("${s.1} seed $seed: undo lost something") }
+                if !as_fresh(mut e) { bad.push("${s.1} seed $seed: the tree after undo differs") }
+            }
+        }
+        std.sys.Stdio.eprintln("whole texts reached by editing: $good; broken ones: $broken, of which $apart parse differently from nothing")
+        assert std.text.join(bad, "\n") == ""
+    }
+}

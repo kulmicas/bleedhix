@@ -1,0 +1,7 @@
+@import url("a.css");
+:root { --main: #09f; --gap: calc(1rem + 2px) }
+@media (min-width: 40em) and (orientation: landscape) {
+  .a > .b + p:not(:first-child)::before, #id[data-x="1"] { color: var(--main); margin: -1px auto !important }
+}
+@keyframes spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
+a:hover b, li :nth-child(2n+1) { background: url(x.png) no-repeat }

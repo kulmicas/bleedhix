@@ -47,7 +47,9 @@ pub fn write_safely(path: str, bytes: [u8], backup: str) needs { std.sys.Fs, Sys
         }
     }
     let old = std.sys.Fs.read(real)?
+    std.sys.Fs.make_dir_all(std.path.parent(backup) catch { NotFound { .. } => "/" })?
     put_new(backup, old)?
+    sync_parent(backup)
     try { put_over(real, bytes)? } catch { e => {
         // Put the old text back. Its room was never given up, so this works on a full disk.
         let back = try { put_over(real, old)?; true } catch { std.sys.IoError { .. } => false }
@@ -123,6 +125,8 @@ pub fn Editor.open_file(mut e: Editor, path: str, how: Where, line: u64, col: u6
         e.docs[d].path = full.clone()
         let lang = e.language_of(full, e.docs[d].text); e.set_language(d, lang)
         if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp_of(full) }
+        let backup = e.backup_of(full)
+        if is_there(backup) { e.fail("a save of this file was cut short; the text from before it is in $backup") }
     }
     match how { .Here => {}, .Below => e.split(true), .Right => e.split(false) }
     e.show(id)
@@ -187,7 +191,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     }
     e.tidy(d)
     let bom: Vec<u8> = if e.docs[d].bom { [0xef, 0xbb, 0xbf] } else { [] }
-    let backup = "${e.state_dir()}/${std.text.replace(to, "/", "%")}.backup"
+    let backup = e.backup_of(to)
     let done = try {
         if bom.is_empty() { write_safely(to, e.docs[d].text.bytes, backup)? } else {
             let all = std.bytes.Bytes.new()
@@ -197,7 +201,11 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
         }
         true
     } catch { std.sys.IoError { kind, .. } => { e.fail("cannot save $to: ${io_message(kind)}"); false } }
-    if !done { return false }
+    if !done {
+        // Writing in place and putting the old text back touched the file; that was not another program.
+        if !moved && e.docs[d].stamp == now { e.docs[d].stamp = stamp_of(to) }
+        return false
+    }
     if moved && e.docs[d].lang.is_empty() { let lang = e.language_of(to, e.docs[d].text); e.set_language(d, lang) }
     if moved { e.close_in_servers(d); e.docs[d].served_as = "" }
     e.docs[d].path = to.clone()
@@ -242,4 +250,5 @@ pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
     e.checkpoint_doc(d)
 }
 
-pub fn Editor.state_dir(e: Editor) -> str { "${e.home}/.local/state/bleedhex" }
+/// Where the old text of a file goes while the file is written in place.
+fn Editor.backup_of(e: Editor, path: str) -> str { "${e.home}/.local/state/bleedhex/${std.text.replace(path, "/", "%")}.backup" }

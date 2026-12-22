@@ -15,6 +15,8 @@ pub extern service Ts {
     fn parser() -> u64 = "bx_parser";
     fn parse(p: u64, lang: u64, old: u64, text: [u8], parts: [Bit], budget_us: u64, fresh: bool) -> u64 = "bx_parse";
     fn delete(tree: u64) = "bx_tree_delete";
+    fn differ(a: u64, b: u64) -> i64 = "bx_differ";
+    fn has_error(tree: u64) -> bool = "bx_has_error";
     fn edit(tree: u64, move e: TsEdit) = "bx_tree_edit";
     fn query_new(lang: u64, src: [u8], mut at: u32) -> u64 = "bx_query_new";
     fn query_text(q: u64, mut out: [u8]) -> u64 = "bx_query_text";
@@ -45,7 +47,7 @@ pub struct Syntax {
 pub struct Painted { pub doc: u64, pub version: u64, pub at: Bit, pub theme: u64, pub done: bool }
 
 /// Everything up to `to` has look number `look`; 0 is plain text.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Paint { pub to: u32, pub look: u32 }
 
 /// A test a match has to pass.
