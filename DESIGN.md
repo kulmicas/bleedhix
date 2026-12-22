@@ -40,3 +40,25 @@ soon as a line is unfinished, and an editor shows unfinished lines most of the
 time. Look again when it has cost-based error recovery and pluggable scanners.
 
 `TSNode` passes by value between Blood and C, so the binding needs no C shim.
+
+## 2. Text: one flat buffer and an array of line starts
+
+Prototypes of three stores, same edits, random source-like text. Every one
+gave back the original bytes after undo. Times in µs unless noted.
+
+| | Flat | Piece table | Rope (treap of 1 KB chunks) |
+| --- | --- | --- | --- |
+| 100 KB: insert one letter, median / p99 | 0.7 / 1.5 | 0.2 / 0.5 | 0.1 / 0.2 |
+| 100 KB: 1,000 cursors type / undo | 27 / 29 | 1,057 / 1,585 | 77 / 77 |
+| 100 MB: load | 33-38 ms | 3 ms | 33 ms |
+| 100 MB: insert one letter, median / p99 | 1.3-1.5 / 2.9-3.3 ms | 0.002 / 0.004 ms | 0.001 / 0.001 ms |
+| 100 MB: 1,000 cursors type / undo | 9-17 / 11-32 ms | 3 / 2 ms | 0.6 / 0.2 ms |
+| 100 MB: whole text as one slice, for the parser and search | free | 6 ms | 17 ms |
+| 100 MB: memory over the file | 13 MB | 0 MB | 40 MB |
+| Prototype lines | 90 | 92 | 166 |
+
+Flat loses only on huge files, and there an edit still takes about 3 ms. In
+return the parser, regex search, saving and language servers all read the text
+directly, with no copy and no chunk edges to handle. Offsets are 32-bit, so
+the limit is 4 GB. The piece table's cursor numbers use a plain list of
+pieces; a tree would fix them and cost more code than the rope.
