@@ -201,23 +201,33 @@ size_t bx_gaps(const TSTree *t, uint32_t a, uint32_t b, uint32_t symbol, bool na
 }
 
 static char partner(char c) {
-  switch (c) { case '(': return ')'; case '[': return ']'; case '{': return '}'; case '"': case '\'': case '`': return c; default: return 0; }
+  switch (c) {
+  case '(': return ')'; case '[': return ']'; case '{': return '}'; case '<': return '>';
+  case '"': case '\'': case '`': case '|': return c;
+  default: return 0;
+  }
 }
-// The innermost brackets or quotes around the byte at `at`, or with `on` the pair it is part of.
-// They are found among each parent's children, so ones inside strings and comments do not count.
-bool bx_pair(const TSTree *t, const char *text, size_t len, uint32_t at, bool on, BxSpan *out) {
-  for (TSNode n = node_at(t, at, at); !ts_node_is_null(n); n = ts_node_parent(n)) {
+static bool take_pair(uint32_t open, uint32_t close, uint32_t a, uint32_t b, uint32_t *left, BxSpan *out) {
+  if (open > a || close + 1 < b || (out->to && open >= out->from)) return false;
+  *out = (BxSpan){open, close};
+  return !--*left;
+}
+// The nth pair of brackets or quotes around a..b, counting `left` down. They are looked for
+// among each parent's children, so ones inside strings and comments do not count. `out` is the
+// last pair found, for going on from in the language around this one.
+bool bx_pair(const TSTree *t, const char *text, size_t len, uint32_t a, uint32_t b, uint32_t *left, BxSpan *out) {
+  for (TSNode n = node_at(t, a, a); !ts_node_is_null(n); n = ts_node_parent(n)) {
     uint32_t stack[256], depth = 0, kids = ts_node_child_count(n);
     BxSpan whole = span(n);
     // A string that is one token.
-    if (!kids && whole.to - whole.from > 1 && whole.to <= len && strchr("\"'`", text[whole.from]) && text[whole.from] && text[whole.to - 1] == text[whole.from])
-      if (!on || at == whole.from || at == whole.to - 1) { *out = (BxSpan){whole.from, whole.to - 1}; return true; }
+    if (!kids && whole.to - whole.from > 1 && whole.to <= len && memchr("\"'`", text[whole.from], 3) && text[whole.to - 1] == text[whole.from]
+        && take_pair(whole.from, whole.to - 1, a, b, left, out)) return true;
     for (uint32_t i = 0; i < kids; i++) {
       BxSpan s = span(ts_node_child(n, i));
       if (s.to - s.from != 1 || s.from >= len) continue;
       if (depth && partner(text[stack[depth - 1]]) == text[s.from]) {
         uint32_t open = stack[--depth];
-        if (on ? open == at || s.from == at : open <= at && at <= s.from) { *out = (BxSpan){open, s.from}; return true; }
+        if (take_pair(open, s.from, a, b, left, out)) return true;
       } else if (partner(text[s.from]) && depth < 256) stack[depth++] = s.from;
     }
   }

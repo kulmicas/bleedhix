@@ -22,7 +22,7 @@ pub extern service Ts {
     fn step(tree: u64, from: u32, to: u32, how: i32, mut out: Bit) = "bx_step";
     fn children(tree: u64, from: u32, to: u32, siblings: bool, mut out: [Bit]) -> u64 = "bx_children";
     fn gaps(tree: u64, from: u32, to: u32, symbol: u32, named: bool, mut out: [Bit]) -> u64 = "bx_gaps";
-    fn pair(tree: u64, text: [u8], at: u32, on: bool, mut out: Bit) -> bool = "bx_pair";
+    fn pair(tree: u64, text: [u8], from: u32, to: u32, mut left: u32, mut out: Bit) -> bool = "bx_pair";
 }
 
 /// Text in another language inside a document, such as a code block, with its own tree.
@@ -261,8 +261,9 @@ pub fn Editor.parse_doc(mut e: Editor, d: u64, budget_us: u64) -> bool needs { T
     true
 }
 
-/// Find and parse the text in other languages that touches `at`, and again inside that.
-fn find_layers(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], at: Bit) -> Vec<Layer> needs { Ts } {
+/// Find and parse the text in other languages that touches `at`, or with `around` holds all of
+/// it, and again inside that.
+fn find_layers(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], at: Bit, around: bool) -> Vec<Layer> needs { Ts } {
     let out: Vec<Layer> = []
     let i: u64 = 0
     let here = Layer { lang, tree, depth: 0 }
@@ -273,7 +274,9 @@ fn find_layers(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], 
             for f in found {
                 let _ = s.ready(langs, f.1, HIGHLIGHTS)
                 let id = s.id_of(f.1)
-                if id == 0 || f.2.is_empty() { continue }
+                let near = false
+                for p in f.2 { near = near || (if around { p.from <= at.from && at.to <= p.to } else { p.from < at.to && at.from < p.to }) }
+                if id == 0 || !near { continue }
                 let t = Ts.parse(s.inner, id, 0, text, f.2, 20000, true)
                 if t != 0 { out.push(Layer { lang: f.1, tree: t, depth: here.depth + 1 }) }
                 if out.len() > 500 { return out }
@@ -354,7 +357,7 @@ pub fn Editor.colour(mut e: Editor, v: u64, at: Bit) needs { Ts } {
     let key = Painted { doc: e.docs[d].id, version: e.docs[d].version, at, theme: e.syntaxes.themes, done }
     if e.views[v].painted == .Some(key) { return }
     let text = e.docs[d].text.bytes.view_of()
-    let layers = find_layers(mut e.syntaxes, e.langs, lang, tree, text, at)
+    let layers = find_layers(mut e.syntaxes, e.langs, lang, tree, text, at, false)
     let strokes: Vec<Stroke> = []
     e.syntaxes.strokes(e.langs, lang, tree, text, at, 0, mut strokes)
     for l in layers { e.syntaxes.strokes(e.langs, l.lang, l.tree, text, at, l.depth, mut strokes); Ts.delete(l.tree) }

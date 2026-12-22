@@ -81,7 +81,7 @@ pub fn Editor.remember(mut e: Editor, reg: u32, line: str) {
 pub fn Prompt.text(p: Prompt) -> str { std.sys.decode_utf8_lossy(p.line.bytes.view_of().to_vec()) }
 
 /// One key while a prompt is open.
-pub fn Editor.prompt_key(mut e: Editor, key: Key) {
+pub fn Editor.prompt_key(mut e: Editor, key: Key) needs { Ts } {
     if e.picker_key(key) { return }
     let .Some(p) = std.mem.take(mut e.prompt) else { return }
     let edited = true
@@ -174,7 +174,7 @@ pub fn Editor.prompt_changed(mut e: Editor) {
     e.complete_prompt()
 }
 
-priv fn Editor.answer(mut e: Editor, move p: Prompt) {
+priv fn Editor.answer(mut e: Editor, move p: Prompt) needs { Ts } {
     let text = p.text()
     let past = e.past_of(p.ask.reg())
     // An empty line means the last one again.

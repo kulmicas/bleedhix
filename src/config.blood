@@ -133,7 +133,7 @@ fn Editor.read_keys(mut e: Editor, mode: str, before: [Key], t: toml.Value, mut 
 }
 
 /// Run what a key is bound to.
-pub fn Editor.run_bound(mut e: Editor, cmd: u32) {
+pub fn Editor.run_bound(mut e: Editor, cmd: u32) needs { Ts } {
     if cmd < BOUND { run_command(mut e, cmd); return }
     for s in e.bound[(cmd - BOUND).to_u64()].clone() {
         if s.starts_with(":") { let line = s[1..s.len()].clone(); e.run_line(line) } else if find_command(s) is .Some(c) { run_command(mut e, c) }

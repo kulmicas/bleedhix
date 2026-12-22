@@ -163,28 +163,30 @@ priv fn insert_at_line(mut e: Editor, end: bool) {
         let at = if end { t.line_end(line) } else if p == t.line_end(line) { t.line_start(line) } else { p }
         Range { anchor: at, head: t.next(at) }
     } }
-    for r in e.sel().ranges {
+    let sel = e.sel()
+    let grown: u64 = 0
+    for i in 0..sel.ranges.len() {
+        let r = sel.ranges[i]
         let t = e.text()
         let line = t.line_of(r.from())
         if t.line_start(line) == t.line_end(line) && line > 0 {
             let indent = indent_after(e, line - 1, t.line_end(line - 1))
-            if !indent.is_empty() { edits.push(Edit { from: r.from(), to: r.from(), text: std.bytes.of_str(indent) }) }
+            if !indent.is_empty() { edits.push(Edit { from: r.from(), to: r.from(), text: std.bytes.of_str(indent) }); grown += indent.len() }
         }
+        sel.ranges[i] = Range { anchor: r.anchor + grown, head: r.head + grown }
     }
-    if !edits.is_empty() { e.fresh_indent = true; e.change(move edits, .None) }
+    if !edits.is_empty() { e.fresh_indent = true; e.change(move edits, .Some(sel)) }
 }
 fn insert_at_line_start(mut e: Editor) { insert_at_line(mut e, false) }
 fn insert_at_line_end(mut e: Editor) { insert_at_line(mut e, true) }
 
-/// The indentation for a line that follows `line`, broken off at `at`.
-pub fn indent_after(e: Editor, line: u64, at: u64) -> str {
-    let t = e.text()
-    let from = t.line_start(line)
-    let to = std.num.min(text_start(t, line), at)
-    std.sys.decode_utf8_lossy(t.bytes.view_range(from, to).to_vec())
-}
+/// The blanks a line starts with.
+priv fn lead_of(t: Text, line: u64) -> str { std.sys.decode_utf8_lossy(t.bytes.view_range(t.line_start(line), text_start(t, line)).to_vec()) }
 
-priv fn open_line(mut e: Editor, below: bool) {
+/// Whether a line starts with a closing bracket.
+priv fn closes(t: Text, line: u64) -> bool { let at = text_start(t, line); at < t.line_end(line) && ")]}".contains(std.text.from_scalar(t.byte(at).to_u32())) }
+
+priv fn open_line(mut e: Editor, below: bool, continue_comments: bool) needs { Ts } {
     let n = e.times()
     let nl = eol(e)
     let sel = e.sel()
@@ -193,10 +195,11 @@ priv fn open_line(mut e: Editor, below: bool) {
     let grown: u64 = 0
     let indented = false
     for r in sel.ranges {
+        let line = if below { (lines_of(e.text(), r)).1 } else { e.text().line_of(r.from()) }
+        let sign = if continue_comments { e.sign_to_continue(line) } else { "" }
         let t = e.text()
-        let line = t.line_of(r.cursor(t))
-        let indent = indent_after(e, line, t.len())
-        indented = indented || !indent.is_empty()
+        let indent = if !sign.is_empty() { "${lead_of(t, line)}$sign " } else if below { indent_after(e, line, t.len()) } else if line > 0 && closes(t, line) { indent_after(e, line - 1, t.len()) } else { lead_of(t, line) }
+        indented = indented || !indent.is_empty() && sign.is_empty()
         let at = if below { t.line_end(line) } else { t.line_start(line) }
         let text = std.bytes.Bytes.new()
         for _ in 0..n {
@@ -212,8 +215,8 @@ priv fn open_line(mut e: Editor, below: bool) {
     e.fresh_indent = indented
     e.change(move edits, .Some(Sel.of(move ranges, sel.primary * n)))
 }
-fn open_below(mut e: Editor) { open_line(mut e, true) }
-fn open_above(mut e: Editor) { open_line(mut e, false) }
+fn open_below(mut e: Editor) needs { Ts } { open_line(mut e, true, true) }
+fn open_above(mut e: Editor) needs { Ts } { open_line(mut e, false, true) }
 
 /// What a register holds, one value per selection. 0 stands for the default one.
 /// What a register holds. Some are made up on the spot: `#` numbers the selections, `.` is
@@ -311,16 +314,16 @@ fn delete_selection(mut e: Editor) {
     save_to(mut e, reg)
     delete_selection_noyank(mut e)
 }
-fn change_selection_noyank(mut e: Editor) {
+fn change_selection_noyank(mut e: Editor) needs { Ts } {
     let whole = true
     for r in e.sel().ranges {
         let t = e.text()
         if r.len() == 0 || t.line_start(t.line_of(r.from())) != r.from() || t.byte(r.to() - 1) != '\n' { whole = false }
     }
     delete_selection_noyank(mut e)
-    if whole { open_above(mut e) } else { start_insert(mut e) }
+    if whole { open_line(mut e, false, false) } else { start_insert(mut e) }
 }
-fn change_selection(mut e: Editor) {
+fn change_selection(mut e: Editor) needs { Ts } {
     let reg = e.register
     save_to(mut e, reg)
     change_selection_noyank(mut e)
@@ -396,14 +399,12 @@ pub fn replace_with(mut e: Editor, key: Key) {
     if key.code >= KEY_ESC && key.code != KEY_RET && key.code != KEY_TAB { return }
     let nl = eol(e)
     let with = if key.code == KEY_RET { nl } else if key.code == KEY_TAB { "\t" } else { std.text.from_scalar(key.code) }
-    let newline = key.code == KEY_RET
     replace_each(mut e) { t, _, r => {
         let out = std.bytes.Bytes.new()
         let p = r.from()
         while p < r.to() {
-            let next = t.next(p)
-            if class_at(t, p) == Class.Eol && !newline { out.push_bytes(t.bytes.view_range(p, next)) } else { out.push_str(with) }
-            p = next
+            out.push_str(with)
+            p = t.next(p)
         }
         std.bytes.Bytes.into_vec(move out)
     } }
@@ -490,7 +491,7 @@ priv fn backspace(e: Editor, at: u64, n: u64) -> (u64, u64) {
     let line = t.line_of(at)
     let from = t.line_start(line)
     if at > from && at <= text_start(t, line) && t.byte(at - 1) == ' ' {
-        let tab = e.opts.tab_width
+        let tab = e.docs[e.here()].tab_width
         let unit = e.docs[e.here()].indent
         let width = if unit == "\t" { tab } else { unit.len() }
         let want = (width_between(t, from, at, 0, tab) - 1) / width * width
@@ -531,17 +532,19 @@ fn kill_to_line_end(mut e: Editor) {
 
 fn insert_tab(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.opts.tab_width
+    let tab = e.docs[e.here()].tab_width
     type_at_cursors(mut e) { e, _, at => {
         let n = if unit == "\t" { 1 } else { unit.len() - column_of(e.text(), at, tab) % unit.len() }
         Typed { from: at, to: at, text: Vec.filled(n, unit.byte(0)), ahead: n }
     } }
 }
 
-fn insert_newline(mut e: Editor) {
+fn insert_newline(mut e: Editor) needs { Ts } {
     let nl = eol(e)
     let sel = e.sel()
     e.fresh_indent = true
+    let signs: Vec<str> = []
+    for r in sel.ranges { let line = e.text().line_of(r.cursor(e.text())); signs.push(e.sign_to_continue(line)) }
     type_at_cursors(mut e) { e, i, at => {
         let t = e.text()
         let line = t.line_of(at)
@@ -550,8 +553,15 @@ fn insert_newline(mut e: Editor) {
         let from = at
         while from > floor && is_blank(t.byte(from - 1)) { from -= 1 }
         // On a line that is blank so far, the whitespace moves down with the cursor.
-        if from == start && at > start { return Typed { from: start, to: start, text: std.bytes.of_str(nl), ahead: nl.len() + at - start } }
+        if from == start { return Typed { from: start, to: start, text: std.bytes.of_str(nl), ahead: nl.len() + at - start } }
+        if !signs[i].is_empty() { let text = "$nl${lead_of(t, line)}${signs[i]} "; return Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() } }
         let text = "$nl${indent_after(e, line, at)}"
+        // Between a pair, the closing one goes to a line of its own.
+        if e.opts.auto_pairs && at > start && at < t.len() && e.opts.pairs.contains((t.byte(at - 1).to_u32(), t.byte(at).to_u32())) {
+            let base = lead_of(t, line)
+            let inner = "$nl$base${e.docs[e.here()].indent}"
+            return Typed { from, to: at, text: std.bytes.of_str("$inner$nl$base"), ahead: inner.len() }
+        }
         Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() }
     } }
 }

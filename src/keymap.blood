@@ -244,7 +244,8 @@ i C-k kill_to_line_end
 i C-h|backspace|S-backspace delete_char_backward
 i C-d|del delete_char_forward
 i C-j|ret insert_newline
-i tab|S-tab insert_tab
+i tab smart_tab
+i S-tab insert_tab
 i up move_visual_line_up
 i down move_visual_line_down
 i pageup page_up
@@ -252,6 +253,34 @@ i pagedown page_down
 i left move_char_left
 i right move_char_right
 i home goto_line_start
+ns A-o|A-up expand_selection
+ns A-i|A-down shrink_selection
+ns A-I|A-S-down select_all_children
+ns A-p|A-left select_prev_sibling
+ns A-n|A-right select_next_sibling
+ns A-a select_all_siblings
+n A-e move_parent_node_end
+n A-b move_parent_node_start
+s A-e extend_parent_node_end
+s A-b extend_parent_node_start
+ns [,f goto_prev_function
+ns [,t goto_prev_class
+ns [,a goto_prev_parameter
+ns [,c goto_prev_comment
+ns [,e goto_prev_entry
+ns [,T goto_prev_test
+ns [,x goto_prev_xml_element
+ns ],f goto_next_function
+ns ],t goto_next_class
+ns ],a goto_next_parameter
+ns ],c goto_next_comment
+ns ],e goto_next_entry
+ns ],T goto_next_test
+ns ],x goto_next_xml_element
+ns C-c toggle_comments
+ns space,c toggle_comments
+ns space,C toggle_block_comments
+ns space,A-c toggle_line_comments
 i end goto_line_end_newline
 """
 

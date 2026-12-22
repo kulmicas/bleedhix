@@ -89,7 +89,7 @@ fn split_selection_on_newline(mut e: Editor) {
 
 priv fn copy_to_line(mut e: Editor, below: bool) {
     let n = e.times()
-    let tab = e.opts.tab_width
+    let tab = e.docs[e.here()].tab_width
     let s = e.sel()
     let out: Vec<Range> = []
     let primary: u64 = 0
@@ -177,7 +177,7 @@ fn reverse_selection_contents(mut e: Editor) {
 }
 
 fn align_selections(mut e: Editor) {
-    let tab = e.opts.tab_width
+    let tab = e.docs[e.here()].tab_width
     let s = e.sel()
     let edits: Vec<Edit> = []
     {
@@ -213,7 +213,7 @@ priv fn shift_before(nth: Vec<u64>, pad: Vec<u64>, i: u64) -> u64 {
 }
 
 /// The lines under every selection, once each and in order.
-priv fn touched_lines(e: Editor) -> Vec<u64> {
+pub fn touched_lines(e: Editor) -> Vec<u64> {
     let out: Vec<u64> = []
     for r in e.sel().ranges {
         let (a, b) = lines_of(e.text(), r)
@@ -224,7 +224,7 @@ priv fn touched_lines(e: Editor) -> Vec<u64> {
 
 fn indent(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.opts.tab_width
+    let tab = e.docs[e.here()].tab_width
     let n = e.times()
     let edits: Vec<Edit> = []
     for l in touched_lines(e) {
@@ -243,7 +243,7 @@ fn indent(mut e: Editor) {
 }
 fn unindent(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.opts.tab_width
+    let tab = e.docs[e.here()].tab_width
     let width = e.times() * (if unit == "\t" { tab } else { unit.len() })
     let edits: Vec<Edit> = []
     for l in touched_lines(e) {
@@ -257,17 +257,23 @@ fn unindent(mut e: Editor) {
     exit_select_mode(mut e)
 }
 
-priv fn join(mut e: Editor, keep_space: bool) {
+priv fn join(mut e: Editor, keep_space: bool) needs { Ts } {
     let edits: Vec<Edit> = []
     let spaces: Vec<Range> = []
     let removed: u64 = 0
     for r in e.sel().ranges {
+        let (a, b) = lines_of(e.text(), r)
+        let start = e.text().line_start(a)
+        let signs = (e.comments_at(start)).comments
         let t = e.text()
-        let (a, b) = lines_of(t, r)
+        let sign = sign_of(t, a, signs)
         for l in a..std.num.max(b, a + 1) {
             if l + 1 >= t.line_count() { break }
             let from = t.line_end(l)
             let to = text_start(t, l + 1)
+            // The comment sign goes when the line above has the same.
+            let next = sign_of(t, l + 1, signs)
+            if !next.is_empty() { if next == sign { to += next.len(); while to < t.line_end(l + 1) && is_blank(t.byte(to)) { to += 1 } } else { sign = next } }
             if !edits.is_empty() && edits[edits.len() - 1].from >= from { continue }
             let blank = to == t.line_end(l + 1)
             if !blank { spaces.push(Range.at(from - removed)) }
@@ -278,8 +284,8 @@ priv fn join(mut e: Editor, keep_space: bool) {
     let sel: Option<Sel> = if keep_space && !spaces.is_empty() { .Some(Sel.of(move spaces, 0)) } else { .None }
     e.change(move edits, sel)
 }
-fn join_selections(mut e: Editor) { join(mut e, false) }
-fn join_selections_space(mut e: Editor) { join(mut e, true) }
+fn join_selections(mut e: Editor) needs { Ts } { join(mut e, false) }
+fn join_selections_space(mut e: Editor) needs { Ts } { join(mut e, true) }
 
 priv fn add_newlines(mut e: Editor, below: bool) {
     let n = e.times()

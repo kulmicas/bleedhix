@@ -135,7 +135,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
 }
 
 /// Handle keys and jobs until there are none, or a program has to finish first.
-fn work(mut io: Io, mut e: Editor) needs { Sys, std.sys.Fs } {
+fn work(mut io: Io, mut e: Editor) needs { Sys, std.sys.Fs, Ts } {
     loop {
         io.run_jobs(mut e)
         e.read_listing()

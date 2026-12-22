@@ -371,7 +371,7 @@ fn draw_picker(mut g: terminal.Grid, e: Editor, s: Skin, k: Picker, p: Prompt) {
         let col: u64 = 0
         while q < stop {
             let n = t.next(q)
-            let wide = width_between(t, q, n, col, e.opts.tab_width)
+            let wide = width_between(t, q, n, col, e.docs[e.here()].tab_width)
             if col + wide > pw - 2 { break }
             if t.byte(q) != '\t' { put_cell(mut g, px + 1 + col, r.y + 1 + i, t, q, n, row) }
             col += wide

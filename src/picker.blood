@@ -86,7 +86,7 @@ pub fn Editor.choose(mut e: Editor, move p: Picker, query: str) {
 }
 
 /// The keys a picker takes before its line does. Answers whether it took one.
-pub fn Editor.picker_key(mut e: Editor, key: Key) -> bool {
+pub fn Editor.picker_key(mut e: Editor, key: Key) -> bool needs { Ts } {
     let .Some(p) = std.mem.take(mut e.picker) else { return false }
     let n = p.hits.len()
     let page = std.num.max(e.area.h / 2, 1)
@@ -124,7 +124,7 @@ pub fn Editor.close_picker(mut e: Editor, move p: Picker) {
     e.prompt = .None
 }
 
-pub fn Editor.go(mut e: Editor, to: Option<Go>, how: Where) {
+pub fn Editor.go(mut e: Editor, to: Option<Go>, how: Where) needs { Ts } {
     let go = to ?? { return }
     match go {
         .File { path, line, col } => { e.push_jump(); e.jobs.push(Job.Open { path: path.clone(), how, line, col }) }

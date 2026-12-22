@@ -1,0 +1,212 @@
+namespace bx
+
+/// The language whose comments count at `at`: the innermost one there that has line comments,
+/// or else block comments.
+pub fn Editor.comments_at(mut e: Editor, at: u64) -> Lang needs { Ts } {
+    let layers = e.layers_at(at, at + 1)
+    let line = NO_LANG
+    let block = NO_LANG
+    for l in layers {
+        if !e.langs.all[l.lang].comments.is_empty() { line = l.lang }
+        if !e.langs.all[l.lang].block.open.is_empty() { block = l.lang }
+    }
+    e.release(layers)
+    let i = if line != NO_LANG { line } else { block }
+    if i == NO_LANG { e.lang() } else { e.langs.all[i].clone() }
+}
+
+/// The comment sign a line starts with, or an empty string. The longest wins: `///` over `//`.
+pub fn sign_of(t: Text, line: u64, signs: [str]) -> str {
+    let at = text_start(t, line)
+    let best = ""
+    for s in signs { if s.len() > best.len() && at + s.len() <= t.line_end(line) && t.bytes.view_range(at, at + s.len()) == std.bytes.of_str(s) { best = s.clone() } }
+    best
+}
+
+/// The sign a new line next to `line` goes on with.
+pub fn Editor.sign_to_continue(mut e: Editor, line: u64) -> str needs { Ts } {
+    // Most lines are not comments; do not ask the tree about those.
+    let any = !sign_of(e.text(), line, e.lang().comments).is_empty()
+    if !any && !e.has_layers() { return "" }
+    let at = text_start(e.text(), line)
+    let layers = e.layers_at(at, at + 1)
+    let best = ""
+    // The innermost language that calls this a comment: a shell command in a Go comment does not.
+    for l in layers { let s = sign_of(e.text(), line, e.langs.all[l.lang].comments); if !s.is_empty() { best = s } }
+    e.release(layers)
+    best
+}
+/// Whether the language embeds others.
+priv fn Editor.has_layers(mut e: Editor) -> bool needs { Ts } {
+    let i = e.docs[e.here()].syntax.lang
+    i != NO_LANG && e.syntaxes.ready(e.langs, i, INJECTIONS)
+}
+
+/// A stretch of text without the blanks at its ends, and whether it is a block comment.
+priv struct Piece { from: u64, to: u64, on: bool }
+
+priv fn pieces(t: Text, parts: [(u64, u64)], b: Block) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for x in parts {
+        let from = x.0
+        let to = x.1
+        while from < to && is_white(t.byte(from)) { from += 1 }
+        while to > from && is_white(t.byte(to - 1)) { to -= 1 }
+        if from == to { continue }
+        let n = b.open.len()
+        let m = b.close.len()
+        let on = to - from >= n + m && t.bytes.view_range(from, from + n) == std.bytes.of_str(b.open) && t.bytes.view_range(to - m, to) == std.bytes.of_str(b.close)
+        out.push(Piece { from, to, on })
+    }
+    out
+}
+priv fn is_white(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+priv fn all_on(p: [Piece]) -> bool { for x in p { if !x.on { return false } }; p.len() > 0 }
+
+/// Take block comments off, or put them around what has none.
+priv fn block_edits(t: Text, p: [Piece], b: Block) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    let off = all_on(p)
+    for x in p {
+        if off {
+            let a = x.from + b.open.len()
+            let z = x.to - b.close.len()
+            if a < z && t.byte(a) == ' ' { a += 1 }
+            if z > a && t.byte(z - 1) == ' ' { z -= 1 }
+            out.push(Edit { from: x.from, to: a, text: [] })
+            out.push(Edit { from: z, to: x.to, text: [] })
+        } else if !x.on {
+            out.push(Edit { from: x.from, to: x.from, text: std.bytes.of_str("${b.open} ") })
+            out.push(Edit { from: x.to, to: x.to, text: std.bytes.of_str(" ${b.close}") })
+        }
+    }
+    out
+}
+
+priv fn line_edits(t: Text, lines: [u64], sign: str) -> Vec<Edit> {
+    let col = std.u64.MAX
+    let on = true
+    let gap: u64 = 1
+    let used: Vec<u64> = []
+    for l in lines {
+        let at = text_start(t, l)
+        if at == t.line_end(l) { continue }
+        used.push(l)
+        col = std.num.min(col, at - t.line_start(l))
+        let has = !sign_of(t, l, [sign.clone()]).is_empty()
+        on = on && has
+        if !has || at + sign.len() >= t.line_end(l) || t.byte(at + sign.len()) != ' ' { gap = 0 }
+    }
+    let out: Vec<Edit> = []
+    for l in used {
+        let at = t.line_start(l) + col
+        if on { let from = text_start(t, l); out.push(Edit { from, to: from + sign.len() + gap, text: [] }) } else { out.push(Edit { from: at, to: at, text: std.bytes.of_str("$sign ") }) }
+    }
+    out
+}
+
+priv fn toggle(mut e: Editor, line: bool, block: bool) needs { Ts } {
+    let at = e.sel().lead().cursor(e.text())
+    let lang = e.comments_at(at)
+    let t = e.text()
+    let sign = sign_of(t, t.line_of(at), lang.comments)
+    if sign.is_empty() && !lang.comments.is_empty() { sign = lang.comments[0].clone() }
+    let b = if lang.block.open.is_empty() { Block { open: "/*", close: "*/" } } else { lang.block.clone() }
+    let lines = touched_lines(e)
+    let by_line: Vec<(u64, u64)> = []
+    for l in lines { by_line.push((t.line_start(l), t.line_end(l))) }
+    let by_sel: Vec<(u64, u64)> = []
+    for r in e.sel().ranges { by_sel.push((r.from(), r.to())) }
+    let has_block = !lang.block.open.is_empty()
+    let has_line = !sign.is_empty()
+    let whole = pieces(t, by_sel, b)
+    let each = pieces(t, by_line, b)
+    let hash = if has_line { sign.clone() } else { "#" }
+    let edits = if line { if has_line || !has_block { line_edits(t, lines, hash) } else { block_edits(t, each, b) } }
+        else if block { if has_line && !has_block { line_edits(t, lines, hash) } else { block_edits(t, whole, b) } }
+        else if has_line && !has_block { line_edits(t, lines, hash) }
+        else if all_on(each) { block_edits(t, each, b) }
+        else if all_on(whole) { block_edits(t, whole, b) }
+        else if !has_line && has_block { block_edits(t, each, b) }
+        else { line_edits(t, lines, hash) }
+    // A selection put in a block comment takes the comment signs in.
+    let sel = e.sel()
+    let next: Option<Sel> = .None
+    if block && edits.len() == 2 * sel.ranges.len() && edits[0].from == edits[0].to {
+        let out: Vec<Range> = []
+        let grown: u64 = 0
+        for i in 0..sel.ranges.len() {
+            let more = edits[2 * i].text.len() + edits[2 * i + 1].text.len()
+            out.push(Range.facing(sel.ranges[i].from() + grown, edits[2 * i + 1].from + grown + more, sel.ranges[i]))
+            grown += more
+        }
+        next = .Some(Sel { ranges: move out, primary: sel.primary })
+    }
+    e.change(move edits, next)
+    exit_select_mode(mut e)
+}
+/// Comment or uncomment, in the way the language and the text ask for.
+fn toggle_comments(mut e: Editor) needs { Ts } { toggle(mut e, false, false) }
+fn toggle_line_comments(mut e: Editor) needs { Ts } { toggle(mut e, true, false) }
+fn toggle_block_comments(mut e: Editor) needs { Ts } { toggle(mut e, false, true) }
+
+/// The indentation for what follows `at`. A bracket left open on the line indents once more; one
+/// closed on it goes back to the line it was opened on.
+pub fn indent_after(e: Editor, line: u64, at: u64) -> str {
+    let t = e.text()
+    let from = t.line_start(line)
+    let end = std.num.min(at, t.line_end(line))
+    let own = std.sys.decode_utf8_lossy(t.bytes.view_range(from, std.num.min(text_start(t, line), end)).to_vec())
+    let i = e.docs[e.here()].syntax.lang
+    if i == NO_LANG { return own }
+    let l = e.langs.all[i]
+    // Read the line, leaving strings and comments out.
+    let open: u64 = 0
+    let shut: Option<u64> = .None
+    let p = text_start(t, line)
+    let last = p
+    while p < end {
+        let c = t.byte(p)
+        let comment = false
+        for s in l.comments { comment = comment || t.bytes.view_of()[p..std.num.min(p + s.len(), end)] == std.bytes.of_str(s) }
+        if comment { break }
+        if c == '"' || c == '`' || c == '\'' {
+            let q = p + 1
+            while q < end && t.byte(q) != c { q += if t.byte(q) == '\\' { 2 } else { 1 } }
+            // An apostrophe alone, as in Rust's `'a`, is not a string.
+            if q < end || c != '\'' { p = q }
+        } else if c == '(' || c == '[' || c == '{' { open += 1 }
+        else if c == ')' || c == ']' || c == '}' { if open > 0 { open -= 1 } else { shut = .Some(p) } }
+        if !is_blank(c) { last = std.num.min(p + 1, end) }
+        p += 1
+    }
+    let base = own.clone()
+    if shut is .Some(q) {
+        let (o, c) = pair_of(t.byte(q).to_u32())
+        if open_near(t, q, o.to_u8(), c.to_u8()) is .Some(m) {
+            let up = t.line_of(m)
+            base = std.sys.decode_utf8_lossy(t.bytes.view_range(t.line_start(up), text_start(t, up)).to_vec())
+        }
+    }
+    let code = std.sys.decode_utf8_lossy(t.bytes.view_range(from, std.num.max(last, from)).to_vec())
+    let more = open > 0
+    for w in l.opens {
+        if !code.ends_with(w) { continue }
+        let k = code.len() - w.len()
+        more = more || w == ":" || k == 0 || is_blank(code.byte(k - 1)) || code.byte(k - 1) == ';'
+    }
+    if more { "$base${e.docs[e.here()].indent}" } else { base }
+}
+
+/// The opener of the bracket at `at`, not looking far.
+priv fn open_near(t: Text, at: u64, open: u8, close: u8) -> Option<u64> {
+    let depth: u64 = 0
+    let floor = at - std.num.min(at, 50_000)
+    let p = at
+    loop {
+        let c = t.byte(p)
+        if c == close { depth += 1 } else if c == open { depth -= 1; if depth == 0 { return .Some(p) } }
+        if p == floor { return .None }
+        p -= 1
+    }
+}

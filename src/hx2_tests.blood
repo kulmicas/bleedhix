@@ -55,7 +55,7 @@ priv fn place_file(path: str, dir: str) -> str { let p = place(path, dir); if p.
 priv fn text_of(path: str) -> Option<str> needs { std.sys.Fs } { try { Option.Some { value: std.sys.decode_utf8_lossy(std.sys.Fs.read(path)?) } } catch { std.sys.IoError { .. } => .None } }
 
 /// Let everything finish: keys, files and programs.
-pub fn settle(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, std.sys.Clock } {
+pub fn settle(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, std.sys.Clock, Ts } {
     loop {
         e.run_todo()
         e.read_listing()
@@ -96,7 +96,7 @@ pub fn make_file(path: str, text: str, mode: u32) needs { std.sys.Fs, std.sys.St
     assert done
 }
 
-fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys } fails { std.sys.IoError, std.Malformed, std.json.Bad, BadKey } {
+fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys, Ts } fails { std.sys.IoError, std.Malformed, std.json.Bad, BadKey } {
     let intended: Vec<str> = []
     for line in std.sys.Fs.read_text("tests/hx2/intended.txt")?.lines() { if !line.starts_with("#") && !line.is_empty() { intended.push(line.clone()) } }
     let seen = Vec.filled(intended.len(), false)
@@ -127,6 +127,7 @@ fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys } 
         if c.start.path is .Some(p) { assert e.open_file(place_file(p, dir), Where.Here, 0, 0) }
         let d = e.here()
         e.docs[d].text = Text.from_str(c.start.text)
+        e.langs = known()
         if c.start.lang is .Some(l) { e.set_language(d, l) }
         if e.docs[d].lang == "rust" { e.docs[d].indent = "    " }
         // This one is about a file that changed after it was opened.
@@ -177,7 +178,7 @@ fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys } 
 }
 
 test "hx2's recorded keystrokes" {
-    provide { std.sys.Host, Sys } {
+    provide { std.sys.Host, Sys, Ts } {
         let root = std.r#test.TempDir.with_prefix("bx-hx2")?
         let base = std.sys.Fs.resolve(root.path()) catch { std.sys.IoError { .. } => "" }
         let ran: Option<()> = try run_cases(base)

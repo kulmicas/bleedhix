@@ -13,6 +13,8 @@ pub struct Doc {
     pub saved: u64 = 0
     pub lang: str = ""
     pub syntax: Syntax = Syntax {}
+    /// How wide a tab shows.
+    pub tab_width: u64 = 4
     /// The command that formats it, reading stdin; empty when there is none.
     pub formatter: Vec<str> = []
     pub indent: str = "\t"
@@ -53,6 +55,8 @@ pub struct View {
     /// The colours of what it shows.
     pub paint: Vec<Paint> = []
     pub painted: Option<Painted> = .None
+    /// Selections to go back to after growing them by syntax.
+    pub grown: Vec<Sel> = []
 }
 
 /// What the next key is for, when it is not a command.
@@ -66,7 +70,6 @@ pub struct Find { pub key: Key, pub till: bool, pub back: bool, pub extend: bool
 pub struct Options {
     pub auto_pairs: bool = true
     pub pairs: Vec<(u32, u32)>
-    pub tab_width: u64 = 4
     pub soft_wrap: bool = false
     pub scrolloff: u64 = 5
     pub auto_format: bool = true
@@ -303,7 +306,7 @@ pub fn Editor.type_key(mut e: Editor, key: Key) {
 }
 
 /// Handle waiting keys until there are none, or one asks for work outside the editor.
-pub fn Editor.run_todo(mut e: Editor) {
+pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
     while e.jobs.is_empty() && !e.quit {
         let key = e.todo.pop() catch { NotFound { .. } => return }
         if key.code == MACRO_END { let _ = e.replaying.pop() ?? 0; continue }
@@ -314,7 +317,7 @@ pub fn Editor.run_todo(mut e: Editor) {
 pub const MACRO_END: u32 = 0x1f0000
 
 /// Handle one key.
-pub fn Editor.press(mut e: Editor, key: Key) {
+pub fn Editor.press(mut e: Editor, key: Key) needs { Ts } {
     e.info = ""
     if e.wait != Wait.Nothing { e.take_key(key); return }
     if e.prompt.is_some() { e.prompt_key(key); return }
@@ -351,7 +354,7 @@ pub fn Editor.finish_command(mut e: Editor) {
     if e.mode != Mode.Insert { e.checkpoint() }
 }
 
-priv fn Editor.take_key(mut e: Editor, key: Key) {
+priv fn Editor.take_key(mut e: Editor, key: Key) needs { Ts } {
     let wait = e.wait
     e.wait = Wait.Nothing
     if key.code == KEY_ESC { e.finish_command(); return }

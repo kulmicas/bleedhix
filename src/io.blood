@@ -5,7 +5,7 @@ pub struct Io { pub kids: Vec<Child> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
 /// until they finish, and keys wait behind it.
-pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys } {
+pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, Ts } {
     while !e.jobs.is_empty() && !e.quit {
         if !io.kids.is_empty() {
             let left = false
@@ -44,7 +44,7 @@ priv fn Io.failed(io: Io, mut e: Editor, i: u64) -> bool {
 }
 
 /// Start or finish the front job: whether it went well, or nothing while its programs run.
-priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs, Sys } {
+priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs, Sys, Ts } {
     let ran = !io.kids.is_empty()
     let job = e.jobs[0].clone()
     match job {

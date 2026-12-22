@@ -9,7 +9,7 @@ pub fn Args.get(a: Args, i: u64) -> str { if i < a.words.len() { a.words[i].clon
 priv struct Stop { why: str, shell: str }
 
 /// Run a `:` line. A line that is just a number goes there.
-pub fn Editor.run_line(mut e: Editor, line: str) {
+pub fn Editor.run_line(mut e: Editor, line: str) needs { Ts } {
     let text = line.trim()
     if text.is_empty() { return }
     if number(text).is_some() { text = "goto $text" }

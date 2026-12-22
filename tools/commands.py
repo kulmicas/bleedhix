@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Write src/commands.blood from the source. A command is any `fn name(mut e: Editor) {` that is
+"""Write src/commands.blood from the source. A command is any `fn name(mut e: Editor) {`, `needs` aside, that is
 neither `pub` nor `priv`; the `///` line above it is its help text."""
 import pathlib, re
 src = pathlib.Path(__file__).parent.parent / "src"
 found = {}
 for path in sorted(src.glob("*.blood")):
     if path.name == "commands.blood" or path.name.endswith("_tests.blood"): continue
-    for m in re.finditer(r"((?:^///.*\n)*)^fn ([a-z0-9_]+)\(mut e: Editor\) \{", path.read_text(), re.M):
+    for m in re.finditer(r"((?:^///.*\n)*)^fn ([a-z0-9_]+)\(mut e: Editor\)(?: needs \{ Ts \})? \{", path.read_text(), re.M):
         found[m[2]] = " ".join(line[3:].strip() for line in m[1].splitlines())
 names = sorted(found)
 out = ['namespace bx', '', '// Written by tools/commands.py; do not edit.', '',
@@ -14,7 +14,7 @@ out = ['namespace bx', '', '// Written by tools/commands.py; do not edit.', '',
        '/// editor; reading files and running programs is asked for through `Editor.jobs`.',
        f'pub const COMMANDS: [(str, str); {len(names)}] = [']
 out += [f'    ("{n}", "{found[n].replace(chr(92), chr(92)*2).replace(chr(34), chr(92)+chr(34))}"),' for n in names]
-out += [']', '', 'pub fn run_command(mut e: Editor, id: u32) {', '    match id {']
+out += [']', '', 'pub fn run_command(mut e: Editor, id: u32) needs { Ts } {', '    match id {']
 out += [f'        {i} => {n}(mut e)' for i, n in enumerate(names)]
 out += ['        _ => {}', '    }', '}', '', 'pub fn find_command(name: str) -> Option<u32> {', '    let lo: u64 = 0',
         '    let hi: u64 = COMMANDS.len()', '    while lo < hi {', '        let mid = (lo + hi) / 2',
@@ -30,7 +30,7 @@ out += ['/// Every `:` command: name, other names, usage and help. `!` in the us
         '/// `...` that it takes the rest of the line as it is.',
         f'const TYPED: [(str, str, str, str); {len(typed)}] = [']
 out += [f'    ("{a}", "{b}", "{c}", "{d}"),' for a, b, c, d, _ in typed]
-out += [']', '', 'pub fn run_typed(mut e: Editor, id: u32, a: Args) {', '    match id {']
+out += [']', '', 'pub fn run_typed(mut e: Editor, id: u32, a: Args) needs { Ts } {', '    match id {']
 out += [f'        {i} => {t[4]}(mut e, a)' for i, t in enumerate(typed)]
 out += ['        _ => {}', '    }', '}', '', 'pub fn find_typed(name: str) -> Option<u32> {',
         '    for i in 0..TYPED.len() {', '        let t = TYPED[i]',

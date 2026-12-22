@@ -133,7 +133,7 @@ pub fn Editor.rect_of(e: Editor, v: u64) -> Rect {
 
 pub fn Editor.wrap_in(e: Editor, a: Rect) -> Wrap {
     // One column stays free for a cursor on the line's end.
-    Wrap { width: std.num.max(a.w, 2) - 1, tab: e.opts.tab_width, on: e.opts.soft_wrap }
+    Wrap { width: std.num.max(a.w, 2) - 1, tab: e.docs[e.here()].tab_width, on: e.opts.soft_wrap }
 }
 
 pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {

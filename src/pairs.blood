@@ -98,24 +98,20 @@ pub fn closest_pair(t: Text, from: u64, to: u64, n: u64) -> Option<(u64, u64)> {
 }
 
 /// The pair a key names: `m` is the closest one.
-priv fn find_pair(e: Editor, r: Range, code: u32, n: u64) -> Option<(u64, u64)> {
+priv fn find_pair(mut e: Editor, r: Range, code: u32, n: u64) -> Option<(u64, u64)> needs { Ts } {
+    if code == 'm' { return e.pair_around(r.from(), std.num.max(r.to(), r.from() + 1), n) }
     let t = e.text()
-    if code == 'm' { return closest_pair(t, r.from(), r.to(), n) }
     let (open, close) = pair_of(code)
     enclosing(t, r.cursor(t), open, close, n)
 }
 
-fn match_brackets(mut e: Editor) {
+fn match_brackets(mut e: Editor) needs { Ts } {
     let extend = e.mode == Mode.Select
-    e.map_sel { t, r => {
-        let at = r.cursor(t)
-        if at >= t.len() { return r }
-        let c = t.byte(at)
-        let to: Option<u64> = if is_bracket(c) {
-            let (open, close) = pair_of(c.to_u32())
-            if is_opener(c) { close_of(t, at, open, close) } else { open_of(t, at, open, close) }
-        } else if closest_pair(t, at, at + 1, 1) is .Some(p) { .Some(p.1) } else { .None }
-        if to is .Some(pos) { r.put_cursor(t, pos, extend) } else { r }
+    each_range(mut e) { e, r => {
+        let at = r.cursor(e.text())
+        if at >= e.text().len() { return [r] }
+        let p = e.pair_around(at, at + 1, 1) ?? { return [r] }
+        [r.put_cursor(e.text(), if at == p.1 { p.0 } else { p.1 }, extend)]
     } }
 }
 
@@ -145,11 +141,11 @@ pub fn add_surround(mut e: Editor, key: Key) {
 }
 
 /// Where each selection's pair is, as places in the text, sorted; or nothing and a message.
-priv fn pair_ends(mut e: Editor, code: u32) -> Vec<u64> {
+priv fn pair_ends(mut e: Editor, code: u32) -> Vec<u64> needs { Ts } {
     let n = e.times()
     let out: Vec<u64> = []
     for r in e.sel().ranges {
-        let .Some(p) = find_pair(e, r, code, n) else {
+        let .Some(p) = find_pair(mut e, r, code, n) else {
             e.fail(if code != 'm' && scalar_at(e.text(), r.cursor(e.text())) == code { "Cursor on ambiguous surround pair" } else { "Surround pair not found around all cursors" })
             return []
         }
@@ -160,7 +156,7 @@ priv fn pair_ends(mut e: Editor, code: u32) -> Vec<u64> {
     out
 }
 
-pub fn delete_surround(mut e: Editor, key: Key) {
+pub fn delete_surround(mut e: Editor, key: Key) needs { Ts } {
     let edits: Vec<Edit> = []
     let ends = pair_ends(mut e, key.code)
     ends.sort()
@@ -170,13 +166,13 @@ pub fn delete_surround(mut e: Editor, key: Key) {
 }
 
 /// The first key of `mr`: show what will change by selecting it.
-pub fn pick_surround(mut e: Editor, key: Key) {
+pub fn pick_surround(mut e: Editor, key: Key) needs { Ts } {
     let ends = pair_ends(mut e, key.code)
     if ends.is_empty() { return }
     e.wait = Wait.SurroundTo { old: key.code }
 }
 
-pub fn replace_surround(mut e: Editor, old: u32, key: Key) {
+pub fn replace_surround(mut e: Editor, old: u32, key: Key) needs { Ts } {
     let ends = pair_ends(mut e, old)
     let (open, close) = pair_of(key.code)
     let edits: Vec<Edit> = []
@@ -198,7 +194,7 @@ priv fn hold(edits: [Edit], at: u64) -> u64 {
 }
 
 /// `mi` and `ma`: the word, paragraph, pair or piece of syntax around each cursor.
-pub fn select_object(mut e: Editor, inner: bool, key: Key) {
+pub fn select_object(mut e: Editor, inner: bool, key: Key) needs { Ts } {
     let n = e.times()
     let code = key.code
     let s = e.sel()
@@ -207,8 +203,15 @@ pub fn select_object(mut e: Editor, inner: bool, key: Key) {
         out.push(match code {
             'w' => word_object(e.text(), r, inner, false)
             'W' => word_object(e.text(), r, inner, true)
+            'f' => tree_object(mut e, r, "function", inner)
+            't' => tree_object(mut e, r, "class", inner)
+            'a' => tree_object(mut e, r, "parameter", inner)
+            'c' => tree_object(mut e, r, "comment", inner)
+            'T' => tree_object(mut e, r, "test", inner)
+            'e' => tree_object(mut e, r, "entry", inner)
+            'x' => tree_object(mut e, r, "xml-element", inner)
             'p' => paragraph_object(e.text(), r, inner, n)
-            _ => match find_pair(e, r, code, n) {
+            _ => match find_pair(mut e, r, code, n) {
                 .Some((a, b)) => {
                     let after = e.text().next(a)
                     if inner { if after == b { r } else { Range.facing(after, b, r) } } else { Range.facing(a, e.text().next(b), r) }

@@ -1,0 +1,199 @@
+namespace bx
+
+// Commands that go by the syntax tree.
+
+/// The layers around `from..to`, outermost first: the document's own language, then what is
+/// embedded there. Empty when there is no tree. Hand it to `release` afterwards.
+pub fn Editor.layers_at(mut e: Editor, from: u64, to: u64) -> Vec<Layer> needs { Ts } {
+    let d = e.here()
+    if !e.parse_doc(d, 0) { return [] }
+    let s = e.docs[d].syntax
+    let out: Vec<Layer> = [Layer { lang: s.lang, tree: s.tree, depth: 0 }]
+    let at = Bit { from: from.to_u32(), to: std.num.max(to, from + 1).to_u32() }
+    let all = find_layers(mut e.syntaxes, e.langs, s.lang, s.tree, e.docs[d].text.bytes.view_of(), at, true)
+    for l in all { out.push(l.clone()) }
+    out
+}
+pub fn Editor.release(mut e: Editor, layers: [Layer]) { for l in layers { if l.depth > 0 { e.dead_trees.push(l.tree) } } }
+
+const EXPAND: i32 = 0
+const FIRST_CHILD: i32 = 1
+const NEXT: i32 = 2
+const PREVIOUS: i32 = 3
+const TO_NAMED: i32 = 4
+const TO_PARENT: i32 = 5
+
+/// Replace each selection by the node `how` leads to, or keep it where that is nowhere.
+priv fn node_from(mut e: Editor, how: i32, r: Range) -> Range needs { Ts } {
+    let layers = e.layers_at(r.from(), r.to())
+    let to = r
+    for i in 0..layers.len() {
+        let out = Bit { from: 0, to: 0 }
+        // The innermost language first; past its outermost node, the one around it goes on.
+        Ts.step(layers[layers.len() - 1 - i].tree, r.from().to_u32(), r.to().to_u32(), how, mut out)
+        let found = Range.facing(out.from.to_u64(), out.to.to_u64(), r)
+        if found != r { to = found; break }
+    }
+    e.release(layers)
+    to
+}
+pub fn each_range(mut e: Editor, f: (mut Editor, Range) -> Vec<Range>) {
+    let s = e.sel()
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    for i in 0..s.ranges.len() {
+        if i == s.primary { primary = out.len() }
+        for r in f(mut e, s.ranges[i]) { out.push(r) }
+    }
+    e.set_sel(Sel.of(move out, primary))
+}
+
+/// Grow each selection to the syntax around it.
+fn expand_selection(mut e: Editor) needs { Ts } {
+    let before = e.sel()
+    each_range(mut e) { e, r => [node_from(mut e, EXPAND, r)] }
+    if e.sel() != before { e.views[e.focus].grown.push(before) }
+}
+/// Undo the last growth, or shrink to the first piece of syntax inside.
+fn shrink_selection(mut e: Editor) needs { Ts } {
+    let last = try e.views[e.focus].grown.pop()
+    if last is .Ok(s) {
+        let now = e.sel()
+        let inside = true
+        for r in s.ranges { let held = false; for q in now.ranges { held = held || q.from() <= r.from() && r.to() <= q.to() }; inside = inside && held }
+        if inside { e.set_sel(s); return }
+        e.views[e.focus].grown = []
+    }
+    each_range(mut e) { e, r => [node_from(mut e, FIRST_CHILD, r)] }
+}
+fn select_next_sibling(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => { let q = node_from(mut e, NEXT, r); [Range { anchor: q.from(), head: q.to() }] } } }
+fn select_prev_sibling(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => { let q = node_from(mut e, PREVIOUS, r); [Range { anchor: q.to(), head: q.from() }] } } }
+
+priv fn children(mut e: Editor, r: Range, siblings: bool) -> Vec<Range> needs { Ts } {
+    let layers = e.layers_at(r.from(), r.to())
+    let room: Vec<Bit> = Vec.filled(1000, Bit { from: 0, to: 0 })
+    let n: u64 = 0
+    if layers.len() > 0 { n = Ts.children(layers[layers.len() - 1].tree, r.from().to_u32(), r.to().to_u32(), siblings, mut room) }
+    e.release(layers)
+    if n == 0 || n > room.len() { return [r] }
+    room.truncate(n)
+    room.map { b => Range.facing(b.from.to_u64(), b.to.to_u64(), r) }
+}
+/// Select every piece of syntax next to this one.
+fn select_all_siblings(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => children(mut e, r, true) } }
+/// Select every piece of syntax inside this one.
+fn select_all_children(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => children(mut e, r, false) } }
+
+priv fn to_parent(mut e: Editor, ahead: bool, extend: bool) needs { Ts } {
+    each_range(mut e) { e, r => {
+        let node = node_from(mut e, TO_NAMED, r)
+        let t = e.text()
+        if node == r && t.len() == 0 { return [r] }
+        let at = if ahead { node.to() } else { node.from() }
+        if !ahead && at == r.cursor(t) { at = (node_from(mut e, TO_PARENT, r)).from() }
+        let t = e.text()
+        if extend { return [Range { anchor: r.anchor, head: if at >= r.anchor { t.next(at) } else { at } }] }
+        [if r.is_backward() { Range { anchor: t.next(at), head: at } } else { Range { anchor: at, head: t.next(at) } }]
+    } }
+}
+fn move_parent_node_end(mut e: Editor) needs { Ts } { to_parent(mut e, true, false) }
+fn move_parent_node_start(mut e: Editor) needs { Ts } { to_parent(mut e, false, false) }
+fn extend_parent_node_end(mut e: Editor) needs { Ts } { to_parent(mut e, true, true) }
+fn extend_parent_node_start(mut e: Editor) needs { Ts } { to_parent(mut e, false, true) }
+
+/// Indent, or with text before the cursor go to the end of the syntax around it.
+fn smart_tab(mut e: Editor) needs { Ts } {
+    let t = e.text()
+    let blank = true
+    for r in e.sel().ranges { let at = r.cursor(t); blank = blank && at <= text_start(t, t.line_of(at)) }
+    if blank { insert_tab(mut e) } else { move_parent_node_end(mut e) }
+}
+
+/// Every node the language calls `name.<kind>`, for the first of `kinds` it knows.
+priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> needs { Ts } {
+    let layers = e.layers_at(at, at + 1)
+    let out: Vec<Bit> = []
+    if layers.len() > 0 {
+        let l = layers[layers.len() - 1]
+        let text = e.docs[e.here()].text.bytes.view_of()
+        if e.syntaxes.ready(e.langs, l.lang, OBJECTS) {
+            let names = e.syntaxes.grammars[l.lang].queries[OBJECTS].names.clone()
+            for kind in kinds {
+                let want = "$name.$kind"
+                for i in 0..names.len() {
+                    if names[i] != want { continue }
+                    for m in e.syntaxes.run(l.lang, OBJECTS, l.tree, text, Bit { from: 0, to: text.len().to_u32() }) {
+                        // Several nodes under one name are one object, such as a run of comments.
+                        let whole = Bit { from: 0xffff_ffff, to: 0 }
+                        for c in m.caps { if c.name.to_u64() == i { whole = Bit { from: std.num.min(whole.from, c.from), to: std.num.max(whole.to, c.to) } } }
+                        if whole.to > 0 { out.push(whole) }
+                    }
+                }
+                if !out.is_empty() { break }
+            }
+        }
+    }
+    e.release(layers)
+    out
+}
+
+/// `mif` and the like: the innermost such object around the cursor.
+pub fn tree_object(mut e: Editor, r: Range, name: str, inner: bool) -> Range needs { Ts } {
+    let at = r.cursor(e.text())
+    let best: Option<Bit> = .None
+    for b in objects(mut e, at, name, [if inner { "inside" } else { "around" }]) {
+        if b.from.to_u64() > at || b.to.to_u64() <= at { continue }
+        if best is .Some(x) { if x.to - x.from <= b.to - b.from { continue } }
+        best = .Some(b)
+    }
+    if best is .Some(b) { Range { anchor: b.from.to_u64(), head: b.to.to_u64() } } else { r }
+}
+
+priv fn to_object(mut e: Editor, name: str, ahead: bool) needs { Ts } {
+    let n = e.times()
+    e.push_jump()
+    let extend = e.mode == Mode.Select
+    each_range(mut e) { e, start => {
+        let r = start
+        for _ in 0..n {
+            let at = r.cursor(e.text())
+            let best: Option<Bit> = .None
+            for b in objects(mut e, at, name, ["movement", "around", "inside"]) {
+                if ahead && b.from.to_u64() <= at || !ahead && b.to.to_u64() >= at || b.to.to_u64() >= e.text().len() { continue }
+                if best is .Some(x) { if ahead && (x.from < b.from || x.from == b.from && x.to >= b.to) || !ahead && (x.to > b.to || x.to == b.to && x.from <= b.from) { continue } }
+                best = .Some(b)
+            }
+            if best is .Some(b) { r = Range { anchor: b.from.to_u64(), head: b.to.to_u64() } } else { break }
+        }
+        if extend { return [Range { anchor: start.anchor, head: if r.head < start.anchor { r.anchor } else { r.head } }] }
+        [if ahead || r == start { r } else { r.flip() }]
+    } }
+}
+fn goto_next_function(mut e: Editor) needs { Ts } { to_object(mut e, "function", true) }
+fn goto_prev_function(mut e: Editor) needs { Ts } { to_object(mut e, "function", false) }
+fn goto_next_class(mut e: Editor) needs { Ts } { to_object(mut e, "class", true) }
+fn goto_prev_class(mut e: Editor) needs { Ts } { to_object(mut e, "class", false) }
+fn goto_next_parameter(mut e: Editor) needs { Ts } { to_object(mut e, "parameter", true) }
+fn goto_prev_parameter(mut e: Editor) needs { Ts } { to_object(mut e, "parameter", false) }
+fn goto_next_comment(mut e: Editor) needs { Ts } { to_object(mut e, "comment", true) }
+fn goto_prev_comment(mut e: Editor) needs { Ts } { to_object(mut e, "comment", false) }
+fn goto_next_test(mut e: Editor) needs { Ts } { to_object(mut e, "test", true) }
+fn goto_prev_test(mut e: Editor) needs { Ts } { to_object(mut e, "test", false) }
+fn goto_next_entry(mut e: Editor) needs { Ts } { to_object(mut e, "entry", true) }
+fn goto_prev_entry(mut e: Editor) needs { Ts } { to_object(mut e, "entry", false) }
+fn goto_next_xml_element(mut e: Editor) needs { Ts } { to_object(mut e, "xml-element", true) }
+fn goto_prev_xml_element(mut e: Editor) needs { Ts } { to_object(mut e, "xml-element", false) }
+
+/// The `n`th pair of brackets or quotes around `from..to`, by the syntax tree where there is one.
+pub fn Editor.pair_around(mut e: Editor, from: u64, to: u64, n: u64) -> Option<(u64, u64)> needs { Ts } {
+    let layers = e.layers_at(from, to)
+    if layers.is_empty() { return closest_pair(e.text(), from, to, n) }
+    let left = n.to_u32()
+    let found: Option<(u64, u64)> = .None
+    let out = Bit { from: 0, to: 0 }
+    for i in 0..layers.len() {
+        if Ts.pair(layers[layers.len() - 1 - i].tree, e.text().bytes.view_of(), from.to_u32(), to.to_u32(), mut left, mut out) { found = .Some((out.from.to_u64(), out.to.to_u64())); break }
+    }
+    e.release(layers)
+    found
+}
