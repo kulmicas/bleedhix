@@ -95,3 +95,14 @@ test "typing at several cursors is one change to undo" {
         assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) == "héy youne\nhéy you\nthéy youree\n"
     }
 }
+
+test "a closing bracket steps over the one that was put there" {
+    provide { Ts } {
+        for c in [("f(a)", "f(a)"), ("{ a }", "{ a }"), ("{ a}", "{ a }"), ("{ { a } } b", "{ { a } } b"), ("{ [ 1 ] x", "{ [ 1 ] x }")] {
+            let e = Editor.new()
+            run_command(mut e, find_command("insert_mode") ?? 0)
+            for k in c.0.chars() { e.press(Key { code: k }) }
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) == "${c.1}\n"
+        }
+    }
+}

@@ -1,4 +1,5 @@
 // The few system calls Blood's std has no way to reach.
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>

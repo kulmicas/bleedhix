@@ -81,6 +81,10 @@ priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
     if code == ' ' && is_pair(e, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
     for (open, close) in e.opts.pairs {
         if code == close && next == close { return .Some(Typed { from: at, to: at, ahead: c.len() }) }
+        // Past the space that spread the pair too, unless one was typed here: `{ a| }` and `{ a | }`.
+        if code == close && open != close && next == ' ' && scalar_at(t, at + 1) == close {
+            return .Some(if last == ' ' { Typed { from: at, to: at + 1, ahead: c.len() } } else { Typed { from: at, to: at, ahead: 1 + c.len() } })
+        }
         if code == open {
             if class_at(t, at) == Class.Word || open == close && at > 0 && class_at(t, t.prev(at)) == Class.Word { return .None }
             return .Some(Typed { from: at, to: at, text: std.bytes.of_str("$c${std.text.from_scalar(close)}"), ahead: c.len() })

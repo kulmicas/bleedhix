@@ -343,7 +343,13 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
     let method = str_at(v, "method")
     if method.is_empty() {
         let n = num_at(v, "id")
-        if !e.servers[i].ready && n == 0 { e.server_ready(i, dig(v, "result.capabilities")); return }
+        if !e.servers[i].ready && n == 0 {
+            if has(v, "error") {
+                e.stop_server(i)
+                e.fail("${e.servers[i].name}: ${str_at(v, "error.message").replace("\n", " ")}")
+            } else { e.server_ready(i, dig(v, "result.capabilities")) }
+            return
+        }
         for q in 0..e.questions.len() {
             for o in 0..e.questions[q].open.len() {
                 if e.questions[q].open[o].1 != n { continue }
