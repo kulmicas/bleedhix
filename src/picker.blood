@@ -7,6 +7,10 @@ pub enum Go {
     Doc { id: u64 }
     /// A stretch of a document, open or not.
     Place { path: str, doc: u64, from: u64, to: u64 }
+    /// A place as a language server gives it.
+    Land { path: str, at: Stretch }
+    /// One of `Editor.actions`.
+    Act { i: u64 }
     /// List this directory instead.
     Dir { path: str }
     Run { cmd: u32 }
@@ -14,7 +18,7 @@ pub enum Go {
 
 /// Where entries keep coming from while the picker is open.
 @derive(Eq)
-pub enum Feed { Nothing, Files { dir: str }, Entries { dir: str }, Changed, Matches { dir: str } }
+pub enum Feed { Nothing, Files { dir: str }, Entries { dir: str }, Changed, Matches { dir: str }, Symbols }
 
 /// A list to choose from, narrowed by the line typed above it. That line is the open `Prompt`.
 pub struct Picker {
@@ -62,7 +66,7 @@ pub fn Picker.is_behind(p: Picker) -> bool { p.seen < p.texts.len() }
 /// Match some more entries.
 pub fn Picker.step(mut p: Picker) {
     let to = std.num.min(p.texts.len(), p.seen + SLICE)
-    if p.query.trim().is_empty() || p.feed is .Matches { .. } { for i in p.seen..to { p.hits.push((i, 0)) } }
+    if p.query.trim().is_empty() || p.feed is .Matches { .. } || p.feed is .Symbols { for i in p.seen..to { p.hits.push((i, 0)) } }
     else {
         let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
         let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
@@ -134,6 +138,8 @@ pub fn Editor.go(mut e: Editor, to: Option<Go>, how: Where) needs { Ts } {
             e.show(id)
         }
         .Place { path, doc, from, to } => { e.push_jump(); e.jobs.push(Job.Show { path: path.clone(), doc, how, from, to }) }
+        .Land { path, at } => { e.push_jump(); e.jobs.push(Job.Land { path: path.clone(), how, at }) }
+        .Act { i } => e.run_action(i)
         .Dir { .. } => {}
         .Run { cmd } => run_command(mut e, cmd)
     }

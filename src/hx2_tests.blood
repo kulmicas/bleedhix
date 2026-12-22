@@ -145,7 +145,7 @@ fn run_cases(base: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, Sys, T
             _ => {}
         }
         if c.r#test.ends_with("test_jump_undo_redo") { e.maps.add("i C-i goto_file_start\ni C-o goto_file_end") catch { BadBinding { .. } => { assert false } } }
-        if c.formatter is .Some(f) { e.docs[d].formatter = [f.command.clone()]; e.docs[d].formatter.append_cloned(f.args) }
+        if c.formatter is .Some(f) { e.docs[d].formatter = [f.command.clone()]; e.docs[d].formatter.append_cloned(f.args); e.docs[d].auto_format = true }
         if c.r#test.contains("trim_final_newlines") { e.opts.trim_newlines = true }
         if c.r#test.contains("trim_trailing_whitespace") { e.opts.trim_spaces = true }
         if c.r#test.contains("missing_and_false") { e.opts.final_newline = false }

@@ -3,7 +3,7 @@ namespace bx
 /// The focused view's text area and wrapping.
 priv fn frame(e: Editor) -> (Rect, Wrap) {
     let a = e.text_area(e.focus, e.rect_of(e.focus))
-    (a, e.wrap_in(a))
+    (a, e.wrap_in(e.focus, a))
 }
 
 /// Move cursors up or down by rows on screen, which differ from lines when long lines wrap.
@@ -22,12 +22,12 @@ priv fn move_rows(mut e: Editor, n: u64, down: bool) {
             let line = t.line_of(at)
             let rows = wrap_line(t, line, w)
             let k = row_with(rows, at)
-            let goal = if known { e.views[e.focus].goals[i] } else { rows[k].pad + width_between(t, rows[k].from, at, rows[k].col, w.tab) }
+            let goal = if known { e.views[e.focus].goals[i] } else { w.cell_of(t, rows[k], at) }
             goals.push(goal)
             let to = Spot { line, row: k }.step(t, w, n, down)
             if extend && t.line_start(to.line) == t.len() { ranges.push(r); continue }
             let there = wrap_line(t, to.line, w)
-            ranges.push(r.put_cursor(t, at_cell(t, there[to.row], to.row + 1 == there.len(), goal, w.tab), extend))
+            ranges.push(r.put_cursor(t, at_cell(t, there[to.row], to.row + 1 == there.len(), goal, w), extend))
         }
     }
     let next = Sel.of(move ranges, sel.primary)
@@ -64,8 +64,8 @@ pub fn scroll(mut e: Editor, n: u64, down: bool) {
         let to = if spot.above(high) { high } else if low.above(spot) { low } else { return }
         let rows = wrap_line(t, to.line, w)
         let mine = wrap_line(t, spot.line, w)[spot.row]
-        let col = mine.pad + width_between(t, mine.from, at, mine.col, w.tab)
-        sel.ranges[sel.primary] = r.put_cursor(t, at_cell(t, rows[to.row], to.row + 1 == rows.len(), col, w.tab), extending(e))
+        let col = w.cell_of(t, mine, at)
+        sel.ranges[sel.primary] = r.put_cursor(t, at_cell(t, rows[to.row], to.row + 1 == rows.len(), col, w), extending(e))
     }
     let next = Sel.of(move sel.ranges, sel.primary)
     e.set_sel(next)

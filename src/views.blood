@@ -36,6 +36,7 @@ pub fn Editor.tick(mut e: Editor) -> u64 { e.ticks += 1; e.ticks }
 pub fn Editor.forget(mut e: Editor, id: u64) {
     let d = e.doc_at(id) ?? { return }
     if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
+    e.close_in_servers(d)
     take_at(mut e.docs, d)
     for v in 0..e.views.len() {
         let kept: Vec<Jump> = []
@@ -71,7 +72,7 @@ pub fn Editor.split(mut e: Editor, down: bool) {
     let from = e.views[v].id
     let top = e.views[v].top
     e.panes.add(from, id, down)
-    e.views.push(View { id, doc, jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
+    e.views.push(View { id, doc, notes: (0, 0), jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
     e.focus = e.views.len() - 1
     e.set_sel(sel)
 }

@@ -365,6 +365,23 @@ pub fn Editor.colour(mut e: Editor, v: u64, at: Bit) needs { Ts } {
     e.views[v].painted = .Some(key)
 }
 
+/// The colours of a text that is in no document.
+pub fn Syntaxes.paint_text(mut s: Syntaxes, langs: Langs, name: str, text: str) -> Vec<Paint> needs { Ts } {
+    let lang = langs.find(name) ?? { return [] }
+    let _ = s.ready(langs, lang, HIGHLIGHTS)
+    let id = s.id_of(lang)
+    if id == 0 { return [] }
+    let bytes = std.bytes.of_str(text)
+    let at = Bit { from: 0, to: bytes.len().to_u32() }
+    let none: Vec<Bit> = []
+    let tree = Ts.parse(s.inner, id, 0, bytes, none, 20000, true)
+    if tree == 0 { return [] }
+    let strokes: Vec<Stroke> = []
+    s.strokes(langs, lang, tree, bytes, at, 0, mut strokes)
+    Ts.delete(tree)
+    s.flatten(mut strokes, at)
+}
+
 /// Turn nested strokes into one run of colours. Inner text wins over outer, and for the same
 /// text the later rule does.
 fn Syntaxes.flatten(mut s: Syntaxes, mut strokes: Vec<Stroke>, at: Bit) -> Vec<Paint> {

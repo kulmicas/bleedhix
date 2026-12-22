@@ -91,7 +91,8 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
         let fds = std.os.poll_batch(0, std.os.POLLIN)
         let used: u64 = 1
         for c in io.kids { used = c.watch(mut fds, used) }
-        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { 8 } else if used > 1 { 20 } else { NAP_MS }
+        for l in e.servers { if !l.died { used = l.child.watch(mut fds, used) } }
+        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { 8 } else if !io.kids.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
         let due = u.wait_deadline(0)
         if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
         let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(used), nap) catch { std.os.Errno { .. } => 0 }
@@ -107,7 +108,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
                     if kind == terminal.KEY_RELEASE { continue }
                     let key = key_of(code, mods)
                     // While a program holds up the editor, Esc gives up on it and keys wait.
-                    if key.code == KEY_ESC && !io.kids.is_empty() { io.cancel(mut e) } else { e.type_key(key) }
+                    if key.code == KEY_ESC && (!io.kids.is_empty() || e.format_question > 0) { io.cancel(mut e) } else { e.type_key(key) }
                     typed = true
                 }
                 .Paste { span } => { 
@@ -124,6 +125,8 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
             work(mut io, mut e)
             if e.quit { break }
         }
+        e.now_ns = std.perf.now_ns()
+        if e.serve() { dirty = true }
         let busy = io.feed(mut e)
         if busy || gathering { dirty = true }
         gathering = busy
@@ -132,6 +135,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     }
     for i in 0..io.kids.len() { io.kids[i].stop() }
     let _ = h.close()
+    e.stop_servers()
 }
 
 /// Handle keys and jobs until there are none, or a program has to finish first.

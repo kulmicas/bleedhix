@@ -7,6 +7,16 @@ pub enum Job {
     Open { path: str, how: Where, line: u64, col: u64 }
     /// Show a stretch of a file, or of the open document `doc`.
     Show { path: str, doc: u64, how: Where, from: u64, to: u64 }
+    /// Show a place a language server named.
+    Land { path: str, how: Where, at: Stretch }
+    /// Stop a file's language servers, the ones named or all, and perhaps start them again.
+    EndServers { names: Vec<str>, again: bool }
+    /// Pick one of several such places.
+    List { title: str, places: Vec<(str, Stretch)> }
+    /// Change a file that is not open yet, with edits as a server wrote them.
+    EditFile { path: str, edits: str, utf16: bool }
+    /// Create, rename or delete a file for a server.
+    FileOp { op: str, path: str, to: str }
     /// Open a file named in the text: next to that text's own file, else from the working directory.
     Find { name: str, how: Where }
     /// Write a document to its path, or to `path` from now on.

@@ -6,11 +6,14 @@ pub struct Mouse { pub view: Option<u64> = .None, pub anchor: u64 = 0 }
 /// The character under a cell of a view.
 priv fn Editor.under(e: Editor, v: u64, a: Rect, x: u64, y: u64) -> u64 {
     let t = e.docs[e.doc_at(e.views[v].doc) ?? 0].text
-    let w = e.wrap_in(a)
+    let w = e.wrap_in(v, a)
     let row = std.num.min(y - std.num.min(y, a.y), a.h - 1)
+    // Rows of messages under the cursor's line are not text.
+    let (first, rows) = e.views[v].notes
+    if row >= first { row = if row < first + rows { first - std.num.min(first, 1) } else { row - rows } }
     let spot = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(t, w, row, true)
     let rows = wrap_line(t, spot.line, w)
-    at_cell(t, rows[spot.row], spot.row + 1 == rows.len(), x - std.num.min(x, a.x) + e.views[v].left, w.tab)
+    at_cell(t, rows[spot.row], spot.row + 1 == rows.len(), x - std.num.min(x, a.x) + e.views[v].left, w)
 }
 
 /// Handle a mouse event; whether anything happened.

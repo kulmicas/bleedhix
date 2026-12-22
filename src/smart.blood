@@ -1,0 +1,523 @@
+namespace bx
+
+// What language servers are asked for, and what is done with their answers.
+
+/// What a question is for.
+pub enum Want {
+    Goto { what: str }
+    Hover
+    Signature
+    Rename { to: str }
+    RenameFrom
+    Actions
+    /// Fill in the edit of an action, then carry it out.
+    Action
+    Symbols
+    AllSymbols
+    Format
+    Hints
+    Highlights
+    Items { word: str }
+    /// Names in the project, for completion where a server has none.
+    Names { word: str }
+    Item { label: str, line: Option<u64> }
+    Ignore
+}
+
+/// A problem a server or a build reports. `from..to` is kept in step with an open document.
+pub struct Diag {
+    pub from: u64 = 0
+    pub to: u64 = 0
+    /// 1 error, 2 warning, 3 information, 4 hint.
+    pub severity: u8
+    pub text: str
+    pub source: str = ""
+    pub code: str = ""
+    pub at: Stretch
+    /// Who said so.
+    pub by: str = ""
+    /// The server's own words, for asking it what to do about this.
+    pub raw: str = ""
+}
+/// A stretch of a file as a server gives it.
+@derive(Copy, Eq)
+pub struct Stretch { pub line: u64, pub col: u64, pub end_line: u64, pub end_col: u64, pub utf16: bool }
+
+/// What one server last said about one file.
+pub struct Report { pub path: str, pub server: str, pub diags: Vec<Diag> }
+
+pub struct Popup { pub text: str, pub top: u64 = 0, pub above: bool = false }
+
+/// Text shown between characters that is not in the file.
+pub struct Hint { pub at: u64, pub text: str }
+
+pub fn stretch_of(range: std.json.Value, utf16: bool) -> Stretch {
+    Stretch { line: num_at(range, "start.line"), col: num_at(range, "start.character"), end_line: num_at(range, "end.line"), end_col: num_at(range, "end.character"), utf16 }
+}
+pub fn Stretch.from(s: Stretch, t: Text) -> u64 { at_place(t, s.line, s.col, s.utf16) }
+pub fn Stretch.to(s: Stretch, t: Text) -> u64 { at_place(t, s.end_line, s.end_col, s.utf16) }
+
+// Diagnostics.
+
+pub fn Editor.report(mut e: Editor, path: str, server: str, i: u64, list: std.json.Value) {
+    let diags: Vec<Diag> = []
+    let utf16 = e.servers[i].utf16
+    for x in items_of(list) {
+        let code = dig(x, "code")
+        diags.push(Diag {
+            severity: (std.num.clamp(if has(x, "severity") { num_at(x, "severity") } else { 1 }, 1, 4)).to_u8()
+            text: str_at(x, "message"), source: str_at(x, "source"), code: if code.is_str() { code.as_str() ?? "" } else if code.is_null() { "" } else { code.encode() }
+            at: stretch_of(dig(x, "range"), utf16), raw: x.encode()
+        })
+    }
+    e.set_report(path, server, move diags)
+}
+
+/// Replace what `server` said about a file.
+pub fn Editor.set_report(mut e: Editor, path: str, server: str, move diags: Vec<Diag>) {
+    e.reports.retain { r => r.path != path || r.server != server }
+    if !diags.is_empty() { e.reports.push(Report { path: path.clone(), server: server.clone(), diags: move diags }) }
+    for d in 0..e.docs.len() { if e.docs[d].path == path { e.place_report(d, server) } }
+}
+
+/// Work out where problems are in a document's text, all of them or what one server said. Those
+/// already there have moved with the text, which the report has not.
+pub fn Editor.place_reports(mut e: Editor, d: u64) { e.docs[d].diags = []; for r in e.reports.map({ r => (r.path.clone(), r.server.clone()) }) { if r.0 == e.docs[d].path { e.place_report(d, r.1) } } }
+priv fn Editor.place_report(mut e: Editor, d: u64, server: str) {
+    let out = std.mem.take(mut e.docs[d].diags)
+    out.retain { x => x.by != server }
+    for r in e.reports {
+        if r.path != e.docs[d].path || r.server != server { continue }
+        for x in r.diags { let y = x.clone(); y.from = x.at.from(e.docs[d].text); y.to = std.num.max(x.at.to(e.docs[d].text), y.from); y.by = server.clone(); out.push(move y) }
+    }
+    out.sort_by { a, b => if a.from != b.from { a.from.cmp(b.from) } else { a.severity.cmp(b.severity) } }
+    e.docs[d].diags = move out
+}
+
+priv fn to_diag(mut e: Editor, i: u64) {
+    let x = e.docs[e.here()].diags[i].clone()
+    e.push_jump()
+    e.set_sel(Sel.one(Range { anchor: x.from, head: std.num.max(x.to, x.from + 1) }))
+    align_view_center(mut e)
+}
+/// Go to the next problem.
+fn goto_next_diag(mut e: Editor) {
+    let at = e.sel().lead().cursor(e.text())
+    let list = e.docs[e.here()].diags.clone()
+    for i in 0..list.len() { if list[i].from > at { to_diag(mut e, i); return } }
+}
+/// Go to the previous problem.
+fn goto_prev_diag(mut e: Editor) {
+    let at = e.sel().lead().cursor(e.text())
+    let list = e.docs[e.here()].diags.clone()
+    for k in 0..list.len() { let i = list.len() - 1 - k; if list[i].from < at && e.sel().lead().from() != list[i].from { to_diag(mut e, i); return } }
+}
+/// Go to the first problem in the file.
+fn goto_first_diag(mut e: Editor) { if !e.docs[e.here()].diags.is_empty() { to_diag(mut e, 0) } }
+/// Go to the last problem in the file.
+fn goto_last_diag(mut e: Editor) { let n = e.docs[e.here()].diags.len(); if n > 0 { to_diag(mut e, n - 1) } }
+
+pub const SEVERITIES: [str; 5] = ["", "error", "warning", "info", "hint"]
+
+priv fn pick_problem(mut e: Editor, all: bool) {
+    let p = Picker.new(if all { "problems in the project" } else { "problems" })
+    let own = e.docs[e.here()].path.clone()
+    let found: Vec<(u8, str, Go)> = []
+    for r in e.reports {
+        if !all && r.path != own { continue }
+        for x in r.diags {
+            let place = if all { "  ${e.short_path(r.path)}:${x.at.line + 1}" } else { "" }
+            found.push((x.severity, "${SEVERITIES[x.severity.to_u64()]}  ${x.text.replace("\n", " ")}${if x.code.is_empty() { "" } else { "  (${x.code})" }}$place", Go.Land { path: r.path.clone(), at: x.at }))
+        }
+    }
+    found.sort_by { a, b => a.0.cmp(b.0) }
+    for f in found { p.add(f.1, f.2.clone()) }
+    e.choose(move p, "")
+}
+/// Pick a problem in this file.
+fn diagnostics_picker(mut e: Editor) { pick_problem(mut e, false) }
+/// Pick a problem in any file.
+fn workspace_diagnostics_picker(mut e: Editor) { pick_problem(mut e, true) }
+
+// Asking.
+
+/// `{textDocument, position}` for the main cursor.
+pub fn here_json(e: Editor, utf16: bool) -> str {
+    let t = e.text()
+    "{\"textDocument\":${e.docs[e.here()].named()},\"position\":${at_json(place_of(t, e.sel().lead().cursor(t)), utf16)}}"
+}
+priv fn ask_here(mut e: Editor, move want: Want, can: str, method: str, what: str) {
+    let d = e.here()
+    let n = e.question(d, move want, can, method) { e, wide => here_json(e, wide) }
+    if n == 0 { e.no_server(what) }
+}
+pub fn Editor.no_server(mut e: Editor, what: str) {
+    let d = e.here()
+    for i in e.servers_of(d) { if !e.servers[i].ready { let n = e.servers[i].name.clone(); e.fail("$n is still starting"); return } }
+    e.fail("no language server here offers $what")
+}
+
+/// Go to where this is defined.
+fn goto_definition(mut e: Editor) { ask_here(mut e, Want.Goto { what: "definition" }, "definitionProvider", "textDocument/definition", "definitions") }
+/// Go to where this is declared.
+fn goto_declaration(mut e: Editor) { ask_here(mut e, Want.Goto { what: "declaration" }, "declarationProvider", "textDocument/declaration", "declarations") }
+/// Go to the type of this.
+fn goto_type_definition(mut e: Editor) { ask_here(mut e, Want.Goto { what: "type definition" }, "typeDefinitionProvider", "textDocument/typeDefinition", "type definitions") }
+/// Go to what implements this.
+fn goto_implementation(mut e: Editor) { ask_here(mut e, Want.Goto { what: "implementation" }, "implementationProvider", "textDocument/implementation", "implementations") }
+/// List every use of this.
+fn goto_reference(mut e: Editor) {
+    let d = e.here()
+    let own = e.opts.with_declaration
+    let n = e.question(d, Want.Goto { what: "reference" }, "referencesProvider", "textDocument/references") { e, wide => {
+        let p = here_json(e, wide)
+        "${p[0..p.len() - 1]},\"context\":{\"includeDeclaration\":$own}}"
+    } }
+    if n == 0 { e.no_server("references") }
+}
+/// Show what the server says about this.
+fn hover(mut e: Editor) { ask_here(mut e, Want.Hover, "hoverProvider", "textDocument/hover", "help on names") }
+/// Show the parameters of the call being typed.
+fn signature_help(mut e: Editor) { ask_here(mut e, Want.Signature, "signatureHelpProvider", "textDocument/signatureHelp", "help on calls") }
+/// Select every use of this in the file.
+fn select_references_to_symbol_under_cursor(mut e: Editor) { ask_here(mut e, Want.Highlights, "documentHighlightProvider", "textDocument/documentHighlight", "highlights") }
+
+/// Rename this everywhere.
+fn rename_symbol(mut e: Editor) {
+    let d = e.here()
+    let n = e.question(d, Want.RenameFrom, "renameProvider.prepareProvider", "textDocument/prepareRename") { e, wide => here_json(e, wide) }
+    if n > 0 { return }
+    let t = e.text()
+    let w = word_at(t, e.sel().lead().cursor(t))
+    let text = std.sys.decode_utf8_lossy(t.bytes.view_range(w.0, w.1).to_vec())
+    e.ask(Ask.Rename, text)
+}
+pub fn Editor.rename_to(mut e: Editor, name: str) {
+    let d = e.here()
+    let n = e.question(d, Want.Rename { to: name.clone() }, "renameProvider", "textDocument/rename") { e, wide => {
+        let p = here_json(e, wide)
+        "${p[0..p.len() - 1]},\"newName\":${quote(name)}}"
+    } }
+    if n == 0 { e.no_server("renaming") }
+}
+
+/// The word around `at`.
+pub fn word_at(t: Text, at: u64) -> (u64, u64) {
+    let from = at
+    let to = at
+    while from > 0 && class_at(t, t.prev(from)) == Class.Word { from = t.prev(from) }
+    while to < t.len() && class_at(t, to) == Class.Word { to = t.next(to) }
+    (from, to)
+}
+
+/// Pick a fix or change for this place.
+fn code_action(mut e: Editor) {
+    let d = e.here()
+    let r = e.sel().lead()
+    let n = e.question(d, Want.Actions, "codeActionProvider", "textDocument/codeAction") { e, wide => {
+        let t = e.text()
+        let near: Vec<str> = []
+        for x in e.docs[d].diags { if x.from <= r.to() && x.to >= r.from() && !x.raw.is_empty() { near.push(x.raw.clone()) } }
+        "{\"textDocument\":${e.docs[d].named()},\"range\":${span_json(t, r.from(), r.to(), wide)},\"context\":{\"diagnostics\":[${std.text.join(near, ",")}],\"triggerKind\":1}}"
+    } }
+    if n == 0 { e.no_server("actions") }
+}
+
+/// Pick a function, type or other name in this file.
+fn lsp_or_syntax_symbol_picker(mut e: Editor) needs { Ts } {
+    let d = e.here()
+    let n = e.question(d, Want.Symbols, "documentSymbolProvider", "textDocument/documentSymbol") { e, _ => "{\"textDocument\":${e.docs[d].named()}}" }
+    if n == 0 { syntax_symbol_picker(mut e) }
+}
+/// Pick a function or type in this file, by its syntax.
+fn syntax_symbol_picker(mut e: Editor) needs { Ts } {
+    let p = Picker.new("symbols")
+    let found: Vec<Bit> = []
+    for kind in ["function", "class", "test"] { found.append_cloned(objects(mut e, 0, kind, ["around"])) }
+    found.sort_by { a, b => a.from.cmp(b.from) }
+    let t = e.text()
+    let d = e.docs[e.here()]
+    for b in found {
+        let line = t.line_of(b.from.to_u64())
+        p.add(line_text(t, line), Go.Place { path: d.path.clone(), doc: d.id, from: b.from.to_u64(), to: t.line_end(line) })
+    }
+    e.choose(move p, "")
+}
+/// Find a name anywhere in the project.
+fn lsp_or_syntax_workspace_symbol_picker(mut e: Editor) {
+    let p = Picker.new("symbols in the project")
+    p.feed = Feed.Symbols
+    e.choose(move p, "")
+    e.ask_symbols("")
+}
+pub fn Editor.ask_symbols(mut e: Editor, query: str) {
+    let d = e.here()
+    // Only the newest question counts.
+    e.questions.retain { q => !(q.want is .AllSymbols) }
+    let n = e.question(d, Want.AllSymbols, "workspaceSymbolProvider", "workspace/symbol") { _, _ => "{\"query\":${quote(query)}}" }
+    if n == 0 {
+        if e.picker is .Some(p) { let q = p.clone(); q.note = "no language server here lists names"; e.picker = .Some(move q) }
+    }
+}
+
+/// Lay out the selections again with the language server.
+fn format_selections(mut e: Editor) {
+    let d = e.here()
+    let r = e.sel().lead()
+    let n = e.question(d, Want.Format, "documentRangeFormattingProvider", "textDocument/rangeFormatting") { e, wide =>
+        "{\"textDocument\":${e.docs[d].named()},\"range\":${span_json(e.text(), r.from(), r.to(), wide)},\"options\":${format_json(e.docs[d])}}"
+    }
+    if n == 0 { e.no_server("formatting of a selection") }
+}
+pub fn format_json(d: Doc) -> str { "{\"tabSize\":${if d.indent == "\t" { d.tab_width } else { d.indent.len() }},\"insertSpaces\":${d.indent != "\t"}}" }
+
+/// Ask for hints on what is in view.
+pub fn Editor.ask_hints(mut e: Editor) {
+    if !e.opts.inlay_hints { return }
+    let d = e.here()
+    e.questions.retain { q => !(q.want is .Hints) }
+    let v = e.focus
+    let top = e.views[v].top
+    let _ = e.question(d, Want.Hints, "inlayHintProvider", "textDocument/inlayHint") { e, wide => {
+        let t = e.text()
+        let from = t.line_start(top - std.num.min(top, 50))
+        let to = t.line_start(std.num.min(top + 150, t.line_count()))
+        "{\"textDocument\":${e.docs[d].named()},\"range\":${span_json(t, from, to, wide)}}"
+    } }
+}
+
+// Answers.
+
+/// Places in an answer: one, a list, or links.
+priv fn places_in(got: [(u64, std.json.Value)], servers: [Lsp]) -> Vec<(str, Stretch)> {
+    let out: Vec<(str, Stretch)> = []
+    for (i, v) in got {
+        let list: Vec<std.json.Value> = if v.is_array() { items_of(v) } else if v.is_null() { [] } else { [v.clone()] }
+        for x in list {
+            let link = has(x, "targetUri")
+            let path = path_of(str_at(x, if link { "targetUri" } else { "uri" }))
+            let at = stretch_of(dig(x, if link { "targetSelectionRange" } else { "range" }), servers[i].utf16)
+            let known = false
+            for o in out { known = known || o.0 == path && o.1.line == at.line && o.1.col == at.col }
+            if !known && !path.is_empty() { out.push((path, at)) }
+        }
+    }
+    out
+}
+
+pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
+    if q.got.is_empty() && !q.failed.is_empty() && !(q.want is .Items { .. }) && !(q.want is .Item { .. }) && !(q.want is .Names { .. }) && !(q.want is .Hints) && !(q.want is .Signature) { e.fail(q.failed.clone()) }
+    let d = e.doc_at(q.doc) ?? { return }
+    let current = e.docs[d].version == q.version
+    match q.want {
+        .Goto { what } => {
+            if e.here() != d { return }
+            let places = places_in(q.got, e.servers)
+            if places.is_empty() { if q.failed.is_empty() { e.fail("No $what found.") }; return }
+            if places.len() == 1 { e.push_jump(); e.jobs.push(Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }); return }
+            e.jobs.push(Job.List { title: "${what}s", places })
+        }
+        .Hover => {
+            let parts: Vec<str> = []
+            for g in q.got { let s = help_text(dig(g.1, "contents")); if !s.trim().is_empty() { parts.push(s) } }
+            if parts.is_empty() { e.fail("No hover results available."); return }
+            e.popup = .Some(Popup { text: std.text.join(parts, "\n\n---\n\n") })
+        }
+        .Signature => { if current || e.mode == Mode.Insert { e.show_signature(q.got) } }
+        .RenameFrom => {
+            let text = ""
+            for g in q.got {
+                if g.1.is_null() { continue }
+                text = str_at(g.1, "placeholder")
+                let s = if has(g.1, "range") { dig(g.1, "range") } else { g.1.clone() }
+                if text.is_empty() && has(s, "start") { let at = stretch_of(s, e.servers[g.0].utf16); let t = e.docs[d].text; text = std.sys.decode_utf8_lossy(t.bytes.view_range(at.from(t), at.to(t)).to_vec()) }
+            }
+            if text.is_empty() { let t = e.text(); let w = word_at(t, e.sel().lead().cursor(t)); text = std.sys.decode_utf8_lossy(t.bytes.view_range(w.0, w.1).to_vec()) }
+            if q.got.is_empty() { return }
+            e.ask(Ask.Rename, text)
+        }
+        .Rename { .. } => for g in q.got { if !g.1.is_null() { let _ = e.apply_workspace_edit(g.1, e.servers[g.0].utf16) } }
+        .Actions => {
+            let list: Vec<(u64, std.json.Value)> = []
+            for g in q.got { for x in items_of(g.1) { if !has(x, "disabled") { list.push((g.0, x.clone())) } } }
+            if list.is_empty() { e.fail("No code actions available"); return }
+            // Fixes first, and among them the ones the server prefers.
+            list.sort_by { a, b => action_rank(a.1).cmp(action_rank(b.1)) }
+            let p = Picker.new("actions")
+            p.show_file = false
+            for i in 0..list.len() { p.add(str_at(list[i].1, "title"), Go.Act { i }) }
+            e.actions = move list
+            e.choose(move p, "")
+        }
+        .Action => for g in q.got { e.act(g.0, g.1) }
+        .Symbols => {
+            let p = Picker.new("symbols")
+            for g in q.got { for x in items_of(g.1) { add_symbol(mut p, x, e.docs[d].path, e.servers[g.0].utf16, "") } }
+            if p.texts.is_empty() { syntax_symbol_picker(mut e) } else { e.choose(move p, "") }
+        }
+        .AllSymbols => {
+            let .Some(old) = e.picker else { return }
+            if !(old.feed is .Symbols) { return }
+            let p = old.clone()
+            p.texts = []
+            p.goes = []
+            for g in q.got { for x in items_of(g.1) {
+                let path = path_of(str_at(x, "location.uri"))
+                p.add("${str_at(x, "name")}  ${SYMBOLS[std.num.min(num_at(x, "kind"), 26)]}  ${e.short_path(path)}", Go.Land { path, at: stretch_of(dig(x, "location.range"), e.servers[g.0].utf16) })
+            } }
+            p.hits = []
+            p.seen = 0
+            p.step()
+            e.picker = .Some(move p)
+        }
+        .Format => {
+            if !current { return }
+            for g in q.got { let edits = edits_in(e.docs[d].text, g.1, e.servers[g.0].utf16); e.change_doc(d, edits); e.checkpoint_doc(d); break }
+        }
+        .Hints => {
+            if !current { e.hinted = (0, 0, 0); return }
+            let out: Vec<Hint> = []
+            for g in q.got { for x in items_of(g.1) {
+                let label = dig(x, "label")
+                let text = if label.is_str() { label.as_str() ?? "" } else { let all = ""; for part in items_of(label) { all.push(str_at(part, "value")) }; all }
+                let at = at_place(e.docs[d].text, num_at(x, "position.line"), num_at(x, "position.character"), e.servers[g.0].utf16)
+                let left = if (dig(x, "paddingLeft")).as_bool() == .Some(true) { " " } else { "" }
+                let right = if (dig(x, "paddingRight")).as_bool() == .Some(true) { " " } else { "" }
+                out.push(Hint { at, text: "$left${text.replace("\n", " ")}$right" })
+            } }
+            out.sort_by { a, b => a.at.cmp(b.at) }
+            e.docs[d].hints = move out
+        }
+        .Highlights => {
+            if !current || e.here() != d { return }
+            let out: Vec<Range> = []
+            let at = e.sel().lead().cursor(e.text())
+            let primary: u64 = 0
+            for g in q.got { for x in items_of(g.1) {
+                let s = stretch_of(dig(x, "range"), e.servers[g.0].utf16)
+                let r = Range { anchor: s.from(e.text()), head: s.to(e.text()) }
+                if r.from() <= at && at < r.to() { primary = out.len() }
+                out.push(r)
+            } }
+            if !out.is_empty() { e.set_sel(Sel.of(move out, primary)) }
+        }
+        .Items { word } => for g in q.got { e.take_items(d, word, g.0, g.1) }
+        .Names { word } => for g in q.got { e.take_names(d, word, g.0, g.1) }
+        .Item { label, line } => for g in q.got { e.take_item(label, line, g.0, g.1) }
+        .Ignore => {}
+    }
+}
+
+pub const SYMBOLS: [str; 27] = ["", "file", "module", "namespace", "package", "class", "method", "property", "field", "constructor", "enum", "interface", "function", "variable", "constant", "string", "number", "boolean", "array", "object", "key", "null", "enum member", "struct", "event", "operator", "type parameter"]
+
+priv fn add_symbol(mut p: Picker, x: std.json.Value, path: str, utf16: bool, inside: str) {
+    let flat = has(x, "location")
+    let name = str_at(x, "name")
+    let at = stretch_of(dig(x, if flat { "location.range" } else { "selectionRange" }), utf16)
+    p.add("$inside$name  ${SYMBOLS[std.num.min(num_at(x, "kind"), 26)]}", Go.Land { path: path.clone(), at })
+    for y in items_of(dig(x, "children")) { add_symbol(mut p, y, path, utf16, "$inside$name.") }
+}
+
+priv fn action_rank(x: std.json.Value) -> u64 {
+    let kind = str_at(x, "kind")
+    let base: u64 = if kind.starts_with("quickfix") { 0 } else if kind.starts_with("refactor") { 4 } else if kind.starts_with("source") { 6 } else { 2 }
+    if (dig(x, "isPreferred")).as_bool() == .Some(true) { base } else { base + 1 }
+}
+
+/// Carry out a code action, asking for its edit first when it came without one.
+pub fn Editor.run_action(mut e: Editor, i: u64) {
+    let (s, x) = e.actions[i].clone()
+    if !has(x, "edit") && !(dig(x, "command")).is_str() && e.servers[s].can("codeActionProvider.resolveProvider") {
+        let id = e.docs[e.here()].id
+        e.question_one(s, Want.Action, id, "codeAction/resolve", x.encode())
+    } else { e.act(s, x) }
+}
+priv fn Editor.act(mut e: Editor, s: u64, x: std.json.Value) {
+    if has(x, "edit") { let wide = e.servers[s].utf16; let _ = e.apply_workspace_edit(dig(x, "edit"), wide) }
+    // Either the action is a command, or it has one.
+    let c = if (dig(x, "command")).is_str() { x.clone() } else { dig(x, "command") }
+    if has(c, "command") {
+        let args = dig(c, "arguments")
+        let id = e.docs[e.here()].id
+        e.question_one(s, Want.Ignore, id, "workspace/executeCommand", "{\"command\":${quote(str_at(c, "command"))},\"arguments\":${if args.is_null() { "[]" } else { args.encode() }}}")
+    }
+}
+
+/// Text edits as ours, in order. An edit that overlaps the one before is left out.
+pub fn edits_in(t: Text, list: std.json.Value, utf16: bool) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for x in items_of(list) {
+        let s = stretch_of(dig(x, "range"), utf16)
+        out.push(Edit { from: s.from(t), to: s.to(t), text: std.bytes.of_str(str_at(x, "newText")) })
+    }
+    // Edits at one place stay in the server's order.
+    let order: Vec<u64> = []
+    for i in 0..out.len() { order.push(i) }
+    order.sort_by { a, b => if out[a].from != out[b].from { out[a].from.cmp(out[b].from) } else { a.cmp(b) } }
+    let sorted: Vec<Edit> = []
+    for i in order {
+        let n = sorted.len()
+        let x = out[i].clone()
+        if n > 0 {
+            if x.from < sorted[n - 1].to { continue }
+            // One place takes one edit here.
+            if x.from == sorted[n - 1].from { sorted[n - 1].text.append_cloned(x.text); sorted[n - 1].to = std.num.max(sorted[n - 1].to, x.to); continue }
+        }
+        sorted.push(move x)
+    }
+    sorted
+}
+
+/// Change files as a server asks: open ones at once, and others after opening them.
+pub fn Editor.apply_workspace_edit(mut e: Editor, w: std.json.Value, utf16: bool) -> bool {
+    let parts: Vec<(str, std.json.Value)> = []
+    if has(w, "documentChanges") {
+        for x in items_of(dig(w, "documentChanges")) {
+            if has(x, "kind") { e.jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")) }) }
+            else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
+        }
+    } else if dig(w, "changes") is .Object { keys, values } { for i in 0..keys.len() { parts.push((path_of(keys[i]), values[i].clone())) } }
+    for (path, list) in parts {
+        let done = false
+        // A file made or moved a moment ago is not there yet.
+        if e.jobs.is_empty() { for d in 0..e.docs.len() { if e.docs[d].path == path { let edits = edits_in(e.docs[d].text, list, utf16); e.change_doc(d, edits); e.checkpoint_doc(d); done = true } } }
+        if !done { e.jobs.push(Job.EditFile { path: path.clone(), edits: list.encode(), utf16 }) }
+    }
+    true
+}
+
+/// Help as Markdown, from any of the forms servers send it in.
+pub fn help_text(v: std.json.Value) -> str {
+    match v {
+        .Str(s) => s.clone()
+        .List { .. } => { let out: Vec<str> = []; for x in items_of(v) { out.push(help_text(x)) }; std.text.join(out, "\n\n") }
+        .Object { .. } => { let lang = str_at(v, "language"); if lang.is_empty() { str_at(v, "value") } else { "```$lang\n${str_at(v, "value")}\n```" } }
+        _ => ""
+    }
+}
+
+pub fn Editor.show_signature(mut e: Editor, got: [(u64, std.json.Value)]) {
+    for (_, v) in got {
+        let all = items_of(dig(v, "signatures"))
+        if all.is_empty() { continue }
+        let s = all[std.num.min(num_at(v, "activeSignature"), all.len() - 1)].clone()
+        let label = str_at(s, "label")
+        let k = if has(s, "activeParameter") { num_at(s, "activeParameter") } else { num_at(v, "activeParameter") }
+        let params = items_of(dig(s, "parameters"))
+        let now = ""
+        if k < params.len() {
+            let l = dig(params[k], "label")
+            if l.is_str() { now = l.as_str() ?? "" } else {
+                let t = Text.from_str(label)
+                let a = (l.at(0) ?? std.json.Value.Null).as_u64() ?? 0
+                let b = (l.at(1) ?? std.json.Value.Null).as_u64() ?? 0
+                now = std.sys.decode_utf8_lossy(t.bytes.view_range(at_place(t, 0, a, true), at_place(t, 0, b, true)).to_vec())
+            }
+        }
+        let doc = if e.opts.signature_docs { help_text(dig(s, "documentation")) } else { "" }
+        let lang = e.docs[e.here()].lang.clone()
+        e.popup = .Some(Popup { text: "```$lang\n$label\n```${if now.is_empty() { "" } else { "\n**$now**" }}${if doc.is_empty() { "" } else { "\n\n$doc" }}", above: true })
+        return
+    }
+    if e.popup is .Some(p) { if p.above { e.popup = .None } }
+}

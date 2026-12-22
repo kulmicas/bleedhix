@@ -1,0 +1,252 @@
+namespace bx
+
+// What is drawn over and between the text: problems, the completion menu and help.
+
+pub fn Skin.severity(s: Skin, n: u8) -> Look { match n { 1 => s.error, 2 => s.warning, 3 => s.note, _ => s.hint } }
+
+pub fn Skin.under(s: Skin, n: u8) -> Look { match n { 1 => s.under_error, 2 => s.under_warning, 3 => s.under_note, _ => s.under_hint } }
+
+/// Break text into rows of at most `w` cells, at spaces where there are any.
+pub fn fold_text(text: str, w: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.lines() {
+        let t = Text.from_str(l)
+        let wrap = Wrap { width: std.num.max(w, 1), tab: 4, on: true }
+        if cells(l) <= w { out.push(l.clone()); continue }
+        for r in wrap_line(t, 0, wrap) {
+            let to = r.to
+            while to > r.from && t.byte(to - 1) == ' ' { to -= 1 }
+            out.push(std.sys.decode_utf8_lossy(t.bytes.view_range(r.from, to).to_vec()))
+        }
+    }
+    out
+}
+
+/// The most serious problem that starts on each line of `from..to`, as (line, severity).
+pub fn marks_in(d: Doc, from: u64, to: u64) -> Vec<(u64, u8)> {
+    let out: Vec<(u64, u8)> = []
+    for x in d.diags {
+        if x.from < from || x.from > to { continue }
+        let l = d.text.line_of(x.from)
+        let n = out.len()
+        if n > 0 && out[n - 1].0 == l { out[n - 1].1 = std.num.min(out[n - 1].1, x.severity) } else { out.push((l, x.severity)) }
+    }
+    out
+}
+
+/// The problems that start on a line and are at least as serious as `least`, which is 0 for none.
+pub fn problems_on(d: Doc, line: u64, least: u8) -> Vec<Diag> {
+    let out: Vec<Diag> = []
+    let from = d.text.line_start(line)
+    let to = d.text.line_end(line)
+    for x in d.diags { if x.from >= from && x.from <= to && x.severity <= least { out.push(x.clone()) } }
+    out
+}
+
+/// Draw each problem of the cursor's line below it, with a corner under where it starts.
+/// Answers how many rows that took.
+pub fn draw_problems(mut g: terminal.Grid, s: Skin, list: Vec<Diag>, cols: Vec<u64>, a: Rect, y: u64) -> u64 {
+    let n = y
+    // From the right, so that the lines of those further left stay free.
+    for k in 0..list.len() {
+        let i = list.len() - 1 - k
+        let col = std.num.min(cols[i], if a.w > 44 { a.w - 44 } else { 0 })
+        let st = (s.severity(list[i].severity)).over(s.text)
+        let rows = fold_text(list[i].text.trim(), a.w - std.num.min(a.w, col + 4))
+        for j in 0..rows.len() {
+            if n >= a.h { return n - y }
+            for m in 0..i { if cols[m] < col { put(mut g, a.x + cols[m], a.y + n, 1, "│", (s.severity(list[m].severity)).over(s.text)) } }
+            if j == 0 { put(mut g, a.x + col, a.y + n, 3, "└──", st) }
+            put(mut g, a.x + col + 4, a.y + n, a.w - std.num.min(a.w, col + 4), rows[j], st)
+            n += 1
+        }
+    }
+    n - y
+}
+
+/// Where a box of `w` by `h` goes beside the character at `x`, `y`: below it or above it.
+fn box_at(area: Rect, x: u64, y: u64, w: u64, h: u64, above: bool) -> Rect {
+    let below = area.y + area.h - std.num.min(area.y + area.h, y + 1)
+    let over = y - area.y
+    let up = if above { over >= h || over >= below } else { below < h && over > below }
+    let high = std.num.min(h, if up { over } else { below })
+    let wide = std.num.min(w, area.w)
+    Rect { x: std.num.min(x, area.x + area.w - wide), y: if up { y - high } else { y + 1 }, w: wide, h: high }
+}
+
+/// Where the main cursor is on screen.
+fn Editor.cursor_cell(e: Editor) -> (u64, u64) {
+    let v = e.focus
+    let a = e.text_area(v, e.rect_of(v))
+    let w = e.wrap_in(v, a)
+    let t = e.text()
+    let at = e.sel().lead().cursor(t)
+    let spot = spot_of(t, at, w)
+    let row = (wrap_line(t, spot.line, w))[spot.row]
+    let y = rows_between(t, Spot { line: e.views[v].top, row: e.views[v].top_row }, spot, w, a.h)
+    let col = w.cell_of(t, row, at)
+    (a.x + col - std.num.min(col, e.views[v].left), a.y + std.num.min(y, a.h - std.num.min(a.h, 1)))
+}
+
+pub fn draw_menu(mut g: terminal.Grid, mut e: Editor, s: Skin, m: Menu) needs { Ts } {
+    let (x, y) = e.cursor_cell()
+    let back = if m.pick.is_some() { m.shown } else { characters(Text.from_str(m.word), 0, m.word.len()) }
+    let n = m.hits.len()
+    let shown = std.num.min(n, 10)
+    let pick = m.pick ?? 0
+    let first = if pick < shown { 0 } else { pick - shown + 1 }
+    let names: u64 = 0
+    let kinds: u64 = 0
+    // Wide enough for all, so that it does not jump about.
+    for h in m.hits { names = std.num.max(names, cells(m.choices[h.0].label)); kinds = std.num.max(kinds, m.choices[h.0].kind.len()) }
+    names = std.num.min(names, 50)
+    let r = box_at(e.area, x - std.num.min(x, back + 1), y, names + kinds + 3, shown, false)
+    let st = s.menu.over(s.text)
+    terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
+    for i in 0..r.h {
+        let c = m.choices[m.hits[first + i].0]
+        let row = if m.pick == .Some(first + i) { s.menu_on.over(st) } else { st }
+        terminal.clear_rect(mut g, terminal.rect(r.x, r.y + i, r.w, 1), row)
+        let _ = put(mut g, r.x + 1, r.y + i, std.num.min(names, r.w - std.num.min(r.w, 2)), c.label, row)
+        if r.w > names + 2 { let _ = put(mut g, r.x + names + 2, r.y + i, r.w - names - 2, c.kind, row) }
+    }
+    // What the one looked at does, beside the menu or else below it.
+    let i = m.pick ?? { return }
+    let c = m.choices[m.hits[i].0]
+    let lang = e.docs[e.here()].lang
+    let text = "${if c.detail.is_empty() { "" } else { "```$lang\n${c.detail}\n```\n" }}${c.help}"
+    if text.trim().is_empty() { return }
+    let right = e.area.x + e.area.w - r.x - r.w
+    if right >= 30 { draw_help(mut g, mut e, s, Popup { text }, Rect { x: r.x + r.w, y: r.y, w: std.num.min(right, 80), h: e.area.h - r.y }) }
+    else if r.y + r.h + 3 < e.area.h { draw_help(mut g, mut e, s, Popup { text }, Rect { x: 0, y: r.y + r.h, w: e.area.w, h: e.area.h - r.y - r.h }) }
+}
+
+pub fn draw_popup(mut g: terminal.Grid, mut e: Editor, s: Skin) needs { Ts } {
+    let .Some(p) = e.popup.clone() else { return }
+    let (x, y) = e.cursor_cell()
+    let page = help_page(mut e, p.text, std.num.min(e.area.w - std.num.min(e.area.w, 4), 100))
+    let w: u64 = 0
+    for l in page.lines { w = std.num.max(w, cells(l)) }
+    let most = if p.above { std.num.min(page.lines.len(), 8) } else { page.lines.len() }
+    let r = box_at(e.area, x, y, w + 2, std.num.min(most, e.area.h / 2 + 2), p.above)
+    if page.lines.len() > r.h && p.top + r.h > page.lines.len() { p.top = page.lines.len() - r.h; e.popup = .Some(p.clone()) } else if page.lines.len() <= r.h { p.top = 0 }
+    draw_page(mut g, s, page, p.top, r)
+}
+
+/// Help laid out for a width, with a look for each part: `spans` are (row, from, to, look) in bytes.
+pub struct Page { pub lines: Vec<str> = [], pub spans: Vec<(u64, u64, u64, Look)> = [] }
+
+/// Lay out Markdown: marks go, code gets its colours.
+pub fn help_page(mut e: Editor, text: str, w: u64) -> Page needs { Ts } {
+    let out = Page {}
+    let code: Vec<str> = []
+    let lang = ""
+    let inside = false
+    let theme = e.syntaxes.theme.clone()
+    for l in text.lines() {
+        if l.trim().starts_with("```") {
+            if inside { e.add_code(lang, std.text.join(code, "\n"), w, mut out) } else { lang = l.trim()[3..l.trim().len()].trim().split(",")[0].clone(); code = [] }
+            inside = !inside
+            continue
+        }
+        if inside { code.push(l.clone()); continue }
+        // One empty line is enough.
+        if l.trim().is_empty() { if out.lines.len() > 0 && !out.lines[out.lines.len() - 1].is_empty() { out.lines.push("") }; continue }
+        if l.trim() == "---" { out.lines.push(std.text.repeat("─", std.num.min(w, 40))); out.spans.push((out.lines.len() - 1, 0, 1000, theme.look("ui.window"))); continue }
+        let head = l.starts_with("#")
+        let start = l.find(" ") ?? 0
+        for r in fold_text(if head { l[start..l.len()].trim().clone() } else { l.clone() }, w) {
+            let row = out.lines.len()
+            let (plain, spans) = strip_marks(r)
+            if head { out.spans.push((row, 0, plain.len(), theme.look("markup.heading"))) }
+            for x in spans { out.spans.push((row, x.0, x.1, theme.look(if x.2 == '`' { "markup.raw" } else { "markup.bold" }))) }
+            out.lines.push(plain)
+        }
+    }
+    if inside { e.add_code(lang, std.text.join(code, "\n"), w, mut out) }
+    while out.lines.len() > 0 && out.lines[out.lines.len() - 1].is_empty() { out.lines.truncate(out.lines.len() - 1) }
+    out
+}
+
+/// Take `code`, **bold** and [link](address) marks out of a row, keeping where they were.
+priv fn strip_marks(s: str) -> (str, Vec<(u64, u64, u8)>) {
+    let out = std.bytes.Bytes.new()
+    let spans: Vec<(u64, u64, u8)> = []
+    let open: Option<(u64, u8)> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        let link = if b == '[' { s.find_from("](", i) ?? 0 } else { 0 }
+        let in_code = if open is .Some(o) { o.1 == '`' } else { false }
+        if b == '`' || b == '*' && !in_code && i + 1 < s.len() && s.byte(i + 1) == '*' {
+            if open is .Some(o) { spans.push((o.0, out.len(), o.1)); open = .None } else { open = .Some((out.len(), b)) }
+            i += if b == '`' { 1 } else { 2 }
+        } else if link > 0 && !in_code {
+            out.push_str(s[i + 1..link].clone().replace("`", ""))
+            i = (s.find_from(")", link) ?? s.len() - 1) + 1
+        } else if b == '\\' && !in_code && i + 1 < s.len() && "\\`*_{}[]()#+-.!<>|~&".contains(s[i + 1..s.floor_char_boundary(i + 2)]) && s.byte(i + 1) < 128 { out.push_byte(s.byte(i + 1)); i += 2 }
+        else { out.push_byte(b); i += 1 }
+    }
+    if open is .Some(o) { spans.push((o.0, out.len(), o.1)) }
+    (std.sys.decode_utf8_lossy(out.view_of().to_vec()), spans)
+}
+
+/// Code as it looks in a file of its language.
+priv fn Editor.add_code(mut e: Editor, lang: str, text: str, w: u64, mut out: Page) needs { Ts } {
+    let paint = e.syntaxes.paint_text(e.langs, lang, text)
+    let base = out.lines.len()
+    // Byte offsets of each row, to carry the colours over; long lines break anywhere.
+    let at: u64 = 0
+    let q: u64 = 0
+    for l in text.lines() {
+        let line = Text.from_str(l)
+        for r in wrap_line(line, 0, Wrap { width: std.num.max(w, 1), tab: 4, on: true }) {
+            let row = out.lines.len()
+            let p = r.from
+            while p < r.to {
+                while q < paint.len() && paint[q].to.to_u64() <= at + p { q += 1 }
+                if q >= paint.len() { break }
+                let to = std.num.min(r.to, paint[q].to.to_u64() - at)
+                if paint[q].look > 0 { out.spans.push((row, p - r.from, to - r.from, e.syntaxes.looks[paint[q].look.to_u64()])) }
+                p = to
+            }
+            out.lines.push(std.sys.decode_utf8_lossy(line.bytes.view_range(r.from, r.to).to_vec()).replace("\t", " "))
+        }
+        at += l.len() + 1
+    }
+}
+
+fn draw_help(mut g: terminal.Grid, mut e: Editor, s: Skin, p: Popup, room: Rect) needs { Ts } {
+    let page = help_page(mut e, p.text, room.w - 2)
+    let w: u64 = 0
+    for l in page.lines { w = std.num.max(w, cells(l)) }
+    draw_page(mut g, s, page, 0, Rect { x: room.x, y: room.y, w: std.num.min(w + 2, room.w), h: std.num.min(page.lines.len(), std.num.min(room.h, 20)) })
+}
+
+priv fn draw_page(mut g: terminal.Grid, s: Skin, page: Page, top: u64, r: Rect) {
+    let st = s.popup.over(s.text)
+    terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
+    for i in 0..r.h {
+        let row = top + i
+        if row >= page.lines.len() { break }
+        let t = Text.from_str(page.lines[row])
+        let x = r.x + 1
+        let p: u64 = 0
+        while p < t.len() {
+            let n = t.next(p)
+            let wide = width_between(t, p, n, 0, 1)
+            if x + wide >= r.x + r.w { break }
+            let look = st
+            for z in page.spans { if z.0 == row && z.1 <= p && p < z.2 { look = z.3.over(look) } }
+            put_cell(mut g, x, r.y + i, t, p, n, look)
+            x += wide
+            p = n
+        }
+    }
+    // How far down this is, when it does not all fit.
+    if page.lines.len() > r.h && r.h > 0 && r.w > 1 {
+        let y = top * r.h / page.lines.len()
+        let h = std.num.max(r.h * r.h / page.lines.len(), 1)
+        for i in y..std.num.min(y + h, r.h) { put(mut g, r.x + r.w - 1, r.y + i, 1, "▐", s.window.over(st)) }
+    }
+}

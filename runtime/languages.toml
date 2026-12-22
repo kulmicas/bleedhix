@@ -6,7 +6,8 @@
 
 [language-server]
 bash-language-server = { command = "bash-language-server", args = ["start"] }
-blood = { command = "blood", args = ["lsp"] }
+# The installer does not put it on PATH.
+blood = { command = "sh", args = ["-c", "PATH=\"$PATH:$HOME/.blood/bin\" exec blood lsp"] }
 clangd = { command = "clangd" }
 gopls = { command = "gopls" }
 lua-language-server = { command = "lua-language-server" }

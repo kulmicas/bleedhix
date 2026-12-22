@@ -93,7 +93,6 @@ pub fn Editor.set_option(mut e: Editor, name: str, v: toml.Value) -> bool {
         "line-number" => e.opts.relative = (s ?? { return false }) == "relative"
         "end-of-line-diagnostics" => e.opts.end_of_line = severity_of(s ?? { return false }) ?? { return false }
         "inline-diagnostics.cursor-line" => e.opts.inline_here = severity_of(s ?? { return false }) ?? { return false }
-        "inline-diagnostics.other-lines" => e.opts.inline_other = severity_of(s ?? { return false }) ?? { return false }
         "shell" => {
             let words: Vec<str> = []
             let .Array { items } = v else { return false }

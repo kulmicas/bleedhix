@@ -4,7 +4,7 @@ namespace bx
 
 /// Every command: what keys, `:` and the command palette run. A command only changes the
 /// editor; reading files and running programs is asked for through `Editor.jobs`.
-pub const COMMANDS: [(str, str); 196] = [
+pub const COMMANDS: [(str, str); 217] = [
     ("add_newline_above", ""),
     ("add_newline_below", ""),
     ("align_selections", ""),
@@ -16,10 +16,12 @@ pub const COMMANDS: [(str, str); 196] = [
     ("change_selection", ""),
     ("change_selection_noyank", ""),
     ("changed_file_picker", "Pick a file that git says has changed."),
+    ("code_action", "Pick a fix or change for this place."),
     ("collapse_selection", ""),
     ("command_mode", "Run a command by name, or one that starts with `:`."),
     ("command_palette", "Find a command by name and run it."),
     ("commit_undo_checkpoint", ""),
+    ("completion", "Ask for completions here."),
     ("copy_selection_on_next_line", ""),
     ("copy_selection_on_prev_line", ""),
     ("delete_char_backward", ""),
@@ -28,6 +30,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("delete_selection_noyank", ""),
     ("delete_word_backward", ""),
     ("delete_word_forward", ""),
+    ("diagnostics_picker", "Pick a problem in this file."),
     ("earlier", ""),
     ("ensure_selections_forward", ""),
     ("exit_select_mode", ""),
@@ -44,15 +47,21 @@ pub const COMMANDS: [(str, str); 196] = [
     ("find_prev_char", ""),
     ("find_till_char", ""),
     ("flip_selections", ""),
+    ("format_selections", "Lay out the selections again with the language server."),
     ("global_search", "Search every file of the project for a pattern."),
     ("goto_column", ""),
+    ("goto_declaration", "Go to where this is declared."),
+    ("goto_definition", "Go to where this is defined."),
     ("goto_file", "Open the file named under the cursor."),
     ("goto_file_end", "Go to the end of the file."),
     ("goto_file_hsplit", "Open the file named under the cursor in a split below."),
     ("goto_file_start", ""),
     ("goto_file_vsplit", "Open the file named under the cursor in a split to the right."),
+    ("goto_first_diag", "Go to the first problem in the file."),
     ("goto_first_nonwhitespace", ""),
+    ("goto_implementation", "Go to what implements this."),
     ("goto_last_accessed_file", "Go to the buffer we looked at before this one."),
+    ("goto_last_diag", "Go to the last problem in the file."),
     ("goto_last_line", ""),
     ("goto_last_modified_file", "Go to the buffer we changed before this one."),
     ("goto_line", ""),
@@ -62,6 +71,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("goto_next_buffer", "Go to the next buffer."),
     ("goto_next_class", ""),
     ("goto_next_comment", ""),
+    ("goto_next_diag", "Go to the next problem."),
     ("goto_next_entry", ""),
     ("goto_next_function", ""),
     ("goto_next_paragraph", ""),
@@ -70,6 +80,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("goto_next_xml_element", ""),
     ("goto_prev_class", ""),
     ("goto_prev_comment", ""),
+    ("goto_prev_diag", "Go to the previous problem."),
     ("goto_prev_entry", ""),
     ("goto_prev_function", ""),
     ("goto_prev_paragraph", ""),
@@ -77,9 +88,12 @@ pub const COMMANDS: [(str, str); 196] = [
     ("goto_prev_test", ""),
     ("goto_prev_xml_element", ""),
     ("goto_previous_buffer", "Go to the previous buffer."),
+    ("goto_reference", "List every use of this."),
+    ("goto_type_definition", "Go to the type of this."),
     ("goto_window_bottom", "Go to the bottom of the screen."),
     ("goto_window_center", "Go to the middle of the screen."),
     ("goto_window_top", "Go to the top of the screen."),
+    ("hover", "Show what the server says about this."),
     ("hsplit", "Split below."),
     ("hsplit_new", "Split below with a new scratch buffer."),
     ("indent", ""),
@@ -104,6 +118,8 @@ pub const COMMANDS: [(str, str); 196] = [
     ("kill_to_line_start", ""),
     ("last_picker", "Open the last picker again, as it was."),
     ("later", ""),
+    ("lsp_or_syntax_symbol_picker", "Pick a function, type or other name in this file."),
+    ("lsp_or_syntax_workspace_symbol_picker", "Find a name anywhere in the project."),
     ("match_brackets", ""),
     ("merge_consecutive_selections", ""),
     ("merge_selections", ""),
@@ -136,6 +152,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("redo", ""),
     ("remove_primary_selection", ""),
     ("remove_selections", "Drop the selections that match a pattern."),
+    ("rename_symbol", "Rename this everywhere."),
     ("repeat_last_motion", ""),
     ("replace", ""),
     ("replace_selections_with_clipboard", "Replace the selections with the clipboard."),
@@ -162,6 +179,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("select_mode", ""),
     ("select_next_sibling", ""),
     ("select_prev_sibling", ""),
+    ("select_references_to_symbol_under_cursor", "Select every use of this in the file."),
     ("select_regex", "Select every match of a pattern in the selections."),
     ("select_register", ""),
     ("select_textobject_around", ""),
@@ -173,6 +191,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("shell_pipe_to", "Send each selection to a shell command and ignore its output."),
     ("shrink_selection", "Undo the last growth, or shrink to the first piece of syntax inside."),
     ("shrink_to_line_bounds", ""),
+    ("signature_help", "Show the parameters of the call being typed."),
     ("smart_tab", "Indent, or with text before the cursor go to the end of the syntax around it."),
     ("split_selection", "Split the selections at every match of a pattern."),
     ("split_selection_on_newline", ""),
@@ -186,6 +205,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("switch_case", ""),
     ("switch_to_lowercase", ""),
     ("switch_to_uppercase", ""),
+    ("syntax_symbol_picker", "Pick a function or type in this file, by its syntax."),
     ("till_prev_char", ""),
     ("toggle_block_comments", ""),
     ("toggle_comments", "Comment or uncomment, in the way the language and the text ask for."),
@@ -198,6 +218,7 @@ pub const COMMANDS: [(str, str); 196] = [
     ("vsplit_new", "Split to the right with a new scratch buffer."),
     ("wclose", "Close this split."),
     ("wonly", "Close every other split."),
+    ("workspace_diagnostics_picker", "Pick a problem in any file."),
     ("yank", ""),
     ("yank_main_selection_to_clipboard", "Copy the main selection to the clipboard."),
     ("yank_to_clipboard", "Copy the selections to the clipboard."),
@@ -216,191 +237,212 @@ pub fn run_command(mut e: Editor, id: u32) needs { Ts } {
         8 => change_selection(mut e)
         9 => change_selection_noyank(mut e)
         10 => changed_file_picker(mut e)
-        11 => collapse_selection(mut e)
-        12 => command_mode(mut e)
-        13 => command_palette(mut e)
-        14 => commit_undo_checkpoint(mut e)
-        15 => copy_selection_on_next_line(mut e)
-        16 => copy_selection_on_prev_line(mut e)
-        17 => delete_char_backward(mut e)
-        18 => delete_char_forward(mut e)
-        19 => delete_selection(mut e)
-        20 => delete_selection_noyank(mut e)
-        21 => delete_word_backward(mut e)
-        22 => delete_word_forward(mut e)
-        23 => earlier(mut e)
-        24 => ensure_selections_forward(mut e)
-        25 => exit_select_mode(mut e)
-        26 => expand_selection(mut e)
-        27 => extend_line_below(mut e)
-        28 => extend_parent_node_end(mut e)
-        29 => extend_parent_node_start(mut e)
-        30 => extend_to_line_bounds(mut e)
-        31 => file_explorer(mut e)
-        32 => file_explorer_in_current_buffer_directory(mut e)
-        33 => file_picker(mut e)
-        34 => file_picker_in_current_directory(mut e)
-        35 => find_next_char(mut e)
-        36 => find_prev_char(mut e)
-        37 => find_till_char(mut e)
-        38 => flip_selections(mut e)
-        39 => global_search(mut e)
-        40 => goto_column(mut e)
-        41 => goto_file(mut e)
-        42 => goto_file_end(mut e)
-        43 => goto_file_hsplit(mut e)
-        44 => goto_file_start(mut e)
-        45 => goto_file_vsplit(mut e)
-        46 => goto_first_nonwhitespace(mut e)
-        47 => goto_last_accessed_file(mut e)
-        48 => goto_last_line(mut e)
-        49 => goto_last_modified_file(mut e)
-        50 => goto_line(mut e)
-        51 => goto_line_end(mut e)
-        52 => goto_line_end_newline(mut e)
-        53 => goto_line_start(mut e)
-        54 => goto_next_buffer(mut e)
-        55 => goto_next_class(mut e)
-        56 => goto_next_comment(mut e)
-        57 => goto_next_entry(mut e)
-        58 => goto_next_function(mut e)
-        59 => goto_next_paragraph(mut e)
-        60 => goto_next_parameter(mut e)
-        61 => goto_next_test(mut e)
-        62 => goto_next_xml_element(mut e)
-        63 => goto_prev_class(mut e)
-        64 => goto_prev_comment(mut e)
-        65 => goto_prev_entry(mut e)
-        66 => goto_prev_function(mut e)
-        67 => goto_prev_paragraph(mut e)
-        68 => goto_prev_parameter(mut e)
-        69 => goto_prev_test(mut e)
-        70 => goto_prev_xml_element(mut e)
-        71 => goto_previous_buffer(mut e)
-        72 => goto_window_bottom(mut e)
-        73 => goto_window_center(mut e)
-        74 => goto_window_top(mut e)
-        75 => hsplit(mut e)
-        76 => hsplit_new(mut e)
-        77 => indent(mut e)
-        78 => insert_at_line_end(mut e)
-        79 => insert_at_line_start(mut e)
-        80 => insert_mode(mut e)
-        81 => insert_newline(mut e)
-        82 => insert_register(mut e)
-        83 => insert_tab(mut e)
-        84 => join_selections(mut e)
-        85 => join_selections_space(mut e)
-        86 => jump_backward(mut e)
-        87 => jump_forward(mut e)
-        88 => jump_view_down(mut e)
-        89 => jump_view_left(mut e)
-        90 => jump_view_right(mut e)
-        91 => jump_view_up(mut e)
-        92 => jumplist_picker(mut e)
-        93 => keep_primary_selection(mut e)
-        94 => keep_selections(mut e)
-        95 => kill_to_line_end(mut e)
-        96 => kill_to_line_start(mut e)
-        97 => last_picker(mut e)
-        98 => later(mut e)
-        99 => match_brackets(mut e)
-        100 => merge_consecutive_selections(mut e)
-        101 => merge_selections(mut e)
-        102 => move_char_left(mut e)
-        103 => move_char_right(mut e)
-        104 => move_line_down(mut e)
-        105 => move_line_up(mut e)
-        106 => move_next_long_word_end(mut e)
-        107 => move_next_long_word_start(mut e)
-        108 => move_next_word_end(mut e)
-        109 => move_next_word_start(mut e)
-        110 => move_parent_node_end(mut e)
-        111 => move_parent_node_start(mut e)
-        112 => move_prev_long_word_start(mut e)
-        113 => move_prev_word_start(mut e)
-        114 => move_visual_line_down(mut e)
-        115 => move_visual_line_up(mut e)
-        116 => normal_mode(mut e)
-        117 => open_above(mut e)
-        118 => open_below(mut e)
-        119 => page_cursor_half_down(mut e)
-        120 => page_cursor_half_up(mut e)
-        121 => page_down(mut e)
-        122 => page_up(mut e)
-        123 => paste_after(mut e)
-        124 => paste_before(mut e)
-        125 => paste_clipboard_after(mut e)
-        126 => paste_clipboard_before(mut e)
-        127 => record_macro(mut e)
-        128 => redo(mut e)
-        129 => remove_primary_selection(mut e)
-        130 => remove_selections(mut e)
-        131 => repeat_last_motion(mut e)
-        132 => replace(mut e)
-        133 => replace_selections_with_clipboard(mut e)
-        134 => replace_with_yanked(mut e)
-        135 => replay_macro(mut e)
-        136 => reverse_selection_contents(mut e)
-        137 => rotate_selection_contents_backward(mut e)
-        138 => rotate_selection_contents_forward(mut e)
-        139 => rotate_selections_backward(mut e)
-        140 => rotate_selections_forward(mut e)
-        141 => rotate_view(mut e)
-        142 => rsearch(mut e)
-        143 => save_selection(mut e)
-        144 => scroll_down(mut e)
-        145 => scroll_up(mut e)
-        146 => search(mut e)
-        147 => search_next(mut e)
-        148 => search_prev(mut e)
-        149 => search_selection(mut e)
-        150 => search_selection_detect_word_boundaries(mut e)
-        151 => select_all(mut e)
-        152 => select_all_children(mut e)
-        153 => select_all_siblings(mut e)
-        154 => select_mode(mut e)
-        155 => select_next_sibling(mut e)
-        156 => select_prev_sibling(mut e)
-        157 => select_regex(mut e)
-        158 => select_register(mut e)
-        159 => select_textobject_around(mut e)
-        160 => select_textobject_inner(mut e)
-        161 => shell_append_output(mut e)
-        162 => shell_insert_output(mut e)
-        163 => shell_keep_pipe(mut e)
-        164 => shell_pipe(mut e)
-        165 => shell_pipe_to(mut e)
-        166 => shrink_selection(mut e)
-        167 => shrink_to_line_bounds(mut e)
-        168 => smart_tab(mut e)
-        169 => split_selection(mut e)
-        170 => split_selection_on_newline(mut e)
-        171 => surround_add(mut e)
-        172 => surround_delete(mut e)
-        173 => surround_replace(mut e)
-        174 => swap_view_down(mut e)
-        175 => swap_view_left(mut e)
-        176 => swap_view_right(mut e)
-        177 => swap_view_up(mut e)
-        178 => switch_case(mut e)
-        179 => switch_to_lowercase(mut e)
-        180 => switch_to_uppercase(mut e)
-        181 => till_prev_char(mut e)
-        182 => toggle_block_comments(mut e)
-        183 => toggle_comments(mut e)
-        184 => toggle_line_comments(mut e)
-        185 => transpose_view(mut e)
-        186 => trim_selections(mut e)
-        187 => undo(mut e)
-        188 => unindent(mut e)
-        189 => vsplit(mut e)
-        190 => vsplit_new(mut e)
-        191 => wclose(mut e)
-        192 => wonly(mut e)
-        193 => yank(mut e)
-        194 => yank_main_selection_to_clipboard(mut e)
-        195 => yank_to_clipboard(mut e)
+        11 => code_action(mut e)
+        12 => collapse_selection(mut e)
+        13 => command_mode(mut e)
+        14 => command_palette(mut e)
+        15 => commit_undo_checkpoint(mut e)
+        16 => completion(mut e)
+        17 => copy_selection_on_next_line(mut e)
+        18 => copy_selection_on_prev_line(mut e)
+        19 => delete_char_backward(mut e)
+        20 => delete_char_forward(mut e)
+        21 => delete_selection(mut e)
+        22 => delete_selection_noyank(mut e)
+        23 => delete_word_backward(mut e)
+        24 => delete_word_forward(mut e)
+        25 => diagnostics_picker(mut e)
+        26 => earlier(mut e)
+        27 => ensure_selections_forward(mut e)
+        28 => exit_select_mode(mut e)
+        29 => expand_selection(mut e)
+        30 => extend_line_below(mut e)
+        31 => extend_parent_node_end(mut e)
+        32 => extend_parent_node_start(mut e)
+        33 => extend_to_line_bounds(mut e)
+        34 => file_explorer(mut e)
+        35 => file_explorer_in_current_buffer_directory(mut e)
+        36 => file_picker(mut e)
+        37 => file_picker_in_current_directory(mut e)
+        38 => find_next_char(mut e)
+        39 => find_prev_char(mut e)
+        40 => find_till_char(mut e)
+        41 => flip_selections(mut e)
+        42 => format_selections(mut e)
+        43 => global_search(mut e)
+        44 => goto_column(mut e)
+        45 => goto_declaration(mut e)
+        46 => goto_definition(mut e)
+        47 => goto_file(mut e)
+        48 => goto_file_end(mut e)
+        49 => goto_file_hsplit(mut e)
+        50 => goto_file_start(mut e)
+        51 => goto_file_vsplit(mut e)
+        52 => goto_first_diag(mut e)
+        53 => goto_first_nonwhitespace(mut e)
+        54 => goto_implementation(mut e)
+        55 => goto_last_accessed_file(mut e)
+        56 => goto_last_diag(mut e)
+        57 => goto_last_line(mut e)
+        58 => goto_last_modified_file(mut e)
+        59 => goto_line(mut e)
+        60 => goto_line_end(mut e)
+        61 => goto_line_end_newline(mut e)
+        62 => goto_line_start(mut e)
+        63 => goto_next_buffer(mut e)
+        64 => goto_next_class(mut e)
+        65 => goto_next_comment(mut e)
+        66 => goto_next_diag(mut e)
+        67 => goto_next_entry(mut e)
+        68 => goto_next_function(mut e)
+        69 => goto_next_paragraph(mut e)
+        70 => goto_next_parameter(mut e)
+        71 => goto_next_test(mut e)
+        72 => goto_next_xml_element(mut e)
+        73 => goto_prev_class(mut e)
+        74 => goto_prev_comment(mut e)
+        75 => goto_prev_diag(mut e)
+        76 => goto_prev_entry(mut e)
+        77 => goto_prev_function(mut e)
+        78 => goto_prev_paragraph(mut e)
+        79 => goto_prev_parameter(mut e)
+        80 => goto_prev_test(mut e)
+        81 => goto_prev_xml_element(mut e)
+        82 => goto_previous_buffer(mut e)
+        83 => goto_reference(mut e)
+        84 => goto_type_definition(mut e)
+        85 => goto_window_bottom(mut e)
+        86 => goto_window_center(mut e)
+        87 => goto_window_top(mut e)
+        88 => hover(mut e)
+        89 => hsplit(mut e)
+        90 => hsplit_new(mut e)
+        91 => indent(mut e)
+        92 => insert_at_line_end(mut e)
+        93 => insert_at_line_start(mut e)
+        94 => insert_mode(mut e)
+        95 => insert_newline(mut e)
+        96 => insert_register(mut e)
+        97 => insert_tab(mut e)
+        98 => join_selections(mut e)
+        99 => join_selections_space(mut e)
+        100 => jump_backward(mut e)
+        101 => jump_forward(mut e)
+        102 => jump_view_down(mut e)
+        103 => jump_view_left(mut e)
+        104 => jump_view_right(mut e)
+        105 => jump_view_up(mut e)
+        106 => jumplist_picker(mut e)
+        107 => keep_primary_selection(mut e)
+        108 => keep_selections(mut e)
+        109 => kill_to_line_end(mut e)
+        110 => kill_to_line_start(mut e)
+        111 => last_picker(mut e)
+        112 => later(mut e)
+        113 => lsp_or_syntax_symbol_picker(mut e)
+        114 => lsp_or_syntax_workspace_symbol_picker(mut e)
+        115 => match_brackets(mut e)
+        116 => merge_consecutive_selections(mut e)
+        117 => merge_selections(mut e)
+        118 => move_char_left(mut e)
+        119 => move_char_right(mut e)
+        120 => move_line_down(mut e)
+        121 => move_line_up(mut e)
+        122 => move_next_long_word_end(mut e)
+        123 => move_next_long_word_start(mut e)
+        124 => move_next_word_end(mut e)
+        125 => move_next_word_start(mut e)
+        126 => move_parent_node_end(mut e)
+        127 => move_parent_node_start(mut e)
+        128 => move_prev_long_word_start(mut e)
+        129 => move_prev_word_start(mut e)
+        130 => move_visual_line_down(mut e)
+        131 => move_visual_line_up(mut e)
+        132 => normal_mode(mut e)
+        133 => open_above(mut e)
+        134 => open_below(mut e)
+        135 => page_cursor_half_down(mut e)
+        136 => page_cursor_half_up(mut e)
+        137 => page_down(mut e)
+        138 => page_up(mut e)
+        139 => paste_after(mut e)
+        140 => paste_before(mut e)
+        141 => paste_clipboard_after(mut e)
+        142 => paste_clipboard_before(mut e)
+        143 => record_macro(mut e)
+        144 => redo(mut e)
+        145 => remove_primary_selection(mut e)
+        146 => remove_selections(mut e)
+        147 => rename_symbol(mut e)
+        148 => repeat_last_motion(mut e)
+        149 => replace(mut e)
+        150 => replace_selections_with_clipboard(mut e)
+        151 => replace_with_yanked(mut e)
+        152 => replay_macro(mut e)
+        153 => reverse_selection_contents(mut e)
+        154 => rotate_selection_contents_backward(mut e)
+        155 => rotate_selection_contents_forward(mut e)
+        156 => rotate_selections_backward(mut e)
+        157 => rotate_selections_forward(mut e)
+        158 => rotate_view(mut e)
+        159 => rsearch(mut e)
+        160 => save_selection(mut e)
+        161 => scroll_down(mut e)
+        162 => scroll_up(mut e)
+        163 => search(mut e)
+        164 => search_next(mut e)
+        165 => search_prev(mut e)
+        166 => search_selection(mut e)
+        167 => search_selection_detect_word_boundaries(mut e)
+        168 => select_all(mut e)
+        169 => select_all_children(mut e)
+        170 => select_all_siblings(mut e)
+        171 => select_mode(mut e)
+        172 => select_next_sibling(mut e)
+        173 => select_prev_sibling(mut e)
+        174 => select_references_to_symbol_under_cursor(mut e)
+        175 => select_regex(mut e)
+        176 => select_register(mut e)
+        177 => select_textobject_around(mut e)
+        178 => select_textobject_inner(mut e)
+        179 => shell_append_output(mut e)
+        180 => shell_insert_output(mut e)
+        181 => shell_keep_pipe(mut e)
+        182 => shell_pipe(mut e)
+        183 => shell_pipe_to(mut e)
+        184 => shrink_selection(mut e)
+        185 => shrink_to_line_bounds(mut e)
+        186 => signature_help(mut e)
+        187 => smart_tab(mut e)
+        188 => split_selection(mut e)
+        189 => split_selection_on_newline(mut e)
+        190 => surround_add(mut e)
+        191 => surround_delete(mut e)
+        192 => surround_replace(mut e)
+        193 => swap_view_down(mut e)
+        194 => swap_view_left(mut e)
+        195 => swap_view_right(mut e)
+        196 => swap_view_up(mut e)
+        197 => switch_case(mut e)
+        198 => switch_to_lowercase(mut e)
+        199 => switch_to_uppercase(mut e)
+        200 => syntax_symbol_picker(mut e)
+        201 => till_prev_char(mut e)
+        202 => toggle_block_comments(mut e)
+        203 => toggle_comments(mut e)
+        204 => toggle_line_comments(mut e)
+        205 => transpose_view(mut e)
+        206 => trim_selections(mut e)
+        207 => undo(mut e)
+        208 => unindent(mut e)
+        209 => vsplit(mut e)
+        210 => vsplit_new(mut e)
+        211 => wclose(mut e)
+        212 => wonly(mut e)
+        213 => workspace_diagnostics_picker(mut e)
+        214 => yank(mut e)
+        215 => yank_main_selection_to_clipboard(mut e)
+        216 => yank_to_clipboard(mut e)
         _ => {}
     }
 }
@@ -418,7 +460,7 @@ pub fn find_command(name: str) -> Option<u32> {
 
 /// Every `:` command: name, other names, usage and help. `!` in the usage means it can be forced;
 /// `...` that it takes the rest of the line as it is.
-const TYPED: [(str, str, str, str); 48] = [
+const TYPED: [(str, str, str, str); 53] = [
     ("append-output", "", "command...", "Insert a shell command's output after each selection."),
     ("buffer-close", "bc bclose", "!", "Close this buffer."),
     ("buffer-close-all", "bca bcloseall", "!", "Close every buffer."),
@@ -436,6 +478,7 @@ const TYPED: [(str, str, str, str); 48] = [
     ("earlier", "ear", "[steps]", "Go back in the undo tree, by steps or by time as in 5m."),
     ("echo", "", "[text]", "Show text in the status line."),
     ("exit", "x xit", "! [path] [--no-format]", "Write the file if it changed, and close this view."),
+    ("format", "fmt", "", "Format the file."),
     ("goto", "g", "[line]", "Go to a line."),
     ("hsplit", "hs sp", "[path]", "Split below, showing this file or another."),
     ("hsplit-new", "hnew", "", "Split below with a new scratch buffer."),
@@ -443,6 +486,9 @@ const TYPED: [(str, str, str, str); 48] = [
     ("insert-output", "", "command...", "Insert a shell command's output before each selection."),
     ("later", "lat", "[steps]", "Go forward in the undo tree, by steps or by time as in 5m."),
     ("line-ending", "", "[ending]", "Set or show the line ending: lf or crlf."),
+    ("lsp-restart", "", "[server...]", "Start this file's language servers again."),
+    ("lsp-stop", "", "[server...]", "Stop this file's language servers."),
+    ("lsp-workspace-command", "", "[command]", "Run a command of a language server."),
     ("move", "mv", "! [path]", "Move the file to another path."),
     ("new", "n", "", "Open a new scratch buffer."),
     ("open", "o e edit", "[path]", "Open a file. `path:line:column` goes there."),
@@ -466,6 +512,7 @@ const TYPED: [(str, str, str, str); 48] = [
     ("write-buffer-close", "wbc", "! [path] [--no-format]", "Write the file and close the buffer."),
     ("write-quit", "wq", "! [path] [--no-format]", "Write the file and close this view."),
     ("write-quit-all", "wqa xa", "! [--no-format]", "Write every file that changed, and quit."),
+    ("yank-diagnostic", "", "[register]", "Copy the problems under the cursor."),
     ("yank-join", "", "[separator]", "Yank the selections as one, with a separator between them."),
 ]
 
@@ -488,37 +535,42 @@ pub fn run_typed(mut e: Editor, id: u32, a: Args) needs { Ts } {
         14 => ex_earlier(mut e, a)
         15 => ex_echo(mut e, a)
         16 => ex_exit(mut e, a)
-        17 => ex_goto(mut e, a)
-        18 => ex_hsplit(mut e, a)
-        19 => ex_hsplit_new(mut e, a)
-        20 => ex_indent_style(mut e, a)
-        21 => ex_insert_output(mut e, a)
-        22 => ex_later(mut e, a)
-        23 => ex_line_ending(mut e, a)
-        24 => ex_move(mut e, a)
-        25 => ex_new(mut e, a)
-        26 => ex_open(mut e, a)
-        27 => ex_pipe(mut e, a)
-        28 => ex_pipe_to(mut e, a)
-        29 => ex_quit(mut e, a)
-        30 => ex_quit_all(mut e, a)
-        31 => ex_read(mut e, a)
-        32 => ex_reload(mut e, a)
-        33 => ex_reload_all(mut e, a)
-        34 => ex_sh(mut e, a)
-        35 => ex_language(mut e, a)
-        36 => ex_set_register(mut e, a)
-        37 => ex_pwd(mut e, a)
-        38 => ex_sort(mut e, a)
-        39 => ex_update(mut e, a)
-        40 => ex_vsplit(mut e, a)
-        41 => ex_vsplit_new(mut e, a)
-        42 => ex_write(mut e, a)
-        43 => ex_write_all(mut e, a)
-        44 => ex_write_buffer_close(mut e, a)
-        45 => ex_write_quit(mut e, a)
-        46 => ex_write_quit_all(mut e, a)
-        47 => ex_yank_join(mut e, a)
+        17 => ex_format(mut e, a)
+        18 => ex_goto(mut e, a)
+        19 => ex_hsplit(mut e, a)
+        20 => ex_hsplit_new(mut e, a)
+        21 => ex_indent_style(mut e, a)
+        22 => ex_insert_output(mut e, a)
+        23 => ex_later(mut e, a)
+        24 => ex_line_ending(mut e, a)
+        25 => ex_lsp_restart(mut e, a)
+        26 => ex_lsp_stop(mut e, a)
+        27 => ex_lsp_command(mut e, a)
+        28 => ex_move(mut e, a)
+        29 => ex_new(mut e, a)
+        30 => ex_open(mut e, a)
+        31 => ex_pipe(mut e, a)
+        32 => ex_pipe_to(mut e, a)
+        33 => ex_quit(mut e, a)
+        34 => ex_quit_all(mut e, a)
+        35 => ex_read(mut e, a)
+        36 => ex_reload(mut e, a)
+        37 => ex_reload_all(mut e, a)
+        38 => ex_sh(mut e, a)
+        39 => ex_language(mut e, a)
+        40 => ex_set_register(mut e, a)
+        41 => ex_pwd(mut e, a)
+        42 => ex_sort(mut e, a)
+        43 => ex_update(mut e, a)
+        44 => ex_vsplit(mut e, a)
+        45 => ex_vsplit_new(mut e, a)
+        46 => ex_write(mut e, a)
+        47 => ex_write_all(mut e, a)
+        48 => ex_write_buffer_close(mut e, a)
+        49 => ex_write_quit(mut e, a)
+        50 => ex_write_quit_all(mut e, a)
+        51 => ex_yank_diagnostic(mut e, a)
+        52 => ex_yank_join(mut e, a)
         _ => {}
     }
 }

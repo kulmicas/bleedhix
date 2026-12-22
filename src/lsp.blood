@@ -1,0 +1,424 @@
+namespace bx
+
+// The language server protocol: starting servers, keeping their copy of each file in step, and
+// matching answers to questions. `smart.blood` and `menu.blood` decide what to ask.
+
+/// A language server. Commands add to its input; only the main loop moves bytes.
+pub struct Lsp {
+    pub name: str
+    pub root: str
+    pub child: Child
+    /// Whether it has answered `initialize`; until then messages wait in `held`.
+    pub ready: bool = false
+    pub held: Vec<str> = []
+    pub caps: std.json.Value = std.json.Value.Null
+    pub utf16: bool = true
+    /// Whether it takes whole files rather than edits.
+    pub whole: bool = false
+    /// The JSON config from `languages.toml`.
+    pub config: str = "{}"
+    /// Work it reports, by token.
+    pub work: Map<str, str>
+    pub died: bool = false
+}
+
+/// A place as servers count: line, and column in bytes and in UTF-16 units.
+@derive(Copy, Eq)
+pub struct Place { pub line: u64, pub byte: u64, pub unit: u64 }
+
+/// An edit servers have not been told of, in terms of the text it met.
+pub struct Told { pub from: Place, pub to: Place, pub text: Vec<u8> }
+
+/// A question to one or more servers. Its answers are used together once all are in, or
+/// when it has waited long enough.
+pub struct Question {
+    pub id: u64
+    pub want: Want
+    pub doc: u64
+    pub version: u64
+    /// Requests still open: the server's index and the request's number.
+    pub open: Vec<(u64, u64)> = []
+    pub got: Vec<(u64, std.json.Value)> = []
+    pub until: u64
+    /// Why a server could not answer.
+    pub failed: str = ""
+}
+
+pub fn place_of(t: Text, at: u64) -> Place {
+    let line = t.line_of(at)
+    let from = t.line_start(line)
+    let unit: u64 = 0
+    for p in from..at { let b = t.byte(p); if b & 0xc0 != 0x80 { unit += if b >= 0xf0 { 2 } else { 1 } } }
+    Place { line, byte: at - from, unit }
+}
+/// Where a server's line and column are. Past the end counts as the end.
+pub fn at_place(t: Text, line: u64, col: u64, utf16: bool) -> u64 {
+    if line >= t.line_count() { return t.len() }
+    let from = t.line_start(line)
+    let end = t.line_end(line)
+    if !utf16 { return std.num.min(from + col, end) }
+    let p = from
+    let unit: u64 = 0
+    while p < end && unit < col {
+        unit += if t.byte(p) >= 0xf0 { 2 } else { 1 }
+        p += 1
+        while p < end && t.byte(p) & 0xc0 == 0x80 { p += 1 }
+    }
+    p
+}
+pub fn told(t: Text, x: Edit) -> Told { Told { from: place_of(t, x.from), to: place_of(t, x.to), text: x.text.clone() } }
+
+// JSON, by hand going out and by path coming in.
+
+pub fn quote(s: str) -> str { (std.json.Value.Str { value: s.clone() }).encode() }
+/// The value at a path such as `params.token`, or null.
+pub fn dig(v: std.json.Value, path: str) -> std.json.Value { dig_from(v, path.split("."), 0) }
+/// Only what is found is copied.
+priv fn dig_from(v: std.json.Value, keys: Vec<str>, i: u64) -> std.json.Value {
+    if i == keys.len() { return v.clone() }
+    if v.get_view(keys[i]) is .Some(x) { dig_from(x, keys, i + 1) } else { std.json.Value.Null }
+}
+pub fn str_at(v: std.json.Value, path: str) -> str { (dig(v, path)).as_str() ?? "" }
+pub fn num_at(v: std.json.Value, path: str) -> u64 { (dig(v, path)).as_u64() ?? 0 }
+pub fn has(v: std.json.Value, path: str) -> bool { !(dig(v, path)).is_null() }
+pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
+    out
+}
+
+pub fn uri_of(path: str) -> str {
+    let out = "file://"
+    for b in std.bytes.of_str(path) {
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || "/-_.~".contains(std.text.from_scalar(b.to_u32())) { out.push(std.text.from_scalar(b.to_u32())) }
+        else { out.push("%${to_hex(b.to_u64(), 2)}") }
+    }
+    out
+}
+pub fn path_of(uri: str) -> str {
+    let s = if uri.starts_with("file://") { uri[7..uri.len()].clone() } else { return "" }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() { out.push(unhex(s.byte(i + 1)) * 16 + unhex(s.byte(i + 2))); i += 3 } else { out.push(s.byte(i)); i += 1 }
+    }
+    std.sys.decode_utf8_lossy(out)
+}
+priv fn unhex(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 0 } }
+
+// Sending.
+
+priv fn Lsp.post(mut s: Lsp, body: str) {
+    s.child.input.append_cloned(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
+}
+pub fn Lsp.send(mut s: Lsp, body: str) { if s.died { return }; if s.ready { s.post(body) } else { s.held.push(body.clone()) } }
+pub fn Lsp.notify(mut s: Lsp, method: str, params: str) { s.send("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}") }
+
+/// Whether a server offers something, such as `hoverProvider`.
+pub fn Lsp.can(s: Lsp, what: str) -> bool {
+    let c = dig(s.caps, what)
+    s.ready && !s.died && !c.is_null() && c.as_bool() != .Some(false)
+}
+
+const CLIENT: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceFolders\":true,\"didChangeConfiguration\":{},\"symbol\":{},\"executeCommand\":{},\"workspaceEdit\":{\"documentChanges\":true,\"resourceOperations\":[\"create\",\"rename\",\"delete\"]}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"declaration\":{\"linkSupport\":true},\"typeDefinition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},\"references\":{},\"documentHighlight\":{},\"formatting\":{},\"rangeFormatting\":{},\"rename\":{\"prepareSupport\":true},\"inlayHint\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"\",\"quickfix\",\"refactor\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source\",\"source.organizeImports\"]}},\"isPreferredSupport\":true,\"disabledSupport\":true,\"dataSupport\":true,\"resolveSupport\":{\"properties\":[\"edit\",\"command\"]}},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"markdown\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":SNIPPETS,\"documentationFormat\":[\"markdown\"],\"insertReplaceSupport\":true,\"deprecatedSupport\":true,\"labelDetailsSupport\":true,\"resolveSupport\":{\"properties\":[\"documentation\",\"detail\",\"additionalTextEdits\"]}},\"completionList\":{\"itemDefaults\":[\"editRange\",\"insertTextFormat\"]}}}}"
+
+/// A document as servers name it.
+pub fn Doc.named(d: Doc) -> str { "{\"uri\":${quote(uri_of(d.path))}}" }
+
+pub fn at_json(p: Place, utf16: bool) -> str { "{\"line\":${p.line},\"character\":${if utf16 { p.unit } else { p.byte }}}" }
+pub fn span_json(t: Text, from: u64, to: u64, utf16: bool) -> str { "{\"start\":${at_json(place_of(t, from), utf16)},\"end\":${at_json(place_of(t, to), utf16)}}" }
+
+/// The servers a document is open in, as places in `Editor.servers`.
+pub fn Editor.servers_of(e: Editor, d: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..e.servers.len() { if !e.servers[i].died && e.docs[d].served.contains(e.servers[i].child.pid.to_i64()) { out.push(i) } }
+    out
+}
+
+/// Tell servers about edits, so that what is asked next is about the text as it is.
+pub fn Editor.sync(mut e: Editor, d: u64) {
+    if e.docs[d].told.is_empty() { return }
+    let edits = std.mem.take(mut e.docs[d].told)
+    let all = ""
+    for i in e.servers_of(d) {
+        let parts = ""
+        let wide = e.servers[i].utf16
+        if e.servers[i].whole {
+            if all.is_empty() { all = quote(std.sys.decode_utf8_lossy(e.docs[d].text.bytes.view_of().to_vec())) }
+            parts = "{\"text\":$all}"
+        } else {
+            for x in edits {
+                if !parts.is_empty() { parts.push(",") }
+                parts.push("{\"range\":{\"start\":${at_json(x.from, wide)},\"end\":${at_json(x.to, wide)}},\"text\":${quote(std.sys.decode_utf8_lossy(x.text.clone()))}}")
+            }
+        }
+        e.servers[i].notify("textDocument/didChange", "{\"textDocument\":{\"uri\":${quote(uri_of(e.docs[d].path))},\"version\":${e.docs[d].version}},\"contentChanges\":[$parts]}")
+    }
+}
+
+/// Want every server of a document that `can` do it. `params` gets each server's column unit.
+/// Answers how many were asked; `want` runs when their answers are in.
+pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method: str, params: (Editor, bool) -> str) -> u64 {
+    e.sync(d)
+    let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, until: e.now_ns + ANSWER_NS }
+    for i in e.servers_of(d) {
+        if !e.servers[i].can(can) { continue }
+        let p = params(e, e.servers[i].utf16)
+        let n = e.fresh_id()
+        q.open.push((i, n))
+        e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$p}")
+    }
+    let n = q.open.len()
+    if n > 0 { e.questions.push(move q) }
+    n
+}
+/// Want one server something.
+pub fn Editor.question_one(mut e: Editor, i: u64, move want: Want, doc: u64, method: str, params: str) {
+    let n = e.fresh_id()
+    let version = if e.doc_at(doc) is .Some(d) { e.docs[d].version } else { 0 }
+    e.questions.push(Question { id: n, want: move want, doc, version, open: [(i, n)], until: e.now_ns + ANSWER_NS * 5 })
+    e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}")
+}
+const ANSWER_NS: u64 = 2_000_000_000
+
+// Starting, stopping and hearing back.
+
+/// Open every document in the servers its language has, starting those that are not running.
+pub fn Editor.start_servers(mut e: Editor) needs { Sys } {
+    if !e.opts.lsp { return }
+    for d in 0..e.docs.len() {
+        if e.docs[d].served_as == e.docs[d].lang || e.docs[d].path.is_empty() { continue }
+        e.close_in_servers(d)
+        e.docs[d].served_as = e.docs[d].lang.clone()
+        let i = e.docs[d].syntax.lang
+        if i == NO_LANG || e.docs[d].text.len() > LARGEST_PARSED { continue }
+        e.docs[d].told = []
+        let root = root_for(e.docs[d].path, e.root, e.langs.all[i].roots)
+        for name in e.langs.all[i].servers.clone() {
+            let k = e.server_for(name, root) ?? { continue }
+            e.docs[d].served.push(e.servers[k].child.pid.to_i64())
+            let text = std.sys.decode_utf8_lossy(e.docs[d].text.bytes.view_of().to_vec())
+            let kind = match e.docs[d].lang { "tsx" => "typescriptreact", "jsx" => "javascriptreact", "bash" => "shellscript", _ => e.docs[d].lang.clone() }
+            e.servers[k].notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":${quote(uri_of(e.docs[d].path))},\"languageId\":\"$kind\",\"version\":${e.docs[d].version},\"text\":${quote(text)}}}")
+        }
+        e.place_reports(d)
+    }
+}
+
+/// A running server by name for a project, started if need be.
+priv fn Editor.server_for(mut e: Editor, name: str, root: str) -> Option<u64> needs { Sys } {
+    for i in 0..e.servers.len() { if e.servers[i].name == name && e.servers[i].root == root { return if e.servers[i].died { .None } else { .Some(i) } } }
+    let how: Option<Server> = .None
+    for s in e.langs.servers { if s.name == name { how = .Some(s.clone()) } }
+    let .Some(s) = how else { return .None }
+    let args: Vec<str> = []
+    if !s.env.is_empty() { args.push("/usr/bin/env"); for x in s.env { args.push("${x.0}=${x.1}") } }
+    args.push(s.command)
+    for a in s.args { args.push(a.clone()) }
+    let child = Child.start(args, root, [], false) ?? { return .None }
+    child.stay = true
+    let l = Lsp { name: name.clone(), root: root.clone(), child: move child, work: Map.new(), config: if s.config.is_empty() { "{}" } else { s.config } }
+    let caps = CLIENT.replace("SNIPPETS", if e.opts.snippets { "true" } else { "false" })
+    let folder = "{\"uri\":${quote(uri_of(root))},\"name\":${quote(std.path.file_name(root) ?? root)}}"
+    // The number 0 is kept for this one.
+    l.post("{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"initialize\",\"params\":{\"processId\":null,\"clientInfo\":{\"name\":\"bx\"},\"rootPath\":${quote(root)},\"rootUri\":${quote(uri_of(root))},\"workspaceFolders\":[$folder],\"initializationOptions\":${l.config},\"capabilities\":$caps}}")
+    e.servers.push(move l)
+    .Some(e.servers.len() - 1)
+}
+
+/// The outermost directory between the project's and the file's that has one of `marks`.
+priv fn root_for(path: str, project: str, marks: [str]) -> str needs { Sys } {
+    let at = std.path.parent(path) ?? "/"
+    let inside = path.starts_with("$project/")
+    let best = if inside { project.clone() } else { at.clone() }
+    let found = false
+    loop {
+        for m in marks { if Sys.facts(std.bytes.of_str(std.path.join(at, m))) >= 0 { best = at.clone(); found = true } }
+        if inside && at == project || !inside && found || at == "/" { return best }
+        at = std.path.parent(at) ?? "/"
+    }
+}
+
+pub fn Editor.close_in_servers(mut e: Editor, d: u64) {
+    if e.docs[d].served.is_empty() { return }
+    for i in e.servers_of(d) { let name = e.docs[d].named(); e.servers[i].notify("textDocument/didClose", "{\"textDocument\":$name}") }
+    e.docs[d].served = []
+}
+pub fn Editor.saved_in_servers(mut e: Editor, d: u64) {
+    e.sync(d)
+    for i in e.servers_of(d) { let name = e.docs[d].named(); e.servers[i].notify("textDocument/didSave", "{\"textDocument\":$name}") }
+}
+
+/// Move bytes for every server and act on what arrived. Answers whether anything did.
+pub fn Editor.serve(mut e: Editor) -> bool needs { Sys, Ts } {
+    e.start_servers()
+    // While a completion is only looked at, servers need not know.
+    if !(if e.menu is .Some(m) { m.pick.is_some() } else { false }) { for d in 0..e.docs.len() { e.sync(d) } }
+    e.ask_when_due()
+    let heard = false
+    for i in 0..e.servers.len() {
+        if e.servers[i].died { continue }
+        let _ = e.servers[i].child.step()
+        // What servers print to stderr is their log, not ours.
+        e.servers[i].child.errors.clear()
+        let at: u64 = 0
+        for _ in 0..200 {
+            let b = next_message(e.servers[i].child.got, at) ?? { break }
+            let v = std.json.Value.parse_bytes(e.servers[i].child.got.view_of()[b.0..b.1]) catch { std.json.Bad { .. } => std.json.Value.Null }
+            at = b.1
+            e.hear(i, v)
+            heard = true
+        }
+        if at > 0 { let rest = e.servers[i].child.got.view_of()[at..e.servers[i].child.got.len()].to_vec(); e.servers[i].child.got.clear(); e.servers[i].child.got.push_bytes(rest) }
+        if e.servers[i].child.is_done() {
+            let there = e.servers[i].child.status != .Some(127)
+            e.lost_server(i)
+            if there { e.fail("language server ${e.servers[i].name} stopped; :lsp-restart starts it again") }
+            heard = true
+        }
+    }
+    let k: u64 = 0
+    while k < e.questions.len() {
+        let late = e.now_ns > e.questions[k].until
+        if e.questions[k].open.is_empty() || late {
+            let q = e.questions[k].clone()
+            take_at(mut e.questions, k)
+            e.answered(q)
+            heard = true
+        } else { k += 1 }
+    }
+    heard
+}
+
+/// Ask what was put off until typing paused.
+priv fn Editor.ask_when_due(mut e: Editor) {
+    let now = e.now_ns
+    if e.menu_at > 0 && now >= e.menu_at { e.ask_items(false) }
+    if e.resolve_at > 0 && now >= e.resolve_at { e.resolve_choice() }
+    if e.signature_at > 0 && now >= e.signature_at { e.signature_at = 0; if e.mode == Mode.Insert { e.questions.retain { q => !(q.want is .Signature) }; let d = e.here(); let _ = e.question(d, Want.Signature, "signatureHelpProvider", "textDocument/signatureHelp") { e, wide => here_json(e, wide) } } }
+    if e.opts.inlay_hints && now >= e.pressed_ns + e.opts.idle_ms * 1_000_000 {
+        let d = e.here()
+        let seen = (e.docs[d].id, e.docs[d].version + 1, e.views[e.focus].top / 40)
+        if e.hinted != seen && e.servers_of(d).any({ i => e.servers[i].can("inlayHintProvider") }) { e.hinted = seen; e.ask_hints() }
+    }
+}
+/// Nanoseconds until something put off is due, at most `most`.
+pub fn Editor.due_in(e: Editor, most: u64) -> u64 {
+    let left = most
+    let hints = if e.opts.inlay_hints && e.pressed_ns > 0 && e.now_ns < e.pressed_ns + e.opts.idle_ms * 1_000_000 { e.pressed_ns + e.opts.idle_ms * 1_000_000 } else { 0 }
+    for at in [e.menu_at, e.resolve_at, e.signature_at, hints] { if at > 0 { left = std.num.min(left, at - std.num.min(at, e.now_ns)) } }
+    for q in e.questions { left = std.num.min(left, q.until - std.num.min(q.until, e.now_ns)) }
+    left
+}
+
+/// Forget what a server that is gone said and was asked.
+priv fn Editor.lost_server(mut e: Editor, i: u64) {
+    e.servers[i].died = true
+    for q in 0..e.questions.len() { let left: Vec<(u64, u64)> = []; for o in e.questions[q].open { if o.0 != i { left.push(o) } }; e.questions[q].open = move left }
+    let name = e.servers[i].name.clone()
+    let root = "${e.servers[i].root}/"
+    e.reports.retain { r => r.server != name || !r.path.starts_with(root) }
+    for d in 0..e.docs.len() { e.place_reports(d); if e.docs[d].served.contains(e.servers[i].child.pid.to_i64()) { e.docs[d].hints = [] } }
+}
+
+/// Where the next whole message is, looking from `at`.
+priv fn next_message(b: std.bytes.Bytes, at: u64) -> Option<(u64, u64)> {
+    let v = b.view_of()
+    let len: u64 = 0
+    let p = at
+    loop {
+        let from = p
+        while p + 1 < v.len() && !(v[p] == '\r' && v[p + 1] == '\n') { p += 1 }
+        if p + 1 >= v.len() { return .None }
+        if p == from { break }
+        let line = std.sys.decode_utf8_lossy(v[from..p].to_vec())
+        if std.text.lower(line).starts_with("content-length:") { len = number(line[15..line.len()].trim()) ?? 0 }
+        p += 2
+    }
+    p += 2
+    if p + len > v.len() { .None } else { .Some((p, p + len)) }
+}
+
+priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } {
+    let method = str_at(v, "method")
+    if method.is_empty() {
+        let n = num_at(v, "id")
+        if !e.servers[i].ready && n == 0 { e.server_ready(i, dig(v, "result.capabilities")); return }
+        for q in 0..e.questions.len() {
+            for o in 0..e.questions[q].open.len() {
+                if e.questions[q].open[o].1 != n { continue }
+                take_at(mut e.questions[q].open, o)
+                if has(v, "error") { e.questions[q].failed = str_at(v, "error.message") } else { e.questions[q].got.push((i, dig(v, "result"))) }
+                return
+            }
+        }
+        return
+    }
+    let p = dig(v, "params")
+    if has(v, "id") {
+        let id = (dig(v, "id")).encode()
+        let result = match method {
+            "workspace/configuration" => {
+                let parts: Vec<str> = []
+                let config = std.json.Value.parse(e.servers[i].config) catch { std.json.Bad { .. } => std.json.Value.Null }
+                for x in items_of(dig(p, "items")) { let s = str_at(x, "section"); parts.push((if s.is_empty() { config.clone() } else { dig(config, s) }).encode()) }
+                "[${std.text.join(parts, ",")}]"
+            }
+            "workspace/applyEdit" => { let ok = e.apply_workspace_edit(dig(p, "edit"), e.servers[i].utf16); "{\"applied\":$ok}" }
+            "workspace/workspaceFolders" => "[{\"uri\":${quote(uri_of(e.servers[i].root))},\"name\":\"root\"}]"
+            _ => "null"
+        }
+        e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+        return
+    }
+    match method {
+        "textDocument/publishDiagnostics" => e.report(path_of(str_at(p, "uri")), e.servers[i].name.clone(), i, dig(p, "diagnostics"))
+        "window/showMessage" => if e.opts.lsp_messages { let text = "${e.servers[i].name}: ${str_at(p, "message").replace("\n", " ")}"; if num_at(p, "type") == 1 { e.fail(text) } else { e.say(text) } }
+        "$$/progress" => {
+            let token = (dig(p, "token")).encode()
+            let title = str_at(p, "value.title")
+            if str_at(p, "value.kind") == "end" { let _ = e.servers[i].work.remove(token); return }
+            if title.is_empty() { title = (e.servers[i].work.lookup(token) ?? "").split(": ")[0].clone() }
+            let more = str_at(p, "value.message")
+            let pct = if has(p, "value.percentage") { " ${num_at(p, "value.percentage")}%" } else { "" }
+            e.servers[i].work.insert(token, if more.is_empty() { "$title$pct" } else { "$title: $more$pct" })
+        }
+        _ => {}
+    }
+}
+
+priv fn Editor.server_ready(mut e: Editor, i: u64, caps: std.json.Value) {
+    e.servers[i].utf16 = str_at(caps, "positionEncoding") != "utf-8"
+    let sync = dig(caps, "textDocumentSync")
+    e.servers[i].whole = (if sync.is_number() { sync.as_u64() ?? 1 } else { num_at(sync, "change") }) == 1
+    e.servers[i].caps = caps.clone()
+    e.servers[i].ready = true
+    e.servers[i].notify("initialized", "{}")
+    if e.servers[i].config != "{}" { let c = e.servers[i].config.clone(); e.servers[i].notify("workspace/didChangeConfiguration", "{\"settings\":$c}") }
+    for m in std.mem.take(mut e.servers[i].held) { e.servers[i].post(m) }
+    e.hinted = (0, 0, 0)
+}
+
+/// Want servers to go, and stop those that do not.
+pub fn Editor.stop_servers(mut e: Editor) needs { Sys } {
+    for i in 0..e.servers.len() { e.stop_server(i) }
+}
+pub fn Editor.stop_server(mut e: Editor, i: u64) needs { Sys } {
+    if !e.servers[i].died {
+        e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}")
+        e.servers[i].post("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
+        let _ = e.servers[i].child.step()
+        e.servers[i].child.stop()
+        e.lost_server(i)
+    }
+}
+
+/// What the servers of this file say they are doing.
+pub fn Editor.busy_with(e: Editor) -> str {
+    let out: Vec<str> = []
+    for i in e.servers_of(e.here()) {
+        if !e.servers[i].ready { out.push("${e.servers[i].name} is starting") }
+        for k in e.servers[i].work.keys_view() { out.push("${e.servers[i].name}: ${e.servers[i].work.lookup(k) ?? ""}") }
+    }
+    std.text.join(out, "  ")
+}

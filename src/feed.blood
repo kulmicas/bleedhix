@@ -39,7 +39,7 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
     // A new picker, or a new pattern: start over.
     let fresh = io.gather.round != p.round || io.gather.title != p.title || p.texts.is_empty() && io.gather.walk.is_none() && io.gather.git.is_none()
     match p.feed {
-        .Nothing => p.feeding = false
+        .Nothing | .Symbols => p.feeding = false
         .Files { dir } => {
             if fresh { io.gather = Gather { round: p.round, title: p.title.clone(), walk: .Some(walk_of(dir)) } }
             let .Some(w) = std.mem.take(mut io.gather.walk) else { p.feeding = false; return }
@@ -141,7 +141,7 @@ pub fn Editor.doc_of_path(e: Editor, path: str) -> Option<u64> {
 /// Read the file the chosen entry is about, to show it beside the list.
 priv fn Io.show_chosen(io: Io, e: Editor, mut p: Picker) needs { std.sys.Fs } {
     if !p.show_file { return }
-    let path = match p.chosen() ?? { p.shown = ""; return } { .File { path, .. } => path, .Place { path, .. } => path, .Doc { id } => if e.doc_at(id) is .Some(d) { e.docs[d].path.clone() } else { "" }, _ => "" }
+    let path = match p.chosen() ?? { p.shown = ""; return } { .File { path, .. } => path, .Place { path, .. } => path, .Land { path, .. } => path, .Doc { id } => if e.doc_at(id) is .Some(d) { e.docs[d].path.clone() } else { "" }, _ => "" }
     if path == p.shown { return }
     p.shown = path.clone()
     p.text = if e.doc_of_path(path) is .Some(d) && !path.is_empty() { e.docs[d].text.clone() } else if path.is_empty() { Text.from_str("") } else { read_text_file(path) ?? Text.from_str("(not a text file)") }

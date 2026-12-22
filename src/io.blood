@@ -25,6 +25,7 @@ pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
     for i in 0..io.kids.len() { io.kids[i].stop() }
     io.kids = []
     e.jobs = []
+    e.format_question = 0
     e.fail("cancelled")
 }
 
@@ -74,6 +75,59 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             let near = if path.starts_with("/") || path.starts_with("~") || own.is_empty() { far.clone() } else { std.path.normalize(std.path.join(std.path.parent(own) ?? "/", path)) }
             let pick = if Sys.facts(std.bytes.of_str(near)) < 0 && Sys.facts(std.bytes.of_str(far)) >= 0 { far } else { near }
             return .Some(e.open_file(pick, how, line, col))
+        }
+        .Land { path, how, at } => {
+            if !e.open_file(path, how, 0, 0) { return .Some(false) }
+            let t = e.text()
+            // The cursor goes on the start of a name.
+            e.set_sel(Sel.one(Range { anchor: at.to(t), head: at.from(t) }))
+            align_view_center(mut e)
+        }
+        .EndServers { names, again } => {
+            let ends = e.servers_of(e.here())
+            for i in ends { if names.is_empty() || names.contains(e.servers[i].name) { e.stop_server(i) } }
+            // Documents choose their servers anew.
+            if again {
+                e.servers.retain { s => !s.died }
+                for d in 0..e.docs.len() { if e.servers_of(d).len() < e.docs[d].served.len() { e.docs[d].served_as = "" } }
+            }
+        }
+        .List { title, places } => {
+            let p = Picker.new(title)
+            let path = ""
+            let t = Text.from_str("")
+            for x in places {
+                // Places in one file come together.
+                if x.0 != path { path = x.0.clone(); t = if e.doc_of_path(path) is .Some(d) { e.docs[d].text.clone() } else { read_text_file(path) ?? Text.from_str("") } }
+                p.add("${e.short_path(path)}:${x.1.line + 1}  ${if x.1.line < t.line_count() { line_text(t, x.1.line) } else { "" }}", Go.Land { path: path.clone(), at: x.1 })
+            }
+            e.choose(move p, "")
+        }
+        .EditFile { path, edits, utf16 } => {
+            let v = e.focus
+            let (doc, sel) = (e.views[v].doc, e.sel())
+            let list = std.json.Value.parse(edits) catch { std.json.Bad { .. } => return .Some(false) }
+            // Opened and left unsaved, so that it can be looked over and undone.
+            if !e.open_file(path, Where.Here, 0, 0) { return .Some(false) }
+            let d = e.here()
+            let made = edits_in(e.docs[d].text, list, utf16)
+            e.change_doc(d, made)
+            e.checkpoint_doc(d)
+            if e.doc_at(doc).is_some() && e.docs[d].id != doc { e.show(doc); e.set_sel(sel) }
+        }
+        .FileOp { op, path, to } => {
+            let done = try {
+                match op {
+                    "create" => if !is_there(path) { std.sys.Fs.write(path, [])? }
+                    "rename" => {
+                        std.sys.Fs.rename(path, to)?
+                        for d in 0..e.docs.len() { if e.docs[d].path == path { e.close_in_servers(d); e.docs[d].path = to.clone(); e.docs[d].served_as = "" } }
+                    }
+                    _ => e.fail("$path was not deleted; the language server asked for that")
+                }
+                true
+            } catch { std.sys.IoError { kind, .. } => { e.fail("cannot $op $path: ${io_message(kind)}"); false } }
+            return .Some(done)
         }
         .Save { doc, path, force } => return .Some(e.save_file(doc, path, force))
         .Reload { doc } => return .Some(e.reload_file(doc))
@@ -142,7 +196,19 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
         .Format { doc } => {
             let d = e.doc_at(doc) ?? { return .Some(true) }
             let cmd = e.docs[d].formatter.clone()
-            if cmd.is_empty() { return .Some(true) }
+            if cmd.is_empty() {
+                // `answered` changes the text when the server is done.
+                let id = e.format_question
+                if id == 0 {
+                    let n = e.question(d, Want.Format, "documentFormattingProvider", "textDocument/formatting") { e, _ => "{\"textDocument\":${e.docs[d].named()},\"options\":${format_json(e.docs[d])}}" }
+                    if n == 0 { return .Some(true) }
+                    e.format_question = e.questions[e.questions.len() - 1].id
+                    return .None
+                }
+                if e.questions.any({ q => q.id == id }) { return .None }
+                e.format_question = 0
+                return .Some(true)
+            }
             if !ran {
                 e.formatting = e.docs[d].version
                 let c = Child.start(cmd, e.cwd, e.docs[d].text.bytes.view_of().to_vec(), false) ?? { return .Some(true) }

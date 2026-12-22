@@ -136,7 +136,8 @@ pub fn Editor.set_language(mut e: Editor, d: u64, name: str) {
     e.docs[d].tab_width = e.langs.all[i].tab_width
     // What the file does already goes before what its language usually does.
     e.docs[d].indent = guess_indent(e.docs[d].text) ?? e.langs.all[i].indent.clone()
-    if e.langs.all[i].auto_format { e.docs[d].formatter = e.langs.all[i].formatter.clone() }
+    e.docs[d].formatter = e.langs.all[i].formatter.clone()
+    e.docs[d].auto_format = e.langs.all[i].auto_format
     e.docs[d].syntax = Syntax { lang: i }
 }
 

@@ -2,7 +2,7 @@ namespace bx
 
 /// What the line at the bottom of the screen is for.
 @derive(Copy, Eq)
-pub enum Ask { Command, Pick, Search { back: bool }, Select, Split, Keep, Remove, Pipe { how: Pipe } }
+pub enum Ask { Command, Pick, Search { back: bool }, Select, Split, Keep, Remove, Rename, Pipe { how: Pipe } }
 
 /// What becomes of a shell command's output.
 @derive(Copy, Eq)
@@ -27,12 +27,12 @@ pub struct Prompt {
 pub struct Item { pub text: str, pub note: str = "" }
 
 /// The register that keeps each prompt's earlier lines.
-pub fn Ask.reg(a: Ask) -> u32 { match a { .Command => ':', .Pick => 0, .Pipe { .. } => '|', _ => '/' } }
+pub fn Ask.reg(a: Ask) -> u32 { match a { .Command => ':', .Pick | .Rename => 0, .Pipe { .. } => '|', _ => '/' } }
 
 pub fn Ask.label(a: Ask) -> str {
     match a {
         .Command => ":", .Pick => "", .Search { back } => if back { "rsearch:" } else { "search:" }
-        .Select => "select:", .Split => "split:", .Keep => "keep:", .Remove => "remove:"
+        .Select => "select:", .Split => "split:", .Keep => "keep:", .Remove => "remove:", .Rename => "rename-to:"
         .Pipe { how } => match how { .Replace => "pipe:", .Ignore => "pipe-to:", .Before => "insert-output:", .After => "append-output:", .Keep => "keep-pipe:" }
     }
 }
@@ -163,15 +163,18 @@ pub fn Editor.prompt_changed(mut e: Editor) {
     e.status = ""
     e.failed = false
     e.set_sel(p.before)
+    let far = false
     match p.ask {
         .Search { back } => { let _ = e.search(text, back, p.extend, p.count) }
         .Select | .Split | .Keep | .Remove => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
-        .Pick => if std.mem.take(mut e.picker) is .Some(k) { let q = k.clone(); q.search_for(text); q.step(); e.picker = .Some(move q) }
+        .Pick => if std.mem.take(mut e.picker) is .Some(k) { let q = k.clone(); if q.feed is .Symbols { q.query = text.clone(); far = true } else { q.search_for(text); q.step() }; e.picker = .Some(move q) }
         _ => {}
     }
     p.pick = .None
     e.prompt = .Some(move p)
     e.complete_prompt()
+    // These come from language servers.
+    if far { e.ask_symbols(text) }
 }
 
 priv fn Editor.answer(mut e: Editor, move p: Prompt) needs { Ts } {
@@ -184,6 +187,7 @@ priv fn Editor.answer(mut e: Editor, move p: Prompt) needs { Ts } {
     match p.ask {
         .Command => if !text.is_empty() { e.run_line(text) }
         .Search { back } => { e.push_jump(); let _ = e.search(text, back, p.extend, p.count) }
+        .Rename => if !text.is_empty() { e.rename_to(text) }
         .Pipe { how } => if !text.is_empty() { e.jobs.push(Job.Pipe { cmd: text, how }) }
         _ => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
     }

@@ -4,7 +4,8 @@ priv fn here_id(e: Editor) -> u64 { e.docs[e.here()].id }
 priv fn view_id(e: Editor) -> u64 { e.views[e.focus].id }
 priv fn save(mut e: Editor, doc: u64, a: Args) { save_as(mut e, doc, a.get(0), a.force, !a.has("--no-format")) }
 priv fn save_as(mut e: Editor, doc: u64, path: str, force: bool, format: bool) {
-    if format && e.opts.auto_format { e.jobs.push(Job.Format { doc }) }
+    let own = if e.doc_at(doc) is .Some(d) { e.docs[d].auto_format } else { false }
+    if format && own && e.opts.auto_format { e.jobs.push(Job.Format { doc }) }
     e.jobs.push(Job.Save { doc, path: path.clone(), force })
 }
 priv fn save_changed(mut e: Editor, a: Args) {
@@ -84,6 +85,46 @@ fn ex_buffer_close_all(mut e: Editor, a: Args) { for id in e.docs.map({ d => d.i
 fn ex_buffer_next(mut e: Editor, a: Args) { goto_next_buffer(mut e) }
 /// :buffer-previous|bp|bprev - Go to the previous buffer.
 fn ex_buffer_previous(mut e: Editor, a: Args) { goto_previous_buffer(mut e) }
+
+/// :format|fmt - Format the file.
+fn ex_format(mut e: Editor, a: Args) {
+    let d = e.here()
+    if e.docs[d].formatter.is_empty() && !e.servers_of(d).any({ i => e.servers[i].can("documentFormattingProvider") }) { e.fail("nothing here can format ${e.docs[d].lang} files"); return }
+    let doc = e.docs[d].id
+    e.jobs.push(Job.Format { doc })
+}
+/// :lsp-restart [server...] - Start this file's language servers again.
+fn ex_lsp_restart(mut e: Editor, a: Args) { e.jobs.push(Job.EndServers { names: a.words.clone(), again: true }) }
+/// :lsp-stop [server...] - Stop this file's language servers.
+fn ex_lsp_stop(mut e: Editor, a: Args) { e.jobs.push(Job.EndServers { names: a.words.clone(), again: false }) }
+/// :lsp-workspace-command [command] - Run a command of a language server.
+fn ex_lsp_command(mut e: Editor, a: Args) {
+    let p = Picker.new("server commands")
+    p.show_file = false
+    let found: Vec<(u64, std.json.Value)> = []
+    for i in e.servers_of(e.here()) { for c in items_of(dig(e.servers[i].caps, "executeCommandProvider.commands")) {
+        let name = c.as_str() ?? ""
+        let x = std.json.Value.parse("{\"command\":${quote(name)}}") catch { std.json.Bad { .. } => continue }
+        if name == a.get(0) { e.actions = [(i, x)]; e.run_action(0); return }
+        p.add(name, Go.Act { i: found.len() })
+        found.push((i, x))
+    } }
+    if found.is_empty() { e.fail("no language server here has commands"); return }
+    e.actions = move found
+    let query = a.get(0)
+    e.choose(move p, query)
+}
+/// :yank-diagnostic [register] - Copy the problems under the cursor.
+fn ex_yank_diagnostic(mut e: Editor, a: Args) {
+    let d = e.here()
+    let r = e.sel().lead()
+    let out: Vec<str> = []
+    for x in e.docs[d].diags { if x.from <= r.to() && x.to >= r.from() { out.push(x.text.clone()) } }
+    if out.is_empty() { e.fail("no problem here"); return }
+    let reg = if a.words.is_empty() { '+' } else { scalar_at(Text.from_str(a.get(0)), 0) }
+    e.set_reg(reg, [std.bytes.of_str(std.text.join(out, "\n"))])
+    e.say("Yanked ${out.len()} problem${if out.len() == 1 { "" } else { "s" }}")
+}
 
 /// :reload|rl - Read the file from disk again.
 fn ex_reload(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push(Job.Reload { doc }) }

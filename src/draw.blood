@@ -15,6 +15,9 @@ pub struct Skin {
     pub faint: Look
     /// The chosen entry of a list.
     pub focus: Look
+    pub inlay: Look
+    /// Text with a problem, by severity.
+    pub under_error: Look, pub under_warning: Look, pub under_note: Look, pub under_hint: Look
 }
 
 pub fn Skin.of(move t: Theme) -> Skin {
@@ -29,7 +32,8 @@ pub fn Skin.of(move t: Theme) -> Skin {
         menu: t.look("ui.menu"), menu_on: t.look("ui.menu.selected")
         popup: t.look("ui.popup"), info: t.look("ui.popup.info"), window: t.look("ui.window")
         error: t.look("error"), warning: t.look("warning"), note: t.look("info"), hint: t.look("hint")
-        faint: t.look("ui.virtual.whitespace"), focus: t.look("ui.text.focus")
+        faint: t.look("ui.virtual.whitespace"), focus: t.look("ui.text.focus"), inlay: t.look("ui.virtual.inlay-hint")
+        under_error: t.look("diagnostic.error"), under_warning: t.look("diagnostic.warning"), under_note: t.look("diagnostic.info"), under_hint: t.look("diagnostic.hint")
         theme: move t
     }
 }
@@ -52,11 +56,11 @@ fn put_cell(mut g: terminal.Grid, x: u64, y: u64, t: Text, p: u64, next: u64, st
     else { terminal.put_grapheme(mut g, x, y, std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec()), st) }
 }
 
-fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
+fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
     let d = e.doc_at(e.views[v].doc) ?? { return }
     let focused = v == e.focus
     let a = e.text_area(v, r)
-    let w = e.wrap_in(a)
+    let w = e.wrap_in(v, a)
     let t = e.docs[d].text
     let sel = e.sel_of(v)
     let lead = sel.lead().cursor(t)
@@ -74,11 +78,22 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
     while k < sel.ranges.len() && sel.ranges[k].to() < first { k += 1 }
     let line = spot.line
     let skip = spot.row
+    let last = t.line_start(std.num.min(line + a.h, t.line_count()))
+    let marks = marks_in(e.docs[d], first, last)
+    let hints: Vec<Hint> = []
+    if e.opts.inlay_hints { for x in e.docs[d].hints { if x.at >= first && x.at <= last { hints.push(x.clone()) } } }
+    let hint: u64 = 0
+    // Problems that can cover what is on screen.
+    let spans: Vec<(u64, u64, u8)> = []
+    for x in e.docs[d].diags { if x.to >= first && x.from <= last { spans.push((x.from, std.num.max(x.to, x.from + 1), x.severity)) } }
+    let notes: (u64, u64) = (a.h, 0)
     while y < a.h && line < t.line_count() {
         let rows = wrap_line(t, line, w)
         let end = t.line_end(line)
         // The empty line after a final newline is there only for the cursor.
         let ghost = t.line_start(line) == t.len() && line > 0
+        // The cell after the line's end, once that is on screen.
+        let tail: u64 = 0
         for i in skip..rows.len() {
             if y >= a.h { break }
             let row = rows[i]
@@ -86,11 +101,22 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
                 let st = (if line == here && focused { s.number_here.over(s.number.over(s.text)) } else { s.number.over(s.text) })
                 let n = if ghost { "~" } else { "${line + 1}" }
                 put(mut g, a.x - 2 - n.len(), a.y + y, n.len(), n, st)
+                for m in marks { if m.0 == line { put(mut g, r.x, a.y + y, 1, "●", (s.severity(m.1)).over(s.text)) } }
             }
             if row.pad >= WRAP_MARK { put(mut g, a.x + row.pad - WRAP_MARK, a.y + y, 1, "↪", s.faint.over(s.text)) }
             let col = row.col
             let p = row.from
+            // Cells of hints so far in this row.
+            let extra: u64 = 0
             loop {
+                while hint < hints.len() && hints[hint].at < p { hint += 1 }
+                while hint < hints.len() && hints[hint].at == p && (p < row.to || i + 1 == rows.len()) {
+                    let x = row.pad + col - row.col + extra
+                    let wide = cells(hints[hint].text)
+                    if x >= left && x - left < a.w { put(mut g, a.x + x - left, a.y + y, a.w - (x - left), hints[hint].text, s.inlay.over(s.text)) }
+                    extra += wide
+                    hint += 1
+                }
                 let at_end = p >= row.to
                 if at_end && (i + 1 < rows.len() || p > end) { break }
                 let next = if at_end { p + 1 } else { t.next(p) }
@@ -98,6 +124,7 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
                 while k < sel.ranges.len() && sel.ranges[k].to() <= p && !(sel.ranges[k].len() == 0 && sel.ranges[k].head == p) { k += 1 }
                 while q < paint.len() && paint[q].to.to_u64() <= p { q += 1 }
                 let st = if q < paint.len() && !at_end { e.syntaxes.looks[paint[q].look.to_u64()].over(s.text) } else { s.text }
+                for x in spans { if x.0 <= p && p < x.1 && !at_end { st = (s.under(x.2)).over(st) } }
                 let marked = false
                 if k < sel.ranges.len() {
                     let q = sel.ranges[k]
@@ -106,8 +133,8 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
                     if q.cursor(t) == p { st = (if main && focused { s.cursor_main } else { s.cursor }).over(s.text); marked = true }
                 }
                 if mate == .Some(p) && !marked { st = s.cursor_match.over(st) }
-                let x = row.pad + col - row.col
-                if at_end { if marked && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(32), st) }; break }
+                let x = row.pad + col - row.col + extra
+                if at_end { tail = x + 1; if marked && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(32), st) }; break }
                 if x >= left + a.w { break }
                 if x >= left && x - left + wide <= a.w {
                     if t.byte(p) == '\t' { for j in 0..wide { terminal.put_char(mut g, a.x + x - left + j, a.y + y, std.text.Char(32), st) } }
@@ -118,9 +145,24 @@ fn draw_view(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, r: Rect) {
             }
             y += 1
         }
+        let main = focused && line == here
+        if y > 0 && tail > 0 {
+            let most: Option<Diag> = .None
+            for x in problems_on(e.docs[d], line, e.opts.end_of_line) { if (!main || x.severity > e.opts.inline_here) && (if most is .Some(m) { x.severity < m.severity } else { true }) { most = .Some(x.clone()) } }
+            if most is .Some(m) { if tail >= left && tail + 1 - left < a.w { put(mut g, a.x + tail + 1 - left, a.y + y - 1, a.w - (tail + 1 - left), m.text.trim().replace("\n", "  "), (s.severity(m.severity)).over(s.text)) } }
+        }
+        if main && y < a.h && !ghost {
+            let list = problems_on(e.docs[d], line, e.opts.inline_here)
+            let cols: Vec<u64> = []
+            for x in list { let k = row_with(rows, x.from); let c = w.cell_of(t, rows[k], x.from); cols.push(c - std.num.min(c, left)) }
+            let n = draw_problems(mut g, s, list, cols, a, y)
+            notes = (y, n)
+            y += n
+        }
         skip = 0
         line += 1
     }
+    e.views[v].notes = notes
     draw_status(mut g, e, s, v, d, Rect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 })
 }
 
@@ -158,6 +200,10 @@ fn draw_status(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, d: u64, r: Rect
     let n = sel.ranges.len()
     let right = if n > 1 { "${sel.primary + 1}/$n sel  " } else { "" }
     if focused && e.register != 0 { right = "reg=${std.text.from_scalar(e.register)}  $right" }
+    let counts: Vec<u64> = Vec.filled(5, 0)
+    for x in e.docs[d].diags { counts[x.severity.to_u64()] += 1 }
+    if counts[2] > 0 { right = "▲ ${counts[2]}  $right" }
+    if counts[1] > 0 { right = "● ${counts[1]}  $right" }
     if e.docs[d].crlf { right = "$right crlf  " }
     if !e.docs[d].lang.is_empty() { right = "$right${e.docs[d].lang}  " }
     right = "$right$pos"
@@ -284,7 +330,7 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
             let to = e.docs[d].text.line_start(std.num.min(e.views[v].top + p.1.h, e.docs[d].text.line_count()))
             e.colour(v, Bit { from: from.to_u32(), to: std.num.min(to, from + 200_000).to_u32() })
         }
-        draw_view(mut g, e, s, v, p.1)
+        draw_view(mut g, mut e, s, v, p.1)
         if p.1.x > 0 { terminal.vline(mut g, p.1.x - 1, p.1.y, p.1.h, terminal.Border.Single, s.window.over(s.text)) }
     }
     let y = rows - 1
@@ -295,6 +341,12 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
         let right = "${if e.count > 0 { "${e.count}" } else { "" }}${show_keys(e.keys)}${if e.recording is .Some(r) { "  [${std.text.from_scalar(r)}]" } else { "" }} "
         let n = cells(right)
         if n > 1 && n < cols { put(mut g, cols - n, y, n, right, s.text) }
+        if e.status.is_empty() && e.opts.lsp_progress {
+            let what = e.busy_with()
+            if !what.is_empty() { let _ = put(mut g, 0, y, cols, what, s.number.over(s.text)) }
+        }
+        if e.menu.clone() is .Some(m) { draw_menu(mut g, mut e, s, m) }
+        draw_popup(mut g, mut e, s)
         if !e.info.is_empty() { draw_info(mut g, s, e.area, e.info.lines()) }
         else if !e.keys.is_empty() { draw_info(mut g, s, e.area, next_keys(e)) }
     }
@@ -304,6 +356,8 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
 fn draw_picker(mut g: terminal.Grid, e: Editor, s: Skin, k: Picker, p: Prompt) {
     let w = e.area.w - e.area.w / 10
     let h = e.area.h - e.area.h / 10
+    // A short list of things to do needs no more than its own size.
+    if !k.show_file && k.texts.len() + 4 < h { h = k.texts.len() + 4 }
     if w < 10 || h < 5 { return }
     let r = Rect { x: (e.area.w - w) / 2, y: (e.area.h - h) / 2, w, h }
     let st = s.text
@@ -356,6 +410,7 @@ fn draw_picker(mut g: terminal.Grid, e: Editor, s: Skin, k: Picker, p: Prompt) {
         match go {
             .File { line: l, .. } => if l > 0 { line = l - 1; mark = (t.line_start(line), t.line_start(line + 1)) }
             .Place { from, .. } => { line = t.line_of(std.num.min(from, t.len())); mark = (t.line_start(line), t.line_start(line + 1)) }
+            .Land { at, .. } => { line = std.num.min(at.line, t.line_count() - 1); mark = (t.line_start(line), t.line_start(line + 1)) }
             .Doc { id } => if e.doc_at(id) is .Some(d) { for q in e.docs[d].sels { line = t.line_of(std.num.min(q.1.lead().head, t.len())) } }
             _ => {}
         }

@@ -1,0 +1,46 @@
+namespace bx
+
+fn plain(src: str) -> Snippet { read_snippet(src, Setting { newline: "\n  ", tab: "    ", file: "a.rs" }) }
+
+test "snippets become text and stops" {
+    let s = plain("fn $${1:name}($$2) {\n\t$$0\n}")
+    assert std.sys.decode_utf8_lossy(s.text.view_of().to_vec()) == "fn name() {\n      \n  }"
+    assert s.stops == [(1, 3, 7), (2, 8, 8), (0, 18, 18)]
+    // Nested defaults, choices, escapes, a file name and a stop used twice.
+    let t = plain("$${1:a $${2:b}} \\$$ $${3|x,y|} $$TM_FILENAME_BASE $${4:q}$$4 $${5/a/b/}{}")
+    assert std.sys.decode_utf8_lossy(t.text.view_of().to_vec()) == "a b $$ x a qq {}"
+}
+
+test "typing at a stop goes to every copy of it" {
+    provide { Ts } {
+        let e = Editor.new()
+        run_command(mut e, find_command("insert_mode") ?? 0)
+        e.insert_snippet("for $${1:x} in $$1 { $$2 }$$0", 0, 0)
+        for c in "ab".chars() { e.press(Key { code: c }) }
+        e.press(Key { code: KEY_TAB })
+        e.press(Key { code: 'z' })
+        e.press(Key { code: KEY_TAB })
+        e.press(Key { code: '!' })
+        assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) == "for ab in ab { z }!\n"
+    }
+}
+
+test "places count bytes and UTF-16 units" {
+    let t = Text.from_str("aé😀b\nx\n")
+    let spots: Vec<u64> = [0, 1, 3, 7, 8, 9, 10]
+    for at in spots {
+        let p = place_of(t, at)
+        assert at_place(t, p.line, p.byte, false) == at
+        assert at_place(t, p.line, p.unit, true) == at
+    }
+    assert place_of(t, 7).unit == 4
+    assert at_place(t, 9, 0, true) == t.len()
+    assert path_of(uri_of("/a b/é#%.rs")) == "/a b/é#%.rs"
+}
+
+test "edits from a server apply in order" {
+    let t = Text.from_str("one\ntwo\n")
+    let list = std.json.Value.parse("[{\"range\":{\"start\":{\"line\":1,\"character\":0},\"end\":{\"line\":1,\"character\":3}},\"newText\":\"2\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"a\"},{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"newText\":\"b\"}]") catch { std.json.Bad { .. } => std.json.Value.Null }
+    let _ = t.apply(edits_in(t, list, true))
+    assert std.sys.decode_utf8_lossy(t.bytes.view_of().to_vec()) == "abone\n2\n"
+}

@@ -17,6 +17,8 @@ pub struct Doc {
     pub tab_width: u64 = 4
     /// The command that formats it, reading stdin; empty when there is none.
     pub formatter: Vec<str> = []
+    /// Whether saving formats it, by that command or else by a language server.
+    pub auto_format: bool = false
     pub indent: str = "\t"
     pub crlf: bool = false
     /// Each view's selections, kept while the view shows something else.
@@ -30,6 +32,14 @@ pub struct Doc {
     /// When it was last shown and last changed, in `Editor.ticks`.
     pub seen: u64 = 0
     pub changed_at: u64 = 0
+    /// The servers it is open in, by process number, and the language that chose them.
+    pub served: Vec<i64> = []
+    pub served_as: str = ""
+    /// Edits they have not been told of.
+    pub told: Vec<Told> = []
+    /// Problems and hints, which move with the text.
+    pub diags: Vec<Diag> = []
+    pub hints: Vec<Hint> = []
 }
 
 /// Enough about a file to tell whether it is still the one we knew.
@@ -52,6 +62,8 @@ pub struct View {
     pub top_row: u64 = 0
     /// Columns scrolled off to the left, when lines do not wrap.
     pub left: u64 = 0
+    /// Rows of messages under the cursor's line: the first one's row on screen, and how many.
+    pub notes: (u64, u64)
     /// The colours of what it shows.
     pub paint: Vec<Paint> = []
     pub painted: Option<Painted> = .None
@@ -89,10 +101,9 @@ pub struct Options {
     pub inlay_hints: bool = false
     pub snippets: bool = true
     pub with_declaration: bool = true
-    /// The least serious diagnostics shown after a line, under the cursor's line, and under others.
+    /// The least serious problems shown after a line, and under the cursor's line; 0 for none.
     pub end_of_line: u8 = 4
     pub inline_here: u8 = 0
-    pub inline_other: u8 = 0
     pub shell: Vec<str>
 }
 
@@ -138,6 +149,8 @@ pub struct Editor {
     pub ticks: u64 = 0
     /// The version of the document a formatter is working on.
     pub formatting: u64 = 0
+    /// The question a save waits for: a language server is formatting.
+    pub format_question: u64 = 0
     /// Keys still to handle, the next one last.
     pub todo: Vec<Key> = []
     /// The register a macro is recorded into, and its keys so far.
@@ -152,6 +165,21 @@ pub struct Editor {
     pub dead_trees: Vec<u64> = []
     pub opts: Options
     pub maps: Keymaps
+    pub servers: Vec<Lsp> = []
+    pub questions: Vec<Question> = []
+    pub reports: Vec<Report> = []
+    /// Changes a server offered, while a picker shows them.
+    pub actions: Vec<(u64, std.json.Value)> = []
+    pub popup: Option<Popup> = .None
+    pub menu: Option<Menu> = .None
+    pub stops: Option<Stops> = .None
+    /// When to ask for completions, for help on the choice shown and on the call being typed; 0 is never.
+    pub menu_at: u64 = 0
+    pub resolve_at: u64 = 0
+    pub signature_at: u64 = 0
+    /// When a key was last pressed, and what hints were last asked for.
+    pub pressed_ns: u64 = 0
+    pub hinted: (u64, u64, u64)
     /// What a config file bound to keys: commands and `:` lines.
     pub bound: Vec<Vec<str>> = []
 }
@@ -172,11 +200,12 @@ pub fn Editor.new() -> Editor {
         opts: Options { pairs: default_pairs(), shell: ["sh", "-c"] }
         maps: Keymaps.standard()
         syntaxes: Syntaxes.new()
+        hinted: (0, 0, 0)
     }
     let doc = e.add_doc(Text.from_str("\n"))
     let id = e.fresh_id()
     e.panes.view = id
-    e.views.push(View { id, doc, goal_sel: Sel.one(Range.at(0)) })
+    e.views.push(View { id, doc, notes: (0, 0), goal_sel: Sel.one(Range.at(0)) })
     e.set_sel(Sel.one(Range { anchor: 0, head: 1 }))
     e
 }
@@ -251,7 +280,14 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     for v in 0..e.views.len() { if v != e.focus && e.views[v].doc == id { tops.push((v, follow(edits, e.docs[d].text.line_start(e.views[v].top)))) } }
     // The last edit first, so that each is told in terms of the text it meets.
     if e.docs[d].syntax.tree != 0 { for i in 0..edits.len() { let x = tree_edit(e.docs[d].text, edits[edits.len() - 1 - i]); e.docs[d].syntax.edits.push(x) } }
+    if !e.docs[d].served.is_empty() { for i in 0..edits.len() { let x = told(e.docs[d].text, edits[edits.len() - 1 - i]); e.docs[d].told.push(x) } }
     let back = e.docs[d].text.apply(edits)
+    // What stood in text that is gone goes too.
+    if e.docs[d].hints.len() > 0 { let left = e.docs[d].hints.filter { h => !within(edits, h.at, h.at) }; e.docs[d].hints = left }
+    if e.docs[d].diags.len() > 0 { let left = e.docs[d].diags.filter { p => !within(edits, p.from, p.to) }; e.docs[d].diags = left }
+    for i in 0..e.docs[d].diags.len() { let x = e.docs[d].diags[i]; let to = follow(edits, x.to); e.docs[d].diags[i].from = std.num.min(follow(edits, x.from), to); e.docs[d].diags[i].to = to }
+    for i in 0..e.docs[d].hints.len() { e.docs[d].hints[i].at = follow(edits, e.docs[d].hints[i].at) }
+    if e.stops is .Some(s) { if s.doc == id { let q = s.clone(); q.moved(edits); e.stops = .Some(move q) } }
     for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1
     e.docs[d].changed_at = e.tick()
@@ -266,6 +302,12 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
         }
     }
     back
+}
+
+/// Whether an edit removes `from..to`, or removes the text on both sides of that place.
+fn within(edits: [Edit], from: u64, to: u64) -> bool {
+    for x in edits { if x.from < to && x.from <= from && to <= x.to && x.to > from || x.from < from && from == to && to < x.to { return true } }
+    false
 }
 
 /// End the undo step being built.
@@ -313,12 +355,34 @@ pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
         e.press(key)
     }
 }
+/// Help in a box goes away at the next key; Esc does only that, and C-u and C-d scroll it.
+priv fn Editor.popup_key(mut e: Editor, key: Key) -> bool {
+    let .Some(p) = e.popup else { return false }
+    if p.above { return false }
+    let q = p.clone()
+    let ctrl = key.mods == CTRL
+    if ctrl && key.code == 'd' || key.code == KEY_PAGEDOWN { q.top += 5; e.popup = .Some(move q); return true }
+    if ctrl && key.code == 'u' || key.code == KEY_PAGEUP { q.top -= std.num.min(q.top, 5); e.popup = .Some(move q); return true }
+    e.popup = .None
+    key.code == KEY_ESC
+}
 /// Marks the end of a macro among the waiting keys.
 pub const MACRO_END: u32 = 0x1f0000
 
 /// Handle one key.
 pub fn Editor.press(mut e: Editor, key: Key) needs { Ts } {
     e.info = ""
+    e.pressed_ns = e.now_ns
+    if e.popup_key(key) { return }
+    if e.mode == Mode.Insert && e.wait == Wait.Nothing && e.prompt.is_none() && e.keys.is_empty() {
+        if e.menu_key(key) || e.stop_key(key) { return }
+        e.press_through(key)
+        e.after_typing(key)
+        return
+    }
+    e.press_through(key)
+}
+priv fn Editor.press_through(mut e: Editor, key: Key) needs { Ts } {
     if e.wait != Wait.Nothing { e.take_key(key); return }
     if e.prompt.is_some() { e.prompt_key(key); return }
     if e.mode != Mode.Insert && e.keys.is_empty() && key.mods == 0 {

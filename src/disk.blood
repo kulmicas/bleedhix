@@ -199,9 +199,11 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     } catch { std.sys.IoError { kind, .. } => { e.fail("cannot save $to: ${io_message(kind)}"); false } }
     if !done { return false }
     if moved && e.docs[d].lang.is_empty() { let lang = e.language_of(to, e.docs[d].text); e.set_language(d, lang) }
+    if moved { e.close_in_servers(d); e.docs[d].served_as = "" }
     e.docs[d].path = to.clone()
     e.docs[d].stamp = stamp_of(to)
     e.docs[d].saved = e.docs[d].history.at
+    e.saved_in_servers(d)
     e.say("'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B")
     true
 }
