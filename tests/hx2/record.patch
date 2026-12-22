@@ -1,0 +1,123 @@
+diff --git a/hx2/tests/test/helpers.rs b/hx2/tests/test/helpers.rs
+index e27baef..13c2242 100644
+--- a/hx2/tests/test/helpers.rs
++++ b/hx2/tests/test/helpers.rs
+@@ -119,6 +119,7 @@ pub async fn test_key_sequences(
+     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+     let mut rx_stream = UnboundedReceiverStream::new(rx);
+     let num_inputs = inputs.len();
++    let mut record = Recording::start(app);
+ 
+     for (i, (in_keys, test_fn)) in inputs.into_iter().enumerate() {
+         let (view, doc) = current_ref!(app.editor);
+@@ -146,6 +147,8 @@ pub async fn test_key_sequences(
+             );
+         }
+ 
++        record.step(app, in_keys, app_exited);
++
+         // the app should not exit from any test until the last one
+         if i < num_inputs - 1 && app_exited {
+             bail!("application exited before test function could run");
+@@ -162,6 +165,8 @@ pub async fn test_key_sequences(
+         };
+     }
+ 
++    record.finish();
++
+     if !should_exit {
+         for key_event in parse_macro("<esc>:q!<ret>")?.into_iter() {
+             tx.send(Ok(Event::Key(KeyEvent::from(key_event))))?;
+@@ -444,3 +449,92 @@ pub fn reload_file(file: &mut NamedTempFile) -> anyhow::Result<()> {
+     *file.as_file_mut() = f;
+     Ok(())
+ }
++
++
++/// Writes each key sequence, with what hx2 did, to the file named by `BX_RECORD`.
++struct Recording {
++    test: String,
++    start: serde_json::Value,
++    pairs: serde_json::Value,
++    formatter: serde_json::Value,
++    files: Vec<(PathBuf, Option<String>)>,
++    steps: Vec<serde_json::Value>,
++}
++
++fn record_state(app: &Application) -> serde_json::Value {
++    let (view, doc) = current_ref!(app.editor);
++    let selection = doc.selection(view.id);
++    serde_json::json!({
++        "text": doc.text().to_string(),
++        "sel": selection.iter().map(|r| [r.anchor, r.head]).collect::<Vec<_>>(),
++        "primary": selection.primary_index(),
++        "lang": doc.language_name(),
++        "path": doc.path().map(|p| p.to_string_lossy().into_owned()),
++        "mode": format!("{:?}", app.editor.mode),
++        "docs": app.editor.documents().count(),
++        "views": app.editor.tree.views().count(),
++        "modified": doc.is_modified(),
++    })
++}
++
++impl Recording {
++    fn start(app: &Application) -> Self {
++        let files = app
++            .editor
++            .documents()
++            .filter_map(|d| d.path().map(|p| p.to_path_buf()))
++            .map(|p| {
++                let text = std::fs::read_to_string(&p).ok();
++                (p, text)
++            })
++            .collect();
++        Recording {
++            test: std::thread::current().name().unwrap_or("?").to_string(),
++            start: record_state(app),
++            pairs: serde_json::to_value(&app.editor.config().auto_pairs).unwrap(),
++            formatter: doc!(app.editor)
++                .language_config()
++                .map(|l| serde_json::to_value(&l.formatter).unwrap())
++                .unwrap_or_default(),
++            files,
++            steps: Vec::new(),
++        }
++    }
++
++    fn step(&mut self, app: &Application, keys: Option<&str>, exited: bool) {
++        let empty = app.editor.tree.views().count() == 0;
++        let status = app
++            .editor
++            .get_status()
++            .map(|(text, severity)| (text.to_string(), format!("{severity:?}")));
++        self.steps.push(serde_json::json!({
++            "keys": keys,
++            "exited": exited,
++            "status": status,
++            "after": (!exited && !empty).then(|| record_state(app)),
++        }));
++    }
++
++    fn finish(self) {
++        let Ok(path) = std::env::var("BX_RECORD") else { return };
++        let files: Vec<_> = self
++            .files
++            .iter()
++            .map(|(p, before)| {
++                let read_only = std::fs::metadata(p).map(|m| m.permissions().readonly()).unwrap_or(false);
++                serde_json::json!({
++                    "path": p.to_string_lossy(),
++                    "before": before,
++                    "after": std::fs::read_to_string(p).ok(),
++                    "read_only": read_only,
++                })
++            })
++            .collect();
++        let line = serde_json::json!({
++            "test": self.test, "start": self.start, "pairs": self.pairs,
++            "formatter": self.formatter, "steps": self.steps, "files": files,
++        });
++        let mut out = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
++        out.write_all(format!("{line}\n").as_bytes()).unwrap();
++    }
++}
