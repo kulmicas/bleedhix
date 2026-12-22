@@ -1,0 +1,129 @@
+namespace bx
+
+/// Add to a number: decimal, or 0x, 0o and 0b. `_` between digits and leading zeros stay.
+fn add_to_number(s: str, by: i64) -> Option<str> {
+    if s.is_empty() || s.starts_with("_") || s.ends_with("_") { return .None }
+    let base: i64 = if s.starts_with("0x") { 16 } else if s.starts_with("0o") { 8 } else if s.starts_with("0b") { 2 } else { 10 }
+    let minus = base == 10 && s.byte(0) == '-'
+    let from: u64 = if base != 10 { 2 } else if minus { 1 } else { 0 }
+    // Where `_` was, counted from the right.
+    let marks: Vec<u64> = []
+    let n: i64 = 0
+    let digits: u64 = 0
+    let lower: u64 = 0
+    let upper: u64 = 0
+    for i in from..s.len() {
+        let b = s.byte(i)
+        if b == '_' { marks.push(s.len() - 1 - i); continue }
+        let v: i64 = if b >= '0' && b <= '9' { (b - '0').to_i64() } else if b >= 'a' && b <= 'f' { lower += 1; (b - 'a').to_i64() + 10 } else if b >= 'A' && b <= 'F' { upper += 1; (b - 'A').to_i64() + 10 } else { return .None }
+        if v >= base || n > (std.i64.MAX - v) / base { return .None }
+        n = n * base + v
+        digits += 1
+    }
+    if digits == 0 { return .None }
+    let was = if minus { 0 - n } else { n }
+    if by > 0 && was > std.i64.MAX - by || by < 0 && was < std.i64.MIN + 1 - by { return .None }
+    let now = was + by
+    if base != 10 && now < 0 { now = 0 }
+    let left = if now < 0 { 0 - now } else { now }
+    let out = ""
+    while left > 0 || out.is_empty() { let v = (left % base).to_u64(); out = "${(if upper > lower { "0123456789ABCDEF" } else { "0123456789abcdef" })[v..v + 1]}$out"; left /= base }
+    if base != 10 || s.byte(from) == '0' { while out.len() < digits { out = "0$out" } }
+    if !marks.is_empty() {
+        // From the right, `_` where it was; digits beyond the old ones are grouped as the others are.
+        let last = marks[0]
+        let step = if marks.len() > 1 { last - marks[1] } else { last + 1 }
+        let text = ""
+        let p: u64 = 0
+        for k in 0..out.len() {
+            if marks.contains(p) || k >= digits && p > last && (p - last) % step == 0 { text = "_$text"; p += 1 }
+            let i = out.len() - 1 - k
+            text = "${out[i..i + 1]}$text"
+            p += 1
+        }
+        out = text
+    }
+    .Some("${if now < 0 { "-" } else { "" }}${if base == 10 { "" } else { s[0..2].clone() }}$out")
+}
+
+/// Add days to `2024-02-28` or `2024/02/28`, or minutes when a time follows or stands alone.
+fn add_to_date(s: str, by: i64) -> Option<str> {
+    let dated = s.len() >= 10 && (s.byte(4) == '-' || s.byte(4) == '/') && s.byte(7) == s.byte(4)
+    if dated && s.len() > 10 && s.byte(10) != ' ' { return .None }
+    let time = if !dated { s.clone() } else if s.len() > 11 { s[11..s.len()].clone() } else { "" }
+    let timed = !time.is_empty()
+    if timed && !(time.len() == 5 || time.len() == 8 && time.byte(5) == ':') || timed && time.byte(2) != ':' || !timed && !dated { return .None }
+    let days: i64 = 0
+    if dated {
+        let y = number(s[0..4]) ?? { return .None }
+        let m = number(s[5..7]) ?? { return .None }
+        let d = number(s[8..10]) ?? { return .None }
+        if m < 1 || m > 12 || d < 1 || d > days_in(y, m) { return .None }
+        days = days_of(y.to_i64(), m.to_i64(), d.to_i64())
+    }
+    let rest = ""
+    if timed {
+        let h = number(time[0..2]) ?? { return .None }
+        let m = number(time[3..5]) ?? { return .None }
+        if h > 23 || m > 59 { return .None }
+        let all = (h * 60 + m).to_i64() + by
+        let day = if all >= 0 { all / 1440 } else { 0 - (1439 - all) / 1440 }
+        days += day
+        all -= day * 1440
+        rest = "${two(all / 60)}:${two(all % 60)}${time[5..time.len()]}"
+    } else { days += by }
+    if !dated { return .Some(rest) }
+    // The year this day is in, from a first guess below it.
+    let y: i64 = std.num.max(days, 0) / 366
+    while days_of(y + 1, 1, 1) <= days { y += 1 }
+    let m: i64 = 1
+    while m < 12 && days_of(y, m + 1, 1) <= days { m += 1 }
+    let sep = s[4..5].clone()
+    let year = "$y"
+    while year.len() < 4 { year = "0$year" }
+    .Some("$year$sep${two(m)}$sep${two(days - days_of(y, m, 1) + 1)}${if timed { " $rest" } else { "" }}")
+}
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn is_leap(y: u64) -> bool { y % 4 == 0 && y % 100 != 0 || y % 400 == 0 }
+fn days_in(y: u64, m: u64) -> u64 { if m == 2 { if is_leap(y) { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 } }
+/// Days since the start of year 0.
+fn days_of(y: i64, m: i64, d: i64) -> i64 {
+    let n = y * 365 + (y + 3) / 4 - (y + 99) / 100 + (y + 399) / 400 + d - 1
+    for k in 1..m.to_u64() { n += days_in(y.to_u64(), k).to_i64() }
+    n
+}
+
+priv fn add_each(mut e: Editor, sign: i64) {
+    let by = sign * e.times().to_i64()
+    // With register `#` each selection gets one more than the one before.
+    let more = if e.register == '#' { sign } else { 0 }
+    let any = false
+    let texts: Vec<Vec<u8>> = []
+    for r in e.sel().ranges {
+        let old = e.text().bytes.view_range(r.from(), r.to()).to_vec()
+        let s = std.sys.decode_utf8_lossy(old)
+        // A word motion picks up the space beside a number.
+        let body = s.trim().clone()
+        let new = add_to_number(body, by) ?? add_to_date(body, by) ?? ""
+        if new.is_empty() { texts.push(old) } else { texts.push(std.bytes.of_str(s.replace(body, new))); any = true }
+        by += more
+    }
+    if !any { return }
+    replace_each(mut e) { _, i, _ => texts[i].clone() }
+    exit_select_mode(mut e)
+}
+/// Add to the numbers or dates in the selections.
+fn increment(mut e: Editor) { add_each(mut e, 1) }
+/// Subtract from the numbers or dates in the selections.
+fn decrement(mut e: Editor) { add_each(mut e, 0 - 1) }
+
+test "numbers and dates count" {
+    let cases: Vec<(str, i64, str)> = [
+        ("100", 1, "101"), ("100", -1, "99"), ("-1", 1, "0"), ("0", -1, "-1"), ("007", 1, "008"), ("-07", 1, "-06"), ("0xff", 1, "0x100"), ("0x0F", 1, "0x10"), ("0xaF", 1, "0xb0"),
+        ("0b01", 1, "0b10"), ("0o7", 1, "0o10"), ("0x00", -1, "0x00"), ("1_000", 1, "1_001"), ("999_999", 1, "1_000_000"), ("12345_678", 1, "12345_679"), ("9_99", 1, "10_00"), ("0x0000_0001", 1, "0x0000_0002"),
+        ("2020-02-28", 1, "2020-02-29"), ("2021-02-28", 1, "2021-03-01"), ("2021-01-01", -1, "2020-12-31"), ("1980/12/21", 1000, "1983/09/17"), ("1980/12/21", -1000, "1978/03/27"),
+        ("2021-11-24 07:12:23", 1, "2021-11-24 07:13:23"), ("2021-12-31 23:59", 1, "2022-01-01 00:00"), ("23:59", 1, "00:00"), ("00:00:59", -1, "23:59:59"),
+    ]
+    for c in cases { assert (add_to_number(c.0, c.1) ?? add_to_date(c.0, c.1) ?? "") == c.2 }
+    for s in ["", "_1", "1_", "x", "2020-13-01", "2021-02-29", "24:00", "0x"] { assert add_to_number(s, 1).is_none() && add_to_date(s, 1).is_none() }
+}

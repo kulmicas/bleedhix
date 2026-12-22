@@ -43,6 +43,7 @@ priv fn Editor.has_layers(mut e: Editor) -> bool needs { Ts } {
 }
 
 /// A stretch of text without the blanks at its ends, and whether it is a block comment.
+@derive(Copy)
 priv struct Piece { from: u64, to: u64, on: bool }
 
 priv fn pieces(t: Text, parts: [(u64, u64)], b: Block) -> Vec<Piece> {

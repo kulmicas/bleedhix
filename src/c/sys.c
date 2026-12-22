@@ -62,6 +62,8 @@ int bx_spawn(const char *args, size_t len, const char *cwd, size_t cwd_len, int 
 long bx_read(int fd, void *p, size_t n) { long r = read(fd, p, n); return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? -1 : 0; }
 long bx_write(int fd, const void *p, size_t n) { long r = write(fd, p, n); return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? -1 : 0; }
 void bx_close(int fd) { close(fd); }
+// Stop as Ctrl-Z would. A session leader has no shell to come back to.
+void bx_pause(void) { if (getsid(0) != getpid()) kill(0, SIGTSTP); }
 void bx_kill(int pid) { kill(-pid, SIGKILL); }
 // The exit status, 128 + the signal, or -1 while it runs.
 int bx_wait(int pid) {

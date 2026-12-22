@@ -245,7 +245,7 @@ fn ex_sort(mut e: Editor, a: Args) {
     texts.sort_by { a, b => { let o = if fold { lower(a).cmp(lower(b)) } else { a.cmp(b) }; if back { o.reverse() } else { o } } }
     replace_each(mut e) { _, i, _ => texts[i].clone() }
 }
-priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b.clone())) }
+priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b)) }
 
 /// :run-shell-command|sh|! command... - Run a shell command and show what it prints.
 fn ex_sh(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Shell { cmd: a.get(0) }) } }

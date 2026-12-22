@@ -1,0 +1,238 @@
+namespace bx
+
+// What changed since the last commit: the marks beside the text and the keys that go to them.
+
+/// Lines `from..to` took the place of lines `old_from..old_to` of the committed file.
+@derive(Copy, Eq)
+pub struct Change { pub from: u64, pub to: u64, pub old_from: u64, pub old_to: u64 }
+
+/// Texts that differ in more places than this become one change from the first to the last.
+const MOST_STEPS: u64 = 1000
+/// Larger files are compared only once typing pauses.
+const QUICK: u64 = 1_000_000
+
+pub fn changes_between(old: Text, new: Text) -> Vec<Change> {
+    let n = old.line_count()
+    let m = new.line_count()
+    let head: u64 = 0
+    while head < n && head < m && line_eq(old, head, new, head) { head += 1 }
+    let tail: u64 = 0
+    while tail < n - head && tail < m - head && line_eq(old, n - 1 - tail, new, m - 1 - tail) { tail += 1 }
+    let out: Vec<Change> = []
+    let a: Vec<u64> = []
+    let b: Vec<u64> = []
+    for i in head..n - tail { a.push(line_hash(old, i)) }
+    for i in head..m - tail { b.push(line_hash(new, i)) }
+    if a.is_empty() && b.is_empty() { return out }
+    let kept = shared(a, b) ?? { return [Change { from: head, to: m - tail, old_from: head, old_to: n - tail }] }
+    let i: u64 = 0
+    let j: u64 = 0
+    kept.push((a.len(), b.len()))
+    for k in kept {
+        if k.0 > i || k.1 > j { out.push(Change { from: head + j, to: head + k.1, old_from: head + i, old_to: head + k.0 }) }
+        i = k.0 + 1
+        j = k.1 + 1
+    }
+    out
+}
+fn line_eq(a: Text, i: u64, b: Text, j: u64) -> bool { a.bytes.view_range(a.line_start(i), a.line_start(i + 1)) == b.bytes.view_range(b.line_start(j), b.line_start(j + 1)) }
+@overflow(wrap)
+fn line_hash(t: Text, i: u64) -> u64 {
+    let h: u64 = 14695981039346656037
+    for p in t.line_start(i)..t.line_start(i + 1) { h = (h ^ t.byte(p).to_u64()) * 1099511628211 }
+    h
+}
+
+/// The lines two texts share, by Myers' algorithm, or nothing when they differ too much.
+fn shared(a: Vec<u64>, b: Vec<u64>) -> Option<Vec<(u64, u64)>> {
+    let n = a.len().to_i64()
+    let m = b.len().to_i64()
+    let most = std.num.min(a.len() + b.len(), MOST_STEPS).to_i64()
+    let mid = most + 1
+    let far: Vec<i64> = Vec.filled((2 * mid + 1).to_u64(), 0)
+    let trail: Vec<Vec<i64>> = []
+    let d: i64 = 0
+    while d <= most {
+        // Only the part this round reads is kept.
+        trail.push(far.slice((mid - d - 1).to_u64(), (mid + d + 2).to_u64()))
+        let k = 0 - d
+        while k <= d {
+            let x = if k == 0 - d || k != d && far[(mid + k - 1).to_u64()] < far[(mid + k + 1).to_u64()] { far[(mid + k + 1).to_u64()] } else { far[(mid + k - 1).to_u64()] + 1 }
+            while x < n && x - k < m && a[x.to_u64()] == b[(x - k).to_u64()] { x += 1 }
+            far[(mid + k).to_u64()] = x
+            if x >= n && x - k >= m { return .Some(walk_back(trail, n, m)) }
+            k += 2
+        }
+        d += 1
+    }
+    .None
+}
+fn walk_back(trail: Vec<Vec<i64>>, n: i64, m: i64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let x = n
+    let y = m
+    let d = trail.len().to_i64() - 1
+    while d >= 0 {
+        let far = trail[d.to_u64()]
+        let mid = d + 1
+        let k = x - y
+        let from = if k == 0 - d || k != d && far[(mid + k - 1).to_u64()] < far[(mid + k + 1).to_u64()] { k + 1 } else { k - 1 }
+        let px = if d == 0 { 0 } else { far[(mid + from).to_u64()] }
+        let py = if d == 0 { 0 } else { px - from }
+        while x > px && y > py && (d == 0 || x > (if from < k { px + 1 } else { px }) ) { x -= 1; y -= 1; out.push((x.to_u64(), y.to_u64())) }
+        x = px
+        y = py
+        d -= 1
+    }
+    out.reverse()
+    out
+}
+
+/// Bring a document's changes up to date.
+pub fn Editor.find_changes(mut e: Editor, d: u64) {
+    if !e.docs[d].tracked || e.docs[d].compared == e.docs[d].version + 1 { return }
+    if e.docs[d].text.len() > QUICK && e.docs[d].compared > 0 && e.now_ns < e.pressed_ns + 200_000_000 { return }
+    e.docs[d].compared = e.docs[d].version + 1
+    let found = changes_between(e.docs[d].base, e.docs[d].text)
+    e.docs[d].changes = move found
+}
+
+/// Ask git for the committed text of files that were opened or saved.
+pub fn Io.read_bases(mut io: Io, mut e: Editor) -> bool needs { Sys } {
+    for d in 0..e.docs.len() {
+        if e.docs[d].base_asked || e.docs[d].path.is_empty() || io.bases.len() >= 2 { continue }
+        e.docs[d].base_asked = true
+        let dir = std.path.parent(e.docs[d].path) ?? "/"
+        let name = std.path.file_name(e.docs[d].path) ?? ""
+        if Child.start(["git", "show", "HEAD:./$name"], dir, [], false) is .Some(c) { io.bases.push(Base { doc: e.docs[d].id, child: c }) }
+    }
+    let i: u64 = 0
+    let heard = false
+    while i < io.bases.len() {
+        let _ = io.bases[i].child.step()
+        if !io.bases[i].child.is_done() { i += 1; continue }
+        if e.doc_at(io.bases[i].doc) is .Some(d) {
+            e.docs[d].tracked = io.bases[i].child.status == .Some(0)
+            e.docs[d].changes = []
+            e.docs[d].compared = 0
+            if e.docs[d].tracked {
+                let got = io.bases[i].child.got.view_of()
+                let from: u64 = if e.docs[d].bom && got.len() >= 3 { 3 } else { 0 }
+                e.docs[d].base = Text.from_bytes(got[from..got.len()].to_vec())
+            }
+        }
+        take_at(mut io.bases, i)
+        heard = true
+    }
+    heard
+}
+pub struct Base { pub doc: u64, pub child: Child }
+
+priv fn change_range(t: Text, c: Change) -> Range {
+    let from = t.line_start(c.from)
+    Range { anchor: from, head: if c.to > c.from { t.line_start(c.to) } else { t.next(from) } }
+}
+priv fn to_change(mut e: Editor, ahead: bool) {
+    let d = e.here()
+    e.find_changes(d)
+    if !e.docs[d].tracked { e.fail("this file is not in git"); return }
+    let list = e.docs[d].changes.clone()
+    let n = e.times()
+    let extend = extending(e)
+    e.push_jump()
+    e.map_sel { t, r => {
+        let line = t.line_of(r.cursor(t))
+        let hit: Option<u64> = .None
+        for i in 0..list.len() {
+            if ahead && hit.is_none() && list[i].from > line { hit = .Some(std.num.min(i + n - 1, list.len() - 1)) }
+            if !ahead && std.num.max(list[i].to, list[i].from + 1) <= line { hit = .Some(i - std.num.min(i, n - 1)) }
+        }
+        let i = hit ?? { return r }
+        let c = change_range(t, list[i])
+        if extend { Range { anchor: r.anchor, head: if c.head < r.anchor { c.anchor } else { c.head } } } else { c }
+    } }
+}
+/// Go to the next change since the last commit.
+fn goto_next_change(mut e: Editor) { to_change(mut e, true) }
+/// Go to the previous change since the last commit.
+fn goto_prev_change(mut e: Editor) { to_change(mut e, false) }
+priv fn end_change(mut e: Editor, last: bool) {
+    let d = e.here()
+    e.find_changes(d)
+    let n = e.docs[d].changes.len()
+    if n == 0 { return }
+    let c = e.docs[d].changes[if last { n - 1 } else { 0 }]
+    e.push_jump()
+    let r = change_range(e.text(), c)
+    e.set_sel(Sel.one(r))
+}
+/// Go to the first change since the last commit.
+fn goto_first_change(mut e: Editor) { end_change(mut e, false) }
+/// Go to the last change since the last commit.
+fn goto_last_change(mut e: Editor) { end_change(mut e, true) }
+
+/// The change the cursor is in.
+pub fn change_object(e: Editor, r: Range) -> Range {
+    let t = e.text()
+    let line = t.line_of(r.cursor(t))
+    for c in e.docs[e.here()].changes { if c.from <= line && line < std.num.max(c.to, c.from + 1) { return change_range(t, c) } }
+    r
+}
+
+/// :reset-diff-change|diffget|diffg - Put back the committed text of the changes in the selections.
+fn ex_diffget(mut e: Editor, a: Args) {
+    let d = e.here()
+    e.find_changes(d)
+    let edits: Vec<Edit> = []
+    {
+        let t = e.text()
+        let b = e.docs[d].base
+        for c in e.docs[d].changes {
+            let hit = false
+            for r in e.sel().ranges { hit = hit || t.line_of(r.from()) < std.num.max(c.to, c.from + 1) && t.line_of(std.num.max(r.to(), r.from() + 1) - 1) >= c.from }
+            if hit { edits.push(Edit { from: t.line_start(c.from), to: t.line_start(c.to), text: b.bytes.view_range(b.line_start(c.old_from), b.line_start(c.old_to)).to_vec() }) }
+        }
+    }
+    if edits.is_empty() { e.fail("There is no change under any selection"); return }
+    let n = edits.len()
+    e.change(move edits, .None)
+    e.say("Reset $n change${if n == 1 { "" } else { "s" }}")
+}
+
+test "changes are what turns the old text into the new" {
+    // The lines outside the changes are the same, and as many edits as there must be.
+    let cases: Vec<(str, str, u64)> = [("a\nb\nc\n", "a\nb\nc\n", 0), ("a\nb\nc\n", "a\nx\nc\n", 1), ("", "a\n", 1), ("a\nb\nc\nd\ne\n", "b\nc\nx\nd\n", 3), ("a\na\nb\n", "a\nb\na\n", 2), ("a\nb\n", "", 1)]
+    for c in cases {
+        let old = Text.from_str(c.0)
+        let new = Text.from_str(c.1)
+        let found = changes_between(old, new)
+        assert found.len() == c.2
+        assert rebuilt(old, new, found) == c.0
+    }
+    let seed: u64 = 7
+    for round in 0..300 {
+        let a = ""
+        let b = ""
+        for i in 0..40 {
+            seed = (seed * 48271) % 2147483647
+            let l = "${seed % 5}\n"
+            if seed / 5 % 4 > 0 { a.push(l) }
+            if seed / 20 % 4 > 0 { b.push(l) }
+        }
+        let old = Text.from_str(a)
+        let new = Text.from_str(b)
+        assert rebuilt(old, new, changes_between(old, new)) == a
+    }
+}
+/// For the test: the old text, from the new one and the old lines of each change.
+priv fn rebuilt(old: Text, new: Text, found: Vec<Change>) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    for c in found {
+        for b in new.bytes.view_range(new.line_start(at), new.line_start(c.from)) { out.push(b) }
+        for b in old.bytes.view_range(old.line_start(c.old_from), old.line_start(c.old_to)) { out.push(b) }
+        at = c.to
+    }
+    for b in new.bytes.view_range(new.line_start(at), new.len()) { out.push(b) }
+    std.sys.decode_utf8_lossy(out)
+}

@@ -204,6 +204,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     e.docs[d].stamp = stamp_of(to)
     e.docs[d].saved = e.docs[d].history.at
     e.saved_in_servers(d)
+    e.docs[d].base_asked = false
     e.say("'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B")
     true
 }
@@ -215,7 +216,7 @@ pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
     if path.is_empty() { e.fail("this buffer has no file"); return false }
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => { e.fail("cannot read $path: ${io_message(kind)}"); return false } }
     e.checkpoint_doc(d)
-    let fresh = Doc { id: 0, text: Text.from_str(""), history: History.new() }
+    let fresh = Doc { id: 0, base: Text.from_str(""), text: Text.from_str(""), history: History.new() }
     fresh.fill(move bytes)
     e.docs[d].bom = fresh.bom
     e.docs[d].crlf = fresh.crlf

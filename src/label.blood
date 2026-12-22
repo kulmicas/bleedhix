@@ -1,0 +1,124 @@
+namespace bx
+
+/// The words on screen, nearest to the cursor first, each with two letters to type.
+pub struct Labels { pub words: Vec<Range>, pub extend: bool, pub first: Option<u64> = .None }
+
+const LETTERS: u64 = 26
+
+/// Label every word on screen and go to the one whose letters are typed.
+fn goto_word(mut e: Editor) {
+    let t = e.text()
+    let v = e.views[e.focus]
+    let from = t.line_start(v.top)
+    let end = t.line_start(std.num.min(v.top + e.rect_of(e.focus).h, t.line_count()))
+    let at = e.sel().lead().cursor(t)
+    let ahead: Vec<Range> = []
+    let behind: Vec<Range> = []
+    let p = from
+    while p < end {
+        if class_at(t, p) != Class.Word { p = t.next(p); continue }
+        let q = p
+        let n: u64 = 0
+        while q < end && class_at(t, q) == Class.Word { q = t.next(q); n += 1 }
+        // One letter has no room for a label, and the cursor is already in its own word.
+        if n > 1 && p > at { ahead.push(Range { anchor: p, head: q }) }
+        if n > 1 && q <= at { behind.push(Range { anchor: p, head: q }) }
+        p = q
+    }
+    behind.reverse()
+    let words: Vec<Range> = []
+    for i in 0..std.num.max(ahead.len(), behind.len()) {
+        if i < ahead.len() { words.push(ahead[i]) }
+        if i < behind.len() { words.push(behind[i]) }
+    }
+    words.truncate(LETTERS * LETTERS)
+    if words.is_empty() { return }
+    let extend = extending(e)
+    e.labels = .Some(Labels { words: move words, extend })
+}
+
+/// The letters a label shows.
+pub fn label_of(i: u64) -> [u8; 2] { ['a' + (i / LETTERS).to_u8(), 'a' + (i % LETTERS).to_u8()] }
+
+/// Take a letter of a label. Any other key gives up.
+pub fn Editor.label_key(mut e: Editor, key: Key) -> bool {
+    let .Some(l) = std.mem.take(mut e.labels) else { return false }
+    if key.mods != 0 || key.code < 'a' || key.code > 'z' { return true }
+    let k = (key.code - 'a').to_u64()
+    let first = l.first ?? {
+        if k * LETTERS < l.words.len() { l.first = .Some(k); e.labels = .Some(move l) }
+        return true
+    }
+    if first * LETTERS + k >= l.words.len() { return true }
+    let w = l.words[first * LETTERS + k]
+    let old = e.sel().lead()
+    e.push_jump()
+    e.set_sel(Sel.one(if !l.extend { w } else if w.from() < old.from() { Range { anchor: old.to(), head: w.from() } } else { Range { anchor: old.from(), head: w.to() } }))
+    true
+}
+
+/// Go to where the text last changed.
+fn goto_last_modification(mut e: Editor) {
+    let at = e.docs[e.here()].touched ?? { return }
+    let extend = extending(e)
+    e.push_jump()
+    e.map_sel { t, r => r.put_cursor(t, at, extend) }
+}
+
+/// Leave the editor in the background; `fg` brings it back.
+fn suspend(mut e: Editor) { e.suspend = true }
+
+/// Scroll sideways to put the cursor in the middle.
+fn align_view_middle(mut e: Editor) {
+    if e.opts.soft_wrap { return }
+    let v = e.focus
+    let a = e.text_area(v, e.rect_of(v))
+    let t = e.text()
+    let col = column_of(t, e.sel().lead().cursor(t), e.docs[e.here()].tab_width)
+    e.views[v].left = col - std.num.min(col, a.w / 2)
+}
+
+/// :reflow [width] - Wrap the selected lines to a width, keeping what each starts with.
+fn ex_reflow(mut e: Editor, a: Args) {
+    let width = if a.words.is_empty() { e.opts.text_width } else { number(a.get(0)) ?? { e.fail("'reflow': not a width: ${a.get(0)}"); return } }
+    let nl = eol(e)
+    replace_each(mut e) { t, _, r => std.bytes.of_str(reflow(std.sys.decode_utf8_lossy(t.bytes.view_range(r.from(), r.to()).to_vec()), width, nl)) }
+}
+
+fn reflow(text: str, width: u64, nl: str) -> str {
+    let out: Vec<str> = []
+    let words: Vec<str> = []
+    // What the first line and the others of a paragraph start with, such as `/// ` or `- `.
+    let first = ""
+    let next = ""
+    let fresh = true
+    for l in text.lines() {
+        let n: u64 = 0
+        while n < l.len() && " \t-+*>#/;%".contains(l[n..l.floor_char_boundary(n + 1)]) && l.byte(n) < 128 { n += 1 }
+        let start = l[0..n].clone()
+        let body = l[n..l.len()].trim().clone()
+        if body.is_empty() { fill(mut out, mut words, first, next, width); out.push(l.trim_end().clone()); fresh = true; continue }
+        if fresh { first = start.clone(); next = start.clone() } else if words.len() > 0 && next != start { next = start.clone() }
+        fresh = false
+        for w in body.split(" ") { if !w.is_empty() { words.push(w.clone()) } }
+    }
+    fill(mut out, mut words, first, next, width)
+    "${std.text.join(out, nl)}${if text.ends_with("\n") { nl } else { "" }}"
+}
+fn fill(mut out: Vec<str>, mut words: Vec<str>, first: str, next: str, width: u64) {
+    let line = first.clone()
+    let used = false
+    for w in words {
+        if used && cells(line) + 1 + cells(w) > width { out.push(line); line = next.clone(); used = false }
+        if used { line.push(" ") }
+        line.push(w)
+        used = true
+    }
+    if used { out.push(line) }
+    words.clear()
+}
+
+test "reflow keeps comment signs and paragraphs" {
+    assert reflow("// one two three four\n// five\n//\n// six\n", 14, "\n") == "// one two\n// three four\n// five\n//\n// six\n"
+    assert reflow("- one two three", 9, "\n") == "- one two\n- three"
+}

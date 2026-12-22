@@ -361,7 +361,7 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
             "workspace/configuration" => {
                 let parts: Vec<str> = []
                 let config = std.json.Value.parse(e.servers[i].config) catch { std.json.Bad { .. } => std.json.Value.Null }
-                for x in items_of(dig(p, "items")) { let s = str_at(x, "section"); parts.push((if s.is_empty() { config.clone() } else { dig(config, s) }).encode()) }
+                for x in items_of(dig(p, "items")) { let s = str_at(x, "section"); parts.push(if s.is_empty() { config.encode() } else { dig(config, s).encode() }) }
                 "[${std.text.join(parts, ",")}]"
             }
             "workspace/applyEdit" => { let ok = e.apply_workspace_edit(dig(p, "edit"), e.servers[i].utf16); "{\"applied\":$ok}" }

@@ -15,7 +15,8 @@ pub struct Skin {
     pub faint: Look
     /// The chosen entry of a list.
     pub focus: Look
-    pub inlay: Look
+    pub inlay: Look, pub label: Look
+    pub added: Look, pub changed: Look, pub removed: Look
     /// Text with a problem, by severity.
     pub under_error: Look, pub under_warning: Look, pub under_note: Look, pub under_hint: Look
 }
@@ -32,7 +33,8 @@ pub fn Skin.of(move t: Theme) -> Skin {
         menu: t.look("ui.menu"), menu_on: t.look("ui.menu.selected")
         popup: t.look("ui.popup"), info: t.look("ui.popup.info"), window: t.look("ui.window")
         error: t.look("error"), warning: t.look("warning"), note: t.look("info"), hint: t.look("hint")
-        faint: t.look("ui.virtual.whitespace"), focus: t.look("ui.text.focus"), inlay: t.look("ui.virtual.inlay-hint")
+        faint: t.look("ui.virtual.whitespace"), focus: t.look("ui.text.focus"), inlay: t.look("ui.virtual.inlay-hint"), label: t.look("ui.virtual.jump-label")
+        added: t.look("diff.plus"), changed: t.look("diff.delta"), removed: t.look("diff.minus")
         under_error: t.look("diagnostic.error"), under_warning: t.look("diagnostic.warning"), under_note: t.look("diagnostic.info"), under_hint: t.look("diagnostic.hint")
         theme: move t
     }
@@ -58,6 +60,7 @@ fn put_cell(mut g: terminal.Grid, x: u64, y: u64, t: Text, p: u64, next: u64, st
 
 fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
     let d = e.doc_at(e.views[v].doc) ?? { return }
+    e.find_changes(d)
     let focused = v == e.focus
     let a = e.text_area(v, r)
     let w = e.wrap_in(v, a)
@@ -87,6 +90,15 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
     let spans: Vec<(u64, u64, u8)> = []
     for x in e.docs[d].diags { if x.to >= first && x.from <= last { spans.push((x.from, std.num.max(x.to, x.from + 1), x.severity)) } }
     let notes: (u64, u64) = (a.h, 0)
+    // Letters over the first two characters of each word that can be gone to.
+    let labels: Vec<(u64, str)> = []
+    let named = false
+    if focused { if e.labels is .Some(l) { for i in 0..l.words.len() {
+        if l.first is .Some(f) { if i / 26 != f { continue } }
+        let both = label_of(i)
+        labels.push((l.words[i].from(), std.text.from_scalar(both[0].to_u32())))
+        labels.push((t.next(l.words[i].from()), std.text.from_scalar(both[1].to_u32())))
+    } } }
     while y < a.h && line < t.line_count() {
         let rows = wrap_line(t, line, w)
         let end = t.line_end(line)
@@ -101,6 +113,10 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
                 let st = (if line == here && focused { s.number_here.over(s.number.over(s.text)) } else { s.number.over(s.text) })
                 let n = if ghost { "~" } else { "${line + 1}" }
                 put(mut g, a.x - 2 - n.len(), a.y + y, n.len(), n, st)
+                for c in e.docs[d].changes {
+                    if c.from <= line && line < c.to { put(mut g, a.x - 1, a.y + y, 1, "▍", (if c.old_to > c.old_from { s.changed } else { s.added }).over(s.text)) }
+                    else if c.from == c.to && line == c.from { put(mut g, a.x - 1, a.y + y, 1, "▔", s.removed.over(s.text)) }
+                }
                 for m in marks { if m.0 == line { put(mut g, r.x, a.y + y, 1, "●", (s.severity(m.1)).over(s.text)) } }
             }
             if row.pad >= WRAP_MARK { put(mut g, a.x + row.pad - WRAP_MARK, a.y + y, 1, "↪", s.faint.over(s.text)) }
@@ -134,6 +150,8 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) {
                 }
                 if mate == .Some(p) && !marked { st = s.cursor_match.over(st) }
                 let x = row.pad + col - row.col + extra
+                for l in labels { if p == l.0 { if x >= left && x - left < a.w { put(mut g, a.x + x - left, a.y + y, 1, l.1, s.label.over(s.text)) }; named = true } }
+                if named { named = false; col += wide; p = next; continue }
                 if at_end { tail = x + 1; if marked && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(32), st) }; break }
                 if x >= left + a.w { break }
                 if x >= left && x - left + wide <= a.w {

@@ -35,6 +35,15 @@ pub struct Doc {
     /// The servers it is open in, by process number, and the language that chose them.
     pub served: Vec<i64> = []
     pub served_as: str = ""
+    /// The committed text, whether there is one and git was asked, and what differs from it.
+    pub base: Text
+    pub tracked: bool = false
+    pub base_asked: bool = false
+    pub changes: Vec<Change> = []
+    /// The version `changes` is about, plus one.
+    pub compared: u64 = 0
+    /// Where the text last changed.
+    pub touched: Option<u64> = .None
     /// Edits they have not been told of.
     pub told: Vec<Told> = []
     /// Problems and hints, which move with the text.
@@ -104,6 +113,7 @@ pub struct Options {
     /// The least serious problems shown after a line, and under the cursor's line; 0 for none.
     pub end_of_line: u8 = 4
     pub inline_here: u8 = 0
+    pub text_width: u64 = 80
     pub shell: Vec<str>
 }
 
@@ -173,6 +183,16 @@ pub struct Editor {
     pub popup: Option<Popup> = .None
     pub menu: Option<Menu> = .None
     pub stops: Option<Stops> = .None
+    pub labels: Option<Labels> = .None
+    /// The last `]f`-like command, for `A-.`, unless a find came after it.
+    pub last_motion: u32 = NO_CMD
+    /// Set to let the main loop stop the whole program.
+    pub suspend: bool = false
+    /// Set to draw every cell again.
+    pub redraw: bool = false
+    /// The config file, and the themes there are.
+    pub config_path: str = ""
+    pub themes: Vec<str> = []
     /// When to ask for completions, for help on the choice shown and on the call being typed; 0 is never.
     pub menu_at: u64 = 0
     pub resolve_at: u64 = 0
@@ -217,7 +237,7 @@ pub fn Editor.fresh_id(mut e: Editor) -> u64 {
 
 pub fn Editor.add_doc(mut e: Editor, move text: Text) -> u64 {
     let id = e.fresh_id()
-    e.docs.push(Doc { id, text: move text, history: History.new() })
+    e.docs.push(Doc { id, base: Text.from_str(""), text: move text, history: History.new() })
     id
 }
 
@@ -291,6 +311,7 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1
     e.docs[d].changed_at = e.tick()
+    e.docs[d].touched = .Some(follow(edits, edits[edits.len() - 1].from) - edits[edits.len() - 1].text.len())
     for i in 0..e.docs[d].sels.len() {
         e.docs[d].sels[i].1 = e.docs[d].sels[i].1.moved(edits).whole(e.docs[d].text)
     }
@@ -373,7 +394,7 @@ pub const MACRO_END: u32 = 0x1f0000
 pub fn Editor.press(mut e: Editor, key: Key) needs { Ts } {
     e.info = ""
     e.pressed_ns = e.now_ns
-    if e.popup_key(key) { return }
+    if e.popup_key(key) || e.label_key(key) { return }
     if e.mode == Mode.Insert && e.wait == Wait.Nothing && e.prompt.is_none() && e.keys.is_empty() {
         if e.menu_key(key) || e.stop_key(key) { return }
         e.press_through(key)
@@ -396,6 +417,7 @@ priv fn Editor.press_through(mut e: Editor, key: Key) needs { Ts } {
         .Run(cmd) => {
             // `Z` stays: each key after it scrolls until Esc.
             if e.keys[0] == (Key { code: 'Z' }) { e.keys.truncate(1) } else { e.keys.clear() }
+            if cmd < BOUND && repeats(cmd) { e.last_motion = cmd }
             e.run_bound(cmd)
             e.finish_command()
         }
@@ -409,6 +431,9 @@ priv fn Editor.press_through(mut e: Editor, key: Key) needs { Ts } {
         }
     }
 }
+
+/// Commands that `A-.` runs again.
+fn repeats(cmd: u32) -> bool { let n = COMMANDS[cmd.to_u64()].0; (n.starts_with("goto_next_") || n.starts_with("goto_prev_")) && !n.ends_with("_buffer") }
 
 pub fn Editor.finish_command(mut e: Editor) {
     if e.wait != Wait.Nothing || e.prompt.is_some() { return }
@@ -432,6 +457,7 @@ priv fn Editor.take_key(mut e: Editor, key: Key) needs { Ts } {
         .Find { till, back, extend } => {
             let f = Find { key, till, back, extend, count: e.times() }
             e.find = .Some(f)
+            e.last_motion = NO_CMD
             find_char(mut e, f)
         }
         .Replace => replace_with(mut e, key)

@@ -194,7 +194,6 @@ priv fn strip_marks(s: str) -> (str, Vec<(u64, u64, u8)>) {
 /// Code as it looks in a file of its language.
 priv fn Editor.add_code(mut e: Editor, lang: str, text: str, w: u64, mut out: Page) needs { Ts } {
     let paint = e.syntaxes.paint_text(e.langs, lang, text)
-    let base = out.lines.len()
     // Byte offsets of each row, to carry the colours over; long lines break anywhere.
     let at: u64 = 0
     let q: u64 = 0

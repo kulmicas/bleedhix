@@ -37,6 +37,9 @@ pub enum Job {
     /// Run a command for `%sh{..}`, keep what it prints, then try the line again.
     Expand { cmd: str, line: str }
     ChangeDir { path: str }
+    /// Read the config files again.
+    Config
+    Theme { name: str }
     CopyOut { text: Vec<u8> }
     /// Bring the clipboard into register `+`, then run a command by number.
     CopyIn { then: u32 }

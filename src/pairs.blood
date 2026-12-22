@@ -210,6 +210,7 @@ pub fn select_object(mut e: Editor, inner: bool, key: Key) needs { Ts } {
             'T' => tree_object(mut e, r, "test", inner)
             'e' => tree_object(mut e, r, "entry", inner)
             'x' => tree_object(mut e, r, "xml-element", inner)
+            'g' => change_object(e, r)
             'p' => paragraph_object(e.text(), r, inner, n)
             _ => match find_pair(mut e, r, code, n) {
                 .Some((a, b)) => {

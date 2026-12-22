@@ -9,7 +9,7 @@ const LONGEST_LIST: u64 = 500_000
 /// What a picker's entries are being gathered with.
 pub struct Gather { pub round: u64 = 0, pub title: str = "", pub walk: Option<walk.Walk> = .None, pub regex: Option<Regex> = .None, pub git: Option<Child> = .None }
 
-priv fn walk_of(dir: str) -> walk.Walk needs { std.sys.Fs, std.sys.Env } {
+priv fn walk_of(dir: str) -> walk.Walk {
     let o = walk.Options.new([dir.clone()])
     o.gitignore = walk.GitIgnorePolicy.RepoOnly
     walk.Walk.new(o)

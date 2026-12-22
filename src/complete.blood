@@ -30,6 +30,8 @@ pub fn Editor.complete_prompt(mut e: Editor) {
 
 priv fn Editor.choices(e: Editor, usage: str) -> Vec<str> {
     if usage.contains("[language]") { return e.langs.names() }
+    if usage.contains("[option]") { return OPTIONS.to_vec() }
+    if usage.contains("[theme]") { return e.themes.clone() }
     if usage.contains("[ending]") { return ["lf", "crlf"] }
     []
 }

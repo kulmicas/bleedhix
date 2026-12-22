@@ -1,7 +1,7 @@
 namespace bx
 
 /// Programs running for the job at the front of the queue.
-pub struct Io { pub kids: Vec<Child> = [], pub gather: Gather = Gather {} }
+pub struct Io { pub kids: Vec<Child> = [], pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
 /// until they finish, and keys wait behind it.
@@ -49,6 +49,8 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
     let ran = !io.kids.is_empty()
     let job = e.jobs[0].clone()
     match job {
+        .Config => { e.load_config(); if e.status.is_empty() { e.say("Config read again") } }
+        .Theme { name } => { if !e.load_theme(name) { e.fail("cannot use the theme $name"); return .Some(false) } }
         .Open { path, how, line, col } => return .Some(e.open_file(path, how, line, col))
         .Show { path, doc, how, from, to } => {
             if path.is_empty() {

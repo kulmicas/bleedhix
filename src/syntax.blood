@@ -330,6 +330,7 @@ fn Syntaxes.number_of(mut s: Syntaxes, l: Look) -> u32 {
     (s.looks.len() - 1).to_u32()
 }
 
+@derive(Copy)
 priv struct Stroke { from: u32, to: u32, look: u32, depth: u64, rule: u32 }
 
 fn Syntaxes.strokes(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], at: Bit, depth: u64, mut out: Vec<Stroke>) needs { Ts } {

@@ -31,7 +31,7 @@ priv fn words_in(v: toml.Value, key: str) -> Option<Vec<str>> {
     let out: Vec<str> = []
     if v.get_str(key) is .Some(s) { return .Some([s.clone()]) }
     for x in v.get_array(key) ?? { return .None } {
-        if x is .Str { v } { out.push(v.clone()) }
+        if x is .Str { v: word } { out.push(word.clone()) }
         // hx2 also allows `{ glob = "..." }`, of which the last part is the file's name.
         if x.get_str("glob") is .Some(g) { out.push((std.path.file_name(g) ?? g).clone()) }
     }

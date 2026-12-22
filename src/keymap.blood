@@ -195,6 +195,16 @@ ns g,y goto_type_definition
 ns g,r goto_reference
 ns g,i goto_implementation
 ns = format_selections
+ns g,w goto_word
+ns g,. goto_last_modification
+ns C-a increment
+ns C-x decrement
+ns C-z suspend
+ns z,m|Z,m align_view_middle
+ns [,g goto_prev_change
+ns [,G goto_first_change
+ns ],g goto_next_change
+ns ],G goto_last_change
 ns [,d goto_prev_diag
 ns [,D goto_first_diag
 ns ],d goto_next_diag

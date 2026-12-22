@@ -223,8 +223,9 @@ fn find_next_char(mut e: Editor) { wait_find(mut e, false, false) }
 fn find_till_char(mut e: Editor) { wait_find(mut e, true, false) }
 fn find_prev_char(mut e: Editor) { wait_find(mut e, false, true) }
 fn till_prev_char(mut e: Editor) { wait_find(mut e, true, true) }
-fn repeat_last_motion(mut e: Editor) {
+fn repeat_last_motion(mut e: Editor) needs { Ts } {
     let n = e.times()
+    if e.last_motion != NO_CMD { e.count = 1; for _ in 0..n { run_command(mut e, e.last_motion) }; return }
     if e.find is .Some(f) { for _ in 0..n { find_char(mut e, f) } }
 }
 
