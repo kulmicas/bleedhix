@@ -62,3 +62,22 @@ return the parser, regex search, saving and language servers all read the text
 directly, with no copy and no chunk edges to handle. Offsets are 32-bit, so
 the limit is 4 GB. The piece table's cursor numbers use a plain list of
 pieces; a tree would fix them and cost more code than the rope.
+
+## 3. Screen: draw straight onto the `terminal` package
+
+One editor scene (160x50, two splits, gutters, coloured text, status lines, a
+completion popup) drawn three ways. Times run from the keypress reaching the
+program to the finished output bytes, median / p99 of 2,000. No real terminal
+was involved.
+
+| | `terminal` only | `tui` | `tui`, text on a canvas |
+| --- | --- | --- | --- |
+| Type a letter | 34 / 43-64 µs | 86 / 122 µs | 42 / 68-96 µs |
+| Scroll a line | 50 / 64 µs | 104 / 146-179 µs | 58 / 92-97 µs |
+| Bytes sent: type, scroll | 67, 2,325 | 69, 2,351 | 61, 2,350 |
+| Binary | 334 KB | 581 KB (both modes) | |
+| Lines to draw the scene | 57 with its test loop | 88 with both modes and its test loop | |
+
+All three are too fast to feel. The bytes match because `tui` uses the same
+grid and encoder. `tui` adds 12,000 lines of layout, focus and mouse handling
+for an editor whose layout is a tree of splits and one popup.
