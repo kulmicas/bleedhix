@@ -69,8 +69,8 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
-    // Escape codes for the keys that need them and nothing else, as hx2 asks. With more flags a character
-    // typed with Option cannot be told from an Alt key, and Shift alone arrives as a key.
+    // Escape codes for the keys that need them and nothing else, as hx2 asks. With more flags Shift alone
+    // arrives as a key, and a character typed with Shift+Option can look the same as an Alt key.
     if u.modes.kitty != 0 { u.modes.kitty = 5 }
     let io = Io {}
     let buf: Vec<u8> = Vec.filled(TURN, 0)
