@@ -1,4 +1,4 @@
-# Bleedhex design
+# Bleedhix design
 
 Each entry is a decision and the measurement behind it. Unless noted, numbers
 come from an Apple M4 with 16 GB, macOS 27.2, Blood 0.0.19.
@@ -145,7 +145,7 @@ file) must run in slices or on a worker, or it blocks this loop.
   (`tools/commands.py`), so a command, its `:` name and its help cannot drift.
 - **Saving** writes a new file beside the old one and renames it. Symlinks are
   followed. Hard links and folders we may not write are saved in place, with the
-  old text kept in `~/.local/state/bleedhex` until the write is done.
+  old text kept in `~/.local/state/bleedhix` until the write is done.
 - **Undo** keeps edits, not copies. Typing at any number of cursors grows one
   step; before that, undoing 100 letters in a 100 MB file took 200 ms, now 13.
 - **Language servers** run in the same loop. Questions carry a deadline, and an
@@ -157,7 +157,7 @@ file) must run in slices or on a worker, or it blocks this loop.
   Blood cannot embed a file. The program needs no runtime folder.
 - **16 grammars are vendored**: 88 MB of generated C, 5.4 MB compressed in git,
   7 s to compile once.
-- **Config** is hx2's format. `~/.config/bleedhex` is read first, else hx2's
+- **Config** is hx2's format. `~/.config/bleedhix` is read first, else hx2's
   folder. A setting bx does not know is named on screen, not ignored.
 
 ## Where Blood gets in the way

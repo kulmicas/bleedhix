@@ -113,7 +113,7 @@ def rust():
 
 def typescript():
     # The server needs a TypeScript with tsserver; TSSERVER names its lib folder when none is global.
-    config = root / "home/.config/bleedhex/languages.toml"
+    config = root / "home/.config/bleedhix/languages.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     if "TSSERVER" in os.environ:
         config.write_text(f'[language-server.typescript-language-server.config.tsserver]\npath = "{os.environ["TSSERVER"]}"\n')

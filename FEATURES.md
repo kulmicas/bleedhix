@@ -7,7 +7,7 @@ later one removed it.
 **Keep** means same behavior. **Improve** means same job, changed behavior or
 design. **Drop** means it does not come over.
 
-M1 is the first milestone (edit Bleedhex in Bleedhex). M2 is your own features.
+M1 is the first milestone (edit Bleedhix in Bleedhix). M2 is your own features.
 
 ## Embedded terminal
 
@@ -19,7 +19,7 @@ M1 is the first milestone (edit Bleedhex in Bleedhex). M2 is your own features.
 | `Alt-h/j/k/l` move between splits, in and out of terminals | 73f453a | keep | M1 | Works on all splits, so it lands with splits. |
 | `Ctrl-\` menu: h/j/k/l, n, v, s, q, literal `Ctrl-\` | 3a449ba, 73f453a | keep | M2 | macOS terminals often do not send Alt. |
 | Each terminal remembers typing or browsing | 73f453a | keep | M2 | Focus returns to what you were doing. |
-| Scrollback opens as a normal buffer for search and yank | 3a449ba | improve | M2 | hx2 copies the whole scrollback on every switch. Bleedhex copies it once, on `Ctrl-\ n`. |
+| Scrollback opens as a normal buffer for search and yank | 3a449ba | improve | M2 | hx2 copies the whole scrollback on every switch. Bleedhix copies it once, on `Ctrl-\ n`. |
 | Wheel and `Shift-PageUp/Down` scroll; label shows distance | e5f996b | keep | M2 | |
 | Wheel goes to the program when it asked for the mouse | e5f996b, 76e0c2d | keep | M2 | vim, htop and less need it. |
 | Shell closes its split on exit; a one-off command leaves its output | 3a449ba | keep | M2 | |
@@ -35,7 +35,7 @@ M1 is the first milestone (edit Bleedhex in Bleedhex). M2 is your own features.
 | Build runs in a bottom split and focus stays in the code | 37185da | keep | M2 | |
 | Clean, silent builds close their split | 91ca862 | keep | M2 | |
 | Status line: duration, errors, warnings | 8b27e54 | keep | M2 | |
-| Build errors become diagnostics in the files they name | 8b27e54, c885f80 | improve | M2 | hx2 parses only after the build ends. Bleedhex parses while it runs, so the first error shows early. Adds Blood's format. |
+| Build errors become diagnostics in the files they name | 8b27e54, c885f80 | improve | M2 | hx2 parses only after the build ends. Bleedhix parses while it runs, so the first error shows early. Adds Blood's format. |
 | Hide a build error the language server already shows | 8b27e54 | keep | M2 | |
 | `gf` on `path:line:col`; opens beside build output, not over it | 8b27e54 | keep | M1 | Needed for grep output and compiler errors anyway. |
 | `:run` picks a `#!` script, with its opening comment as a summary | 8b27e54 | keep | M2 | |
@@ -50,7 +50,7 @@ M1 is the first milestone (edit Bleedhex in Bleedhex). M2 is your own features.
 | `Esc` in the completion menu | 17d86e5, 724e64a | drop | | The extra `Esc` existed only for a waiting Copilot suggestion. One `Esc` closes the menu and leaves insert mode. |
 | `:lsp-restart` clears old diagnostics | 37185da | keep | M1 | |
 | Newline indentation around half-typed code | 350d8d5 | keep | M1 | This is a parser recovery fix, so it is a test case for experiment 1. |
-| Project config in `.helix/` applies without a global one | 37185da | improve | M1 | Same rule, but the folder is `.bleedhex/`. |
+| Project config in `.helix/` applies without a global one | 37185da | improve | M1 | Same rule, but the folder is `.bleedhix/`. |
 | Inline diagnostics (`[editor.inline-diagnostics]`) | config, not a commit | keep | M1 | From Helix, but your config sets it. |
 
 ## Look and reload
@@ -65,7 +65,7 @@ M1 is the first milestone (edit Bleedhex in Bleedhex). M2 is your own features.
 
 | Feature | Commits | Verdict | When | Reason |
 | --- | --- | --- | --- | --- |
-| Own config, cache and data folders | b85318d | keep | M1 | `~/.config/bleedhex`, `~/.cache/bleedhex`. |
+| Own config, cache and data folders | b85318d | keep | M1 | `~/.config/bleedhix`, `~/.cache/bleedhix`. |
 | `install.sh`, and uninstall | b85318d | improve | M2 | One binary with grammars, queries and theme built in. No runtime folder to copy. |
 | `release.sh` | b85318d, 791826d | drop | | Nothing is published yet. |
 | Grammars fetched and built by a script | 4738a4e | improve | M1 | Grammars are pinned, vendored and linked in. |

@@ -87,7 +87,7 @@ class Run:
         return self.file.read_text() if self.file.exists() else None
 
     def backups(self):
-        return [p for p in (self.home / ".local/state/bleedhex").glob("*.backup")]
+        return [p for p in (self.home / ".local/state/bleedhix").glob("*.backup")]
 
 
 def check(ok, what):

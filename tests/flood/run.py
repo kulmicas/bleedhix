@@ -11,9 +11,9 @@ server = pathlib.Path(__file__).parent.resolve() / "server.py"
 
 def run(name, servers):
     home = pathlib.Path(tempfile.mkdtemp())
-    (home / ".config/bleedhex").mkdir(parents=True)
-    (home / ".config/bleedhex/config.toml").write_text(f"[editor.lsp]\nenable = {servers}\n")
-    (home / ".config/bleedhex/languages.toml").write_text(f'[language-server.clangd]\ncommand = "python3"\nargs = ["{server}"]\n')
+    (home / ".config/bleedhix").mkdir(parents=True)
+    (home / ".config/bleedhix/config.toml").write_text(f"[editor.lsp]\nenable = {servers}\n")
+    (home / ".config/bleedhix/languages.toml").write_text(f'[language-server.clangd]\ncommand = "python3"\nargs = ["{server}"]\n')
     pid, fd = pty.fork()
     if pid == 0:
         os.environ.update(HOME=str(home), TERM="xterm-256color", COLORTERM="truecolor")

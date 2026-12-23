@@ -1,4 +1,4 @@
-// Written by tools/assets.py; do not edit. 298bcf3f511b3c24
+// Written by tools/assets.py; do not edit. cdaff8f34a7c5407
 #include <stdint.h>
 #include <string.h>
 

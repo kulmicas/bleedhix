@@ -1,4 +1,4 @@
-# The languages bx knows. ~/.config/bleedhex/languages.toml uses the same format, which is also
+# The languages bx knows. ~/.config/bleedhix/languages.toml uses the same format, which is also
 # hx2's, and wins where both say something.
 #
 # Besides hx2's fields: `names` are what code fences and other languages call it, `opens` are

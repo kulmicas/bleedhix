@@ -246,7 +246,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
 pub fn project_of(dir: str) -> str needs { Sys } {
     let at = dir.clone()
     loop {
-        for mark in [".git", ".jj", ".bleedhex", ".helix"] { if Sys.facts(std.bytes.of_str(std.path.join(at, mark))) >= 0 { return at } }
+        for mark in [".git", ".jj", ".bleedhix", ".helix"] { if Sys.facts(std.bytes.of_str(std.path.join(at, mark))) >= 0 { return at } }
         let up = std.path.parent(at) ?? { return dir.clone() }
         if up == at || up.is_empty() { return dir.clone() }
         at = up

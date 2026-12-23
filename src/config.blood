@@ -5,7 +5,7 @@ pub const BOUND: u32 = 0x10000
 
 /// Where the config lives. hx2's own folder serves until there is one for bx.
 pub fn Editor.config_dir(e: Editor) -> str needs { std.sys.Fs } {
-    let ours = "${e.home}/.config/bleedhex"
+    let ours = "${e.home}/.config/bleedhix"
     let theirs = "${e.home}/.config/hx2"
     if !is_there(ours) && is_there(theirs) { theirs } else { ours }
 }

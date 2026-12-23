@@ -1,6 +1,6 @@
 # Blood's tree-sitter grammar gives one text two trees
 
-Grammar: anomalyco/tree-sitter-blood 5386830, tree-sitter's own C library, no Bleedhex code.
+Grammar: anomalyco/tree-sitter-blood 5386830, tree-sitter's own C library, no Bleedhix code.
 
 ```blood
 fn f() {

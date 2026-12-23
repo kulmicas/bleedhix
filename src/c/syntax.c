@@ -1,4 +1,4 @@
-// The tree-sitter calls Bleedhex makes. Trees are pointers the editor keeps as numbers; nodes
+// The tree-sitter calls Bleedhix makes. Trees are pointers the editor keeps as numbers; nodes
 // never cross over, only byte ranges do.
 #include <stdbool.h>
 #include <stdint.h>

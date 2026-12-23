@@ -1,4 +1,4 @@
-# Where Bleedhex means to differ from hx2: test | keys | starting text begins with | why.
+# Where Bleedhix means to differ from hx2: test | keys | starting text begins with | why.
 # The test run fails if a line here no longer differs, so the list stays true.
 movement::surround_around_pair | mam | (something) | on an opening bracket, `mam` takes that bracket's pair; hx2 does nothing, though the closing one works
 movement::surround_inside_pair | mim | (something) | as above

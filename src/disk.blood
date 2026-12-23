@@ -251,4 +251,4 @@ pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
 }
 
 /// Where the old text of a file goes while the file is written in place.
-fn Editor.backup_of(e: Editor, path: str) -> str { "${e.home}/.local/state/bleedhex/${std.text.replace(path, "/", "%")}.backup" }
+fn Editor.backup_of(e: Editor, path: str) -> str { "${e.home}/.local/state/bleedhix/${std.text.replace(path, "/", "%")}.backup" }

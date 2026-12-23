@@ -17,5 +17,5 @@ fn go(mut e: E) {
 test "t" { let e = E { run: set }; go(mut e) }
 ```
 
-Effect on Bleedhex: `Editor` holds no function values. Commands are numbers, and a generated
+Effect on Bleedhix: `Editor` holds no function values. Commands are numbers, and a generated
 `match` runs them.
