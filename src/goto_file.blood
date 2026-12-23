@@ -43,7 +43,7 @@ priv fn named_files(e: Editor) -> Vec<str> {
 priv fn open_named(mut e: Editor, how: Where) {
     let names = named_files(e)
     if names.is_empty() { e.fail("no file name here"); return }
-    for n in names { e.jobs.push(Job.Find { name: n.clone(), how }) }
+    for n in names { e.jobs.push([Job.Find { name: n.clone(), how }]) }
 }
 /// Open the file named under the cursor.
 fn goto_file(mut e: Editor) { open_named(mut e, Where.Here) }

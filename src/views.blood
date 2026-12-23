@@ -186,7 +186,7 @@ fn hsplit_new(mut e: Editor) { let d = e.add_doc(Text.from_str("\n")); e.show_in
 /// Split to the right with a new scratch buffer.
 fn vsplit_new(mut e: Editor) { let d = e.add_doc(Text.from_str("\n")); e.show_in(d, Where.Right) }
 /// Close this split.
-fn wclose(mut e: Editor) { let id = e.views[e.focus].id; e.jobs.push(Job.Leave { view: id, force: false }) }
+fn wclose(mut e: Editor) { let id = e.views[e.focus].id; e.jobs.push([Job.Leave { view: id, force: false }]) }
 /// Close every other split.
 fn wonly(mut e: Editor) {
     let keep = e.views[e.focus].id

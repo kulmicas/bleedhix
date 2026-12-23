@@ -55,7 +55,7 @@ pub fn main() -> u8 {
             let (path, line, col) = split_place(files[k])
             if k == 0 && at > 0 { line = at; col = 1 }
             let how = if k == 0 { Where.Here } else { split ?? Where.Here }
-            e.jobs.push(Job.Open { path: e.full_path(path), how, line, col })
+            e.jobs.push([Job.Open { path: e.full_path(path), how, line, col }])
         }
         e.config_path = move config
         e.load_config()

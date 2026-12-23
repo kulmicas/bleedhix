@@ -1,7 +1,8 @@
 namespace bx
 
-/// Programs running for the job at the front of the queue.
-pub struct Io { pub kids: Vec<Child> = [], pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
+/// Programs running for the job at the front of the queue, and what first went wrong since the queue was
+/// empty: later chains must not hide it.
+pub struct Io { pub kids: Vec<Child> = [], pub trouble: str = "", pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
 /// until they finish, and keys wait behind it.
@@ -15,15 +16,21 @@ pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, Ts } {
         let good = io.run_job(mut e)
         if good is .Some(ok) {
             io.kids = []
-            if ok { take_at(mut e.jobs, 0) } else { e.jobs = [] }
+            if ok { take_at(mut e.jobs[0], 0) } else if e.failed && io.trouble.is_empty() { io.trouble = e.status.clone() }
+            if !ok || e.jobs[0].is_empty() { take_at(mut e.jobs, 0) }
         } else if io.kids.is_empty() { return }
     }
+    if !io.trouble.is_empty() { e.fail(std.mem.take(mut io.trouble)) }
 }
 
-/// Stop what the front job is running, and drop the jobs behind it.
-pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
+priv fn Io.stop_kids(mut io: Io) needs { Sys } {
     for i in 0..io.kids.len() { io.kids[i].stop() }
     io.kids = []
+}
+/// Stop what the front job is running, and drop every job.
+pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
+    io.stop_kids()
+    io.trouble = ""
     e.jobs = []
     e.format_question = 0
     e.fail("cancelled")
@@ -47,7 +54,7 @@ priv fn Io.failed(io: Io, mut e: Editor, i: u64) -> bool {
 /// Start or finish the front job: whether it went well, or nothing while its programs run.
 priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs, Sys, Ts } {
     let ran = !io.kids.is_empty()
-    let job = e.jobs[0].clone()
+    let job = e.jobs[0][0].clone()
     match job {
         .Config => { e.load_config(); if e.status.is_empty() { e.say("Config read again") } }
         .Theme { name } => { if !e.load_theme(name) { e.fail("cannot use the theme $name"); return .Some(false) } }
@@ -181,7 +188,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             if !ran {
                 for r in s.ranges {
                     let input: Vec<u8> = if how == Pipe.Before || how == Pipe.After { [] } else { e.text().bytes.view_range(r.from(), r.to()).to_vec() }
-                    if !io.start(e, cmd, move input, false) { io.cancel(mut e); e.fail("cannot start the shell"); return .Some(false) }
+                    if !io.start(e, cmd, move input, false) { io.stop_kids(); e.fail("cannot start the shell"); return .Some(false) }
                 }
                 return .None
             }

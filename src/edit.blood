@@ -248,7 +248,7 @@ pub fn Editor.set_reg(mut e: Editor, reg: u32, move values: Vec<Vec<u8>>) {
         '+' | '*' => {
             let all = std.bytes.Bytes.new()
             for i in 0..values.len() { if i > 0 { all.push_str("\n") }; all.push_bytes(values[i]) }
-            e.jobs.push(Job.CopyOut { text: std.bytes.Bytes.into_vec(move all) })
+            e.jobs.push([Job.CopyOut { text: std.bytes.Bytes.into_vec(move all) }])
             e.regs.insert('+', move values)
         }
         _ => e.regs.insert(if reg == 0 { '"' } else { reg }, move values)
@@ -270,7 +270,7 @@ fn yank_main_selection_to_clipboard(mut e: Editor) {
     e.set_reg('+', [move text])
     exit_select_mode(mut e)
 }
-priv fn with_clipboard(mut e: Editor, name: str) { e.jobs.push(Job.CopyIn { then: find_command(name) ?? NO_CMD }) }
+priv fn with_clipboard(mut e: Editor, name: str) { e.jobs.push([Job.CopyIn { then: find_command(name) ?? NO_CMD }]) }
 /// Paste the clipboard after each selection.
 fn paste_clipboard_after(mut e: Editor) { with_clipboard(mut e, "paste_after") }
 /// Paste the clipboard before each selection.

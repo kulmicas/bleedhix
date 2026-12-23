@@ -1,7 +1,7 @@
 namespace bx
 
-/// Work outside the editor. Jobs run in order, and when one fails the rest are dropped, so
-/// `:wq` is a save and then a goodbye.
+/// Work outside the editor. Jobs run in order, and when one fails the rest of its chain is dropped:
+/// `:wq` is one chain, a save and then a goodbye, and `:wa` is a chain for each file.
 pub enum Job {
     /// Show a file, in this view or a new one, at a place when `line` is set (from 1).
     Open { path: str, how: Where, line: u64, col: u64 }

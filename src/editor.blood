@@ -157,7 +157,8 @@ pub struct Editor {
     pub last_picker: Option<Picker> = .None
     /// Earlier lines of each prompt, by its register.
     pub past: Map<u32, Vec<str>>
-    pub jobs: Vec<Job> = []
+    /// Work for the main loop, in chains: when a job fails, the rest of its chain is dropped.
+    pub jobs: Vec<Vec<Job>> = []
     /// What `%sh{..}` commands printed, while a line waits to run.
     pub outputs: Map<str, str>
     /// Text shown in a box until the next key.
@@ -491,7 +492,7 @@ priv fn Editor.take_key(mut e: Editor, key: Key) needs { Ts } {
         .Replace => replace_with(mut e, key)
         .Register => {
             e.register = key.code
-            if key.code == '+' || key.code == '*' { e.jobs.push(Job.CopyIn { then: NO_CMD }) }
+            if key.code == '+' || key.code == '*' { e.jobs.push([Job.CopyIn { then: NO_CMD }]) }
             return
         }
         .InsertRegister => put_register(mut e, key.code)

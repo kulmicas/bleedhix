@@ -317,8 +317,8 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
             if e.here() != d { return }
             let places = places_in(q.got, e.servers)
             if places.is_empty() { if q.failed.is_empty() { e.fail("No $what found.") }; return }
-            if places.len() == 1 { e.push_jump(); e.jobs.push(Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }); return }
-            e.jobs.push(Job.List { title: "${what}s", places })
+            if places.len() == 1 { e.push_jump(); e.jobs.push([Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }]); return }
+            e.jobs.push([Job.List { title: "${what}s", places }])
         }
         .Hover => {
             let parts: Vec<str> = []
@@ -474,18 +474,20 @@ pub fn edits_in(t: Text, list: std.json.Value, utf16: bool) -> Vec<Edit> {
 /// Change files as a server asks: open ones at once, and others after opening them.
 pub fn Editor.apply_workspace_edit(mut e: Editor, w: std.json.Value, utf16: bool) -> bool {
     let parts: Vec<(str, std.json.Value)> = []
+    let jobs: Vec<Job> = []
     if has(w, "documentChanges") {
         for x in items_of(dig(w, "documentChanges")) {
-            if has(x, "kind") { e.jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")) }) }
+            if has(x, "kind") { jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")) }) }
             else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
         }
     } else if dig(w, "changes") is .Object { keys, values } { for i in 0..keys.len() { parts.push((path_of(keys[i]), values[i].clone())) } }
     for (path, list) in parts {
         let done = false
         // A file made or moved a moment ago is not there yet.
-        if e.jobs.is_empty() { for d in 0..e.docs.len() { if e.docs[d].path == path { let edits = edits_in(e.docs[d].text, list, utf16); e.change_doc(d, edits); e.checkpoint_doc(d); done = true } } }
-        if !done { e.jobs.push(Job.EditFile { path: path.clone(), edits: list.encode(), utf16 }) }
+        if e.jobs.is_empty() && jobs.is_empty() { for d in 0..e.docs.len() { if e.docs[d].path == path { let edits = edits_in(e.docs[d].text, list, utf16); e.change_doc(d, edits); e.checkpoint_doc(d); done = true } } }
+        if !done { jobs.push(Job.EditFile { path: path.clone(), edits: list.encode(), utf16 }) }
     }
+    if !jobs.is_empty() { e.jobs.push(move jobs) }
     true
 }
 
