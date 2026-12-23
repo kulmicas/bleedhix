@@ -241,5 +241,18 @@ target.
 Checks: hx2's keystroke tests with no unlisted difference; 1,296 texts reached
 by random edits, parsed the same as from nothing, and undone to the same bytes;
 Unicode's grapheme tests; five real language servers in tmux (`tests/live.py`);
-74 saves broken at every step, with no text lost (`tests/safety`). All on macOS.
-**Linux is untested.**
+saves broken at every step, with no text lost (`tests/safety`).
+
+## Linux
+
+Ubuntu 26.04, x86-64, glibc 2.43, on a 2-CPU VPS. Cross-compiled on the Mac,
+since the server is too small to build on (`tools/tests_as_program.py` turns
+the tests into one program).
+
+- All 24 tests pass, the 825 keystroke cases among them. 78 broken saves lose
+  nothing. Typing takes 0.40 ms median, 0.81 p99; with the flooding server 2.32
+  and 4.03.
+- It found a bug on both systems: writing to a program that had stopped reading
+  (`|head`, a crashed language server) killed bx with SIGPIPE, unsaved text and
+  all. Now that write fails and bx goes on. `tests/live.py hangup` checks it.
+- **Untested:** arm64, real language servers on Linux, and building there.

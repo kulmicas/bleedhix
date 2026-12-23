@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Edit small projects in the real program with real language servers, and check the screen and the
-saved files. usage: live.py BX [NAME...]   Projects whose server is not installed are skipped."""
+saved files. usage: live.py BX [NAME...]   Projects whose server is not installed are skipped.
+Without names, all of them run side by side."""
 import os, pathlib, re, shutil, subprocess, sys, tempfile, time
 
 bx = os.path.abspath(sys.argv[1])
 only = sys.argv[2:]
 root = pathlib.Path(tempfile.mkdtemp(prefix="bxlive")).resolve()
-tmux = ["tmux", "-L", "bxlive", "-f", "/dev/null"]
+tmux = ["tmux", "-L", f"bxlive{os.getpid()}", "-f", "/dev/null"]
 bad = []
 
 
@@ -150,11 +151,32 @@ def blood():
     see("●")
 
 
-programs = {"python": "pyright-langserver", "rust": "rust-analyzer", "typescript": "typescript-language-server", "go": "gopls", "blood": None}
+def hangup():
+    """Commands and servers that stop reading must not end the editor."""
+    config = root / "home/.config/bleedhix/languages.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text('[language-server.clangd]\ncommand = "sh"\nargs = ["-c", "exec 0<&-; sleep 0.5"]\n')
+    text = "int a;\n" * 200000
+    start("hangup", {"a.c": text}, "a.c")
+    see("clangd stopped")
+    for command in ["true", "head -c 1", "exec 0<&-; sleep 0.2"]:
+        keys("%", "|", "=" + command, "Enter")
+        see("[+]")
+        keys("u")
+        see("[+]", gone=True)
+    keys("g", "g", "i", "=// ", "Escape", ":", "=w", "Enter")
+    see("written")
+    saved("a.c", "// " + text)
+
+
+programs = {"python": "pyright-langserver", "rust": "rust-analyzer", "typescript": "typescript-language-server", "go": "gopls", "blood": "blood", "hangup": None}
+if not only:
+    runs = [subprocess.Popen([sys.executable, __file__, bx, name]) for name in programs]
+    sys.exit(any([r.wait() for r in runs]))
 for name, program in programs.items():
-    if only and name not in only:
+    if name not in only:
         continue
-    if program and not shutil.which(program):
+    if program and not shutil.which(program, path=os.environ["PATH"] + ":" + os.path.expanduser("~/.blood/bin")):
         print(f"{name}: skipped, no {program}")
         continue
     before, begun = len(bad), time.time()

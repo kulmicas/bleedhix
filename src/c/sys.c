@@ -30,6 +30,8 @@ int bx_spawn(const char *args, size_t len, const char *cwd, size_t cwd_len, int 
   for (size_t at = 0; at < len && n < 63; at += strlen(args + at) + 1) argv[n++] = (char *)args + at;
   argv[n] = NULL;
   if (!n || cwd_len >= sizeof dir) return EINVAL;
+  // A child that stops reading must fail our write, not end the editor. Children get the default back.
+  signal(SIGPIPE, SIG_IGN);
   memcpy(dir, cwd, cwd_len); dir[cwd_len] = 0;
   if (pipe(i)) return errno;
   if (pipe(o)) { int e = errno; close(i[0]); close(i[1]); return e; }

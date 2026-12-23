@@ -3,23 +3,26 @@
 
 usage: run.py BX [WORK_DIR]
 
+The kinds of file run side by side. FAIL_LIB names a ready-made fail.c library, for a machine without a compiler.
+
 Each case edits a file in bx under tmux and saves it with one system call going wrong (fail.c).
 After a kill the file must hold the old or the new text whole, or the old text must be whole in
 the backup folder and bx must say so when the file is opened again. After a failed save the file
 must hold the old text, bx must say it failed, and a second save must work once there is room.
 """
-import os, pathlib, shutil, subprocess, sys, tempfile, time
+import multiprocessing, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 bx = os.path.abspath(sys.argv[1])
 here = pathlib.Path(__file__).parent
 work = pathlib.Path(sys.argv[2] if len(sys.argv) > 2 else tempfile.mkdtemp()).resolve() / "safety"
 work.mkdir(parents=True, exist_ok=True)
 mac = sys.platform == "darwin"
-lib = work / ("fail.dylib" if mac else "fail.so")
-subprocess.run(["cc", "-w", "-O1", "-dynamiclib" if mac else "-shared", *([] if mac else ["-fPIC", "-ldl"]), "-o", lib, here / "fail.c"], check=True)
+lib = os.environ.get("FAIL_LIB") or work / ("fail.dylib" if mac else "fail.so")
+if "FAIL_LIB" not in os.environ and __name__ == "__main__":
+    subprocess.run(["cc", "-w", "-O1", "-dynamiclib" if mac else "-shared", *([] if mac else ["-fPIC", "-ldl"]), "-o", lib, here / "fail.c"], check=True)
 OLD = "".join(f"old line {i}\n" for i in range(3000))
 NEW = "new " + OLD
-tmux = ["tmux", "-L", "bxsafety", "-f", "/dev/null"]
+tmux = []
 bad = []
 
 
@@ -96,9 +99,9 @@ def check(ok, what):
         print("BAD ", what, "\n", screen())
 
 
-total = 0
-ends = {}
-for kind in ["plain", "symbolic link", "hard link", "new file"]:
+def broken(kind):
+    """Every step of saving one kind of file, going wrong in every way."""
+    total, ends = 0, {}
     r = Run(kind)
     r.start()
     r.edit_and_save()
@@ -136,29 +139,54 @@ for kind in ["plain", "symbolic link", "hard link", "new file"]:
                 r.keys(":", "w", "Enter")
                 check(wait("written"), f"{name}: could not save later")
                 check(r.now() == r.new(), f"{name}: later save differs")
+    return total, ends
 
-# A file that may not be written, and one another program changed.
-r = Run("plain")
-r.file.chmod(0o444)
-r.start()
-r.edit_and_save()
-check(wait("read only"), "read-only: refused")
-check(r.now() == OLD, "read-only: untouched")
-r.keys(":", "w", "!", "Enter")
-check(wait("written"), "read-only: forced")
-check(r.now() == NEW and r.file.stat().st_mode & 0o777 == 0o444, "read-only: forced text and mode")
-r = Run("plain")
-r.start()
-r.file.write_text("theirs\n")
-r.edit_and_save()
-check(wait("modified by an external process"), "changed elsewhere: refused")
-check(r.now() == "theirs\n", "changed elsewhere: untouched")
-check("[+]" in screen(), "changed elsewhere: ours is still there")
-r.keys(":", "w", "!", "Enter")
-check(wait("written") and r.now() == NEW, "changed elsewhere: forced")
-total += 2
-subprocess.run([*tmux, "kill-server"], capture_output=True)
-print(f"{total} cases, {len(bad)} bad; how they ended: {ends}")
-for b in bad:
-    print("  ", b)
-sys.exit(bool(bad))
+
+def refused(_):
+    # A file that may not be written, and one another program changed.
+    r = Run("plain")
+    r.file.chmod(0o444)
+    r.start()
+    r.edit_and_save()
+    check(wait("read only"), "read-only: refused")
+    check(r.now() == OLD, "read-only: untouched")
+    r.keys(":", "w", "!", "Enter")
+    check(wait("written"), "read-only: forced")
+    check(r.now() == NEW and r.file.stat().st_mode & 0o777 == 0o444, "read-only: forced text and mode")
+    r = Run("plain")
+    r.start()
+    r.file.write_text("theirs\n")
+    r.edit_and_save()
+    check(wait("modified by an external process"), "changed elsewhere: refused")
+    check(r.now() == "theirs\n", "changed elsewhere: untouched")
+    check("[+]" in screen(), "changed elsewhere: ours is still there")
+    r.keys(":", "w", "!", "Enter")
+    check(wait("written") and r.now() == NEW, "changed elsewhere: forced")
+    return 2, {}
+
+
+def part(job):
+    """One part, in a folder and a tmux of its own."""
+    global work, tmux
+    work = work / job.replace(" ", "-")
+    work.mkdir(exist_ok=True)
+    tmux = ["tmux", "-L", "bxsafety-" + job.replace(" ", "-"), "-f", "/dev/null"]
+    try:
+        return *(refused if job == "refused" else broken)(job), bad
+    finally:
+        subprocess.run([*tmux, "kill-server"], capture_output=True)
+
+
+if __name__ == "__main__":
+    jobs = ["plain", "symbolic link", "hard link", "new file", "refused"]
+    total, ends = 0, {}
+    with multiprocessing.get_context("fork").Pool(len(jobs)) as pool:
+        for n, how, wrong in pool.imap(part, jobs, chunksize=1):
+            total += n
+            bad += wrong
+            for k, v in how.items():
+                ends[k] = ends.get(k, 0) + v
+    print(f"{total} cases, {len(bad)} bad; how they ended: {ends}")
+    for b in bad:
+        print("  ", b)
+    sys.exit(bool(bad))
