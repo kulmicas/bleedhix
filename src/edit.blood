@@ -303,8 +303,8 @@ fn replay_macro(mut e: Editor) {
     if values.is_empty() { e.fail("Register [$name] empty"); return }
     let keys = parse_keys(std.sys.decode_utf8_lossy(values[0].clone())) catch { BadKey { text } => { e.fail("Invalid macro: $text"); return } }
     e.replaying.push(reg)
-    e.todo.push(Key { code: MACRO_END })
-    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(keys[keys.len() - 1 - i]) } }
+    e.todo.push(Todo.Played)
+    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(Todo.Press(keys[keys.len() - 1 - i])) } }
 }
 
 fn yank(mut e: Editor) {

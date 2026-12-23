@@ -17,6 +17,7 @@ pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, Ts } {
         if good is .Some(ok) {
             io.kids = []
             if ok { take_at(mut e.jobs[0], 0) } else if e.failed && io.trouble.is_empty() { io.trouble = e.status.clone() }
+            if !ok { e.drop_steps() }
             if !ok || e.jobs[0].is_empty() { take_at(mut e.jobs, 0) }
         } else if io.kids.is_empty() { return }
     }
@@ -32,6 +33,7 @@ pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
     io.stop_kids()
     io.trouble = ""
     e.jobs = []
+    e.drop_steps()
     e.format_question = 0
     e.fail("cancelled")
 }

@@ -158,6 +158,57 @@ def a_directory_among_the_files_stops_none(e):
     assert (e.text("a.txt"), e.text("b.txt")) == ("aaa\n", "Qbbb\n")
 
 
+BOUND = """[keys.normal]
+C-t = ["select_all", ":pipe sleep 0.3; sort", "collapse_selection", "goto_file_start", ":w"]
+C-g = [":w", ":bc!"]
+C-y = [":o b.txt", "insert_at_line_end"]
+C-l = [":pipe sleep 5", ":w c.txt"]
+[keys.insert]
+C-t = [":w", "normal_mode", "goto_line_start"]
+"""
+
+
+@case({"a.txt": "c\nb\na\n"}, ["a.txt"], BOUND)
+def a_bound_keys_steps_wait_for_a_program(e):
+    # Keys typed meanwhile come after all of them.
+    e.send("\x14iZ")
+    e.until(lambda: e.text("a.txt") == "a\nb\nc\n")
+    e.send(ESC, ":w d.txt" + RET)
+    assert (e.text("a.txt"), e.text("d.txt")) == ("a\nb\nc\n", "Za\nb\nc\n")
+
+
+@case(TWO, ["a.txt"], BOUND)
+def a_bound_key_opens_a_file_and_goes_on_there(e):
+    e.send("\x19", "Q", ESC, ":w" + RET)
+    assert (e.text("a.txt"), e.text("b.txt")) == ("aaa\n", "bbbQ\n")
+
+
+@case(TWO, ["a.txt"], BOUND)
+def a_step_that_fails_ends_the_bound_key(e):
+    e.send("iX", ESC)
+    (e.dir / "a.txt").write_text("someone else\n")
+    e.send("\x07", ":w c.txt" + RET)
+    assert e.text("c.txt") == "Xaaa\n"
+
+
+@case(TWO, ["a.txt"], BOUND)
+def Esc_ends_the_bound_key(e):
+    e.send("\x0c", ESC, "iX", ESC, ":w" + RET)
+    assert (e.text("a.txt"), e.text("c.txt")) == ("Xaaa\n", None)
+
+
+@case(TWO, ["a.txt"], BOUND)
+def a_bound_key_leaves_insert_mode_after_a_save(e):
+    e.send("lliX", "\x14", "iY", ESC, ":w b.txt!" + RET, ":w c.txt" + RET)
+    assert (e.text("a.txt"), e.text("c.txt")) == ("aaXa\n", "YaaXa\n")
+
+
+@case(TWO, ["a.txt"], BOUND)
+def a_macro_replays_a_bound_key(e):
+    e.send("Q", "\x19", "Q", ESC, "Q", ":o a.txt" + RET, "q", ":w c.txt" + RET)
+    assert e.text("c.txt") == "bbbQQ\n"
+
+
 # More cases go above this line.
 
 

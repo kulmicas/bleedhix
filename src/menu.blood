@@ -70,7 +70,7 @@ fn completion(mut e: Editor) { e.menu = .None; e.ask_items(true) }
 pub fn Editor.after_typing(mut e: Editor, key: Key) {
     let typed = key.mods == 0 && key.code < KEY_ESC
     let back = key.code == KEY_BACKSPACE
-    if e.mode != Mode.Insert { e.menu = .None; e.menu_at = 0; e.signature_at = 0; if e.popup is .Some(p) { if p.above { e.popup = .None } }; return }
+    if e.mode != Mode.Insert { e.end_typing_help(); return }
     let word = word_before(e)
     if e.menu is .Some(m) {
         if (typed || back) && !word.is_empty() || back && m.asked.is_empty() {
@@ -101,6 +101,8 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
         if showing || call { e.signature_at = e.now_ns + (if call { 5_000_000 } else { 80_000_000 }) }
     }
 }
+/// Put away what only helps with typing.
+pub fn Editor.end_typing_help(mut e: Editor) { e.menu = .None; e.menu_at = 0; e.signature_at = 0; if e.popup is .Some(p) { if p.above { e.popup = .None } } }
 priv fn Editor.drop_items(mut e: Editor) { e.questions.retain { q => !(q.want is .Items { .. } || q.want is .Names { .. }) } }
 
 /// Ask everything that can complete here.

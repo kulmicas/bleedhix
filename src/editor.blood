@@ -101,6 +101,9 @@ pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace,
 @derive(Copy, Eq)
 pub struct Find { pub key: Key, pub till: bool, pub back: bool, pub extend: bool, pub count: u64 }
 
+/// What waits for its turn: a key, the steps left of what a key is bound to, or the end of a macro.
+pub enum Todo { Press(Key), Steps(Vec<str>), Played }
+
 pub struct Options {
     pub auto_pairs: bool = true
     pub pairs: Vec<(u32, u32)>
@@ -176,8 +179,8 @@ pub struct Editor {
     pub formatting: u64 = 0
     /// The question a save waits for: a language server is formatting.
     pub format_question: u64 = 0
-    /// Keys still to handle, the next one last.
-    pub todo: Vec<Key> = []
+    /// What is still to be done, the next thing last.
+    pub todo: Vec<Todo> = []
     /// The register a macro is recorded into, and its keys so far.
     pub recording: Option<u32> = .None
     pub macro: Vec<Key> = []
@@ -393,17 +396,23 @@ pub fn Editor.times(e: Editor) -> u64 { std.num.max(e.count, 1) }
 /// Take a key the user pressed. `run_todo` handles it once nothing before it is unfinished.
 pub fn Editor.type_key(mut e: Editor, key: Key) {
     if e.recording.is_some() && e.todo.is_empty() { e.macro.push(key) }
-    put_at(mut e.todo, 0, key)
+    put_at(mut e.todo, 0, Todo.Press(key))
 }
 
-/// Handle waiting keys until there are none, or one asks for work outside the editor.
+/// Do what waits until nothing does, or something asks for work outside the editor.
 pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
     while e.jobs.is_empty() && !e.quit {
-        let key = e.todo.pop() catch { NotFound { .. } => return }
-        if key.code == MACRO_END { let _ = e.replaying.pop() ?? 0; continue }
-        if e.typing_into() is .Some(i) { e.term_key(i, Press.of(key)) } else { e.press(key) }
+        let next = e.todo.pop() catch { NotFound { .. } => return }
+        match next {
+            .Press(key) => if e.typing_into() is .Some(i) { e.term_key(i, Press.of(key)) } else { e.press(key) }
+            .Steps(steps) => { e.run_steps(steps); if e.mode != Mode.Insert { e.end_typing_help() } }
+            .Played => { let _ = e.replaying.pop() ?? 0 }
+        }
     }
 }
+/// A step that failed takes the ones after it along, as `:bc!` after a `:w` that saved nothing.
+pub fn Editor.drop_steps(mut e: Editor) { if !e.todo.is_empty() && e.todo[e.todo.len() - 1] is .Steps(_) { let _ = e.todo.pop() ?? Todo.Played } }
+
 /// Help in a box goes away at the next key; Esc does only that, and C-u and C-d scroll it.
 priv fn Editor.popup_key(mut e: Editor, key: Key) -> bool {
     let .Some(p) = e.popup else { return false }
@@ -415,8 +424,6 @@ priv fn Editor.popup_key(mut e: Editor, key: Key) -> bool {
     e.popup = .None
     key.code == KEY_ESC
 }
-/// Marks the end of a macro among the waiting keys.
-pub const MACRO_END: u32 = 0x1f0000
 
 /// Handle one key.
 pub fn Editor.press(mut e: Editor, key: Key) needs { Ts } {
@@ -448,7 +455,6 @@ priv fn Editor.press_through(mut e: Editor, key: Key) needs { Ts } {
             if e.keys[0] == (Key { code: 'Z' }) { e.keys.truncate(1) } else { e.keys.clear() }
             if cmd < BOUND && repeats(cmd) { e.last_motion = cmd }
             e.run_bound(cmd)
-            e.finish_command()
         }
         .More => {}
         .Unknown => {
