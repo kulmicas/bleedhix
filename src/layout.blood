@@ -193,7 +193,8 @@ pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
             if down + off >= a.h { top = at.step(t, w, if down >= a.h * 2 { a.h / 2 } else { a.h - 1 - off }, false) }
         }
         let col = column_of(t, cursor, w.tab) + w.within(t.line_start(at.line), cursor + 1)
-        let side = std.num.min(5, w.width / 2)
+        // Less than half the width, or each draw would scroll back what the last one did.
+        let side = std.num.min(5, (w.width - 1) / 2)
         if w.on { left = 0 }
         else if col < left + side { left = col - std.num.min(col, side) }
         else if col + side >= left + w.width { left = col + side + 1 - w.width }
