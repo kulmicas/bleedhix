@@ -106,7 +106,7 @@
 
 ;;; Members, fields, parameters
 (member_expr property: [(identifier) (raw_identifier)] @property)
-; The grammar takes `a.b` for a path or for a member, whichever way it was reached: see tests/blood/two-trees.md.
+; The grammar takes `a.b` for a path or for a member, depending on the edits before.
 (path (path_segment) (path_segment [(identifier) (raw_identifier)] @property))
 (field name: [(identifier) (raw_identifier)] @property)
 (field_initializer name: [(identifier) (raw_identifier)] @property)
