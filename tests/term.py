@@ -4,7 +4,7 @@ they should, and that they end when they should.
 
 usage: term.py BX [WORD...]    WORD runs only the cases whose name holds it
 """
-import concurrent.futures, hashlib, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time
+import concurrent.futures, hashlib, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, time, unicodedata
 
 bx = os.path.abspath(sys.argv[1])
 FILES = {"a.txt": "one\ntwo\n", "b.txt": "bee\n", "deep/c.txt": "sea\n"}
@@ -368,6 +368,22 @@ def killing_bx_ends_the_shell(t):
     t.see("EXIT 137")
     t.dead(t.shell(), *map(int, pids))
     t.same()
+
+
+@case
+def wide_text_stays_inside_its_view(t):
+    """Two-column characters at every offset, in a view of odd width beside a file."""
+    (t.work / "wide.py").write_text("for i in range(300): print(' ' * (i % 3) + '日本🙂한' * 40)\nprint('END', flush=True)\nimport time; time.sleep(60)\n")
+    t.line(":vsplit a.txt")
+    t.terminal("python3 wide.py")
+    t.see("END")
+    for w in (100, 99, 98, 97):
+        t.run("resize-window", "-t", "s", "-x", str(w), "-y", "24")
+        time.sleep(0.25)
+        # The bar between the views is in the same column on every row.
+        rows = [r for r in t.screen().split("\n") if "│" in r]
+        at = {sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in r[: r.index("│")]) for r in rows}
+        if len(rows) < 20 or len(at) != 1: raise Bad(f"at width {w} the views' bar is in columns {at} on {len(rows)} rows")
 
 
 def one(f):
