@@ -164,7 +164,12 @@ def hangup():
         see("[+]")
         keys("u")
         see("[+]", gone=True)
-    keys("g", "g", "i", "=// ", "Escape", ":", "=w", "Enter")
+    keys("g", "g", "i", "=// ")
+    see("INS")
+    # Esc and the next key are one Alt key when they arrive together.
+    keys("Escape")
+    see("INS", gone=True)
+    keys(":", "=w", "Enter")
     see("written")
     saved("a.c", "// " + text)
 
