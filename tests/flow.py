@@ -379,6 +379,32 @@ def formatting_waits_for_the_server(e):
     assert e.text("b.c") == "DONE " + C["a.c"]
 
 
+@case({"a.c": "int a;\n"}, ["a.c"], servers=lambda w: {"one": server()})
+def servers_hear_of_a_moved_file(e):
+    e.wait(0.3)
+    e.send(":mv b.c" + RET, "iZ", ESC)
+    e.wait(0.3)
+    assert e.copies() == {"one": {"b.c": "Zint a;\n"}}
+    e.send(":w c.c" + RET, "iY", ESC)
+    e.wait(0.3)
+    assert e.copies() == {"one": {"c.c": "ZYint a;\n"}}
+    e.send(":mv d.txt" + RET, "iX", ESC, ":w" + RET)
+    e.wait(0.3)
+    assert e.copies() == {"one": {}} and e.text("d.txt") == "ZYXint a;\n"
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": server(answers={RENAME: {"documentChanges": [
+    {"kind": "rename", "oldUri": f"file://{w}/a.c", "newUri": f"file://{w}/b.c"},
+    {"textDocument": {"uri": f"file://{w}/b.c", "version": None}, "edits": [{"range": span(0, 4, 5), "newText": "NEW"}]}]}}, **ALL)})
+def a_server_moves_an_open_file_and_edits_it(e):
+    e.wait(0.3)
+    e.send("llll", " r", "\x15NEW" + RET)
+    e.wait(0.5)
+    e.send(":w" + RET)
+    assert (e.text("a.c"), e.text("b.c")) == (None, "int NEW;\nint b;\n")
+    assert e.copies() == {"one": {"b.c": "int NEW;\nint b;\n"}}
+
+
 # More cases go above this line.
 
 

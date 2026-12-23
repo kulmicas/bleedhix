@@ -138,6 +138,16 @@ pub fn Editor.open_file(mut e: Editor, path: str, how: Where, line: u64, col: u6
     true
 }
 
+/// Give a document another path, with all that follows from it but its language. The file is there already.
+pub fn Editor.set_path(mut e: Editor, d: u64, to: str) needs { std.sys.Fs } {
+    // Servers hear of it under the new name.
+    e.close_in_servers(d)
+    e.docs[d].served_as = ""
+    e.docs[d].path = to.clone()
+    e.docs[d].stamp = stamp_of(to)
+    e.docs[d].base_asked = false
+}
+
 /// Tidy the text the way the options ask before it is saved. Undo brings it back.
 priv fn Editor.tidy(mut e: Editor, d: u64) {
     let edits: Vec<Edit> = []
@@ -210,8 +220,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     let said = "'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B"
     if copy { e.say(said); return true }
     if moved && e.docs[d].lang.is_empty() { let lang = e.language_of(to, e.docs[d].text); e.set_language(d, lang) }
-    if moved { e.close_in_servers(d); e.docs[d].served_as = "" }
-    e.docs[d].path = to.clone()
+    if moved { e.set_path(d, to) }
     e.docs[d].stamp = stamp_of(to)
     e.docs[d].saved = e.docs[d].history.at
     e.saved_in_servers(d)

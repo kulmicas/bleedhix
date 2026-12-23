@@ -134,7 +134,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
                     "create" => if !is_there(path) { std.sys.Fs.write(path, [])? }
                     "rename" => {
                         std.sys.Fs.rename(path, to)?
-                        for d in 0..e.docs.len() { if e.docs[d].path == path { e.close_in_servers(d); e.docs[d].path = to.clone(); e.docs[d].served_as = "" } }
+                        for d in 0..e.docs.len() { if e.docs[d].path == path { e.set_path(d, to) } }
                     }
                     _ => e.fail("$path was not deleted; the language server asked for that")
                 }
@@ -285,8 +285,7 @@ pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     if !from.is_empty() && Sys.facts(std.bytes.of_str(from)) >= 0 {
         std.sys.Fs.rename(from, to) catch { std.sys.IoError { kind, .. } => { e.fail("cannot move $from: ${io_message(kind)}"); return false } }
     }
-    e.docs[d].path = to.clone()
-    e.docs[d].stamp = stamp_of(to)
+    e.set_path(d, to)
     let lang = e.language_of(to, e.docs[d].text)
     e.set_language(d, lang)
     true
