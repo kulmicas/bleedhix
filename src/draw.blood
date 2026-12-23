@@ -10,7 +10,7 @@ pub struct Skin {
     pub sel: Look, pub sel_main: Look
     pub cursor: Look, pub cursor_main: Look, pub cursor_match: Look
     pub menu: Look, pub menu_on: Look
-    pub popup: Look, pub info: Look, pub window: Look
+    pub popup: Look, pub info: Look, pub info_text: Look, pub command_help: Look, pub window: Look
     pub error: Look, pub warning: Look, pub note: Look, pub hint: Look
     pub faint: Look
     /// The chosen entry of a list.
@@ -31,7 +31,7 @@ pub fn Skin.of(move t: Theme) -> Skin {
         sel: t.look("ui.selection"), sel_main: t.look("ui.selection.primary")
         cursor: t.look("ui.cursor"), cursor_main: t.look("ui.cursor.primary"), cursor_match: t.look("ui.cursor.match")
         menu: t.look("ui.menu"), menu_on: t.look("ui.menu.selected")
-        popup: t.look("ui.popup"), info: t.look("ui.popup.info"), window: t.look("ui.window")
+        popup: t.look("ui.popup"), info: t.look("ui.popup.info"), info_text: t.look("ui.text.info"), command_help: t.look("ui.help"), window: t.look("ui.window")
         error: t.look("error"), warning: t.look("warning"), note: t.look("info"), hint: t.look("hint")
         faint: t.look("ui.virtual.whitespace"), focus: t.look("ui.text.focus"), inlay: t.look("ui.virtual.inlay-hint"), label: t.look("ui.virtual.jump-label")
         added: t.look("diff.plus"), changed: t.look("diff.delta"), removed: t.look("diff.minus")
@@ -256,17 +256,36 @@ pub fn Editor.short_path(e: Editor, path: str) -> str {
     path.clone()
 }
 
-/// A box of lines above the bottom line, at the right.
-fn draw_info(mut g: terminal.Grid, s: Skin, area: Rect, lines: Vec<str>) {
-    let h = std.num.min(lines.len(), area.h)
-    if h == 0 || area.w < 8 { return }
-    let w: u64 = 0
+/// Lines in a frame, as large as they need and `room` allows, at its bottom and at its left or right.
+fn draw_framed(mut g: terminal.Grid, room: Rect, right: bool, title: str, lines: Vec<str>, frame: terminal.Style, st: terminal.Style) {
+    if lines.is_empty() || room.h < 3 || room.w < 8 { return }
+    let w = cells(title)
     for l in lines { w = std.num.max(w, cells(l)) }
-    w = std.num.min(w + 2, area.w)
-    let y = area.y + area.h - h
-    let st = s.info.over(s.text)
-    terminal.clear_rect(mut g, terminal.rect(area.x + area.w - w, y, w, h), st)
-    for i in 0..h { put(mut g, area.x + area.w - w + 1, y + i, w - 2, lines[i], st) }
+    w = std.num.min(w + 4, room.w)
+    let h = std.num.min(lines.len() + 2, room.h)
+    let x = if right { room.x + room.w - w } else { room.x }
+    let y = room.y + room.h - h
+    terminal.clear_rect(mut g, terminal.rect(x, y, w, h), frame)
+    terminal.draw_box(mut g, terminal.rect(x, y, w, h), terminal.Border.Single, frame)
+    put(mut g, x + 1, y, w - 2, title, frame)
+    for i in 0..h - 2 { put(mut g, x + 2, y + 1 + i, w - 4, lines[i], st) }
+}
+
+/// What the keys pressed so far, or a command, have to say: above the status line, at the right.
+fn draw_info(mut g: terminal.Grid, s: Skin, area: Rect, title: str, lines: Vec<str>) {
+    let frame = s.info.over(s.text)
+    draw_framed(mut g, Rect { x: area.x, y: area.y, w: area.w, h: area.h - 1 }, true, title, lines, frame, s.info_text.over(frame))
+}
+
+/// The keys that open a menu, and its name.
+const MENUS: [(str, str); 11] = [
+    ("g", "Goto"), ("m", "Match"), ("[", "Left bracket"), ("]", "Right bracket"), ("z", "View"), ("Z", "View"), ("<space>", "Space"),
+    ("<C-w>", "Window"), ("<space>w", "Window"), ("<C-w>n", "New split"), ("<space>wn", "New split"),
+]
+fn menu_name(keys: [Key]) -> str {
+    let shown = show_keys(keys)
+    for m in MENUS { if m.0 == shown { return m.1.clone() } }
+    shown
 }
 
 /// What the keys pressed so far can go on to.
@@ -274,18 +293,22 @@ fn next_keys(e: Editor) -> Vec<str> {
     let out: Vec<str> = []
     let nodes = match e.mode { .Normal => e.maps.normal.view_of(), .Select => e.maps.select.view_of(), .Insert => e.maps.insert.view_of() }
     let found = under(nodes, e.keys) ?? { return out }
-    let texts: Vec<(str, u32)> = []
+    let texts: Vec<(str, u32, str)> = []
     for n in found {
         let same = false
         for i in 0..texts.len() { if n.kids.is_empty() && texts[i].1 == n.cmd { texts[i].0 = "${texts[i].0}, ${n.key.show()}"; same = true } }
-        if !same { texts.push((n.key.show(), if n.kids.is_empty() { n.cmd } else { NO_CMD })) }
+        if same { continue }
+        if n.kids.is_empty() { texts.push((n.key.show(), n.cmd, "")); continue }
+        let keys = e.keys.clone()
+        keys.push(n.key)
+        texts.push((n.key.show(), NO_CMD, menu_name(keys)))
     }
     let w: u64 = 0
     for x in texts { w = std.num.max(w, x.0.len()) }
     for x in texts {
         let gap = ""
         for _ in x.0.len()..w + 2 { gap.push(" ") }
-        out.push("${x.0}$gap${if x.1 == NO_CMD { "..." } else if x.1 >= BOUND { std.text.join(e.bound[(x.1 - BOUND).to_u64()], ", ") } else { command_help(x.1) }}")
+        out.push("${x.0}$gap${if x.1 == NO_CMD { x.2 } else if x.1 >= BOUND { std.text.join(e.bound[(x.1 - BOUND).to_u64()], ", ") } else { command_help(x.1) }}")
     }
     out
 }
@@ -320,8 +343,11 @@ fn draw_prompt(mut g: terminal.Grid, e: Editor, s: Skin, p: Prompt, y: u64, w: u
         let k = i - page * down * across
         put(mut g, k / down * cw + 1, y - down + k % down, cw - 1, p.items[i].text, if p.pick == .Some(i) { s.menu_on.over(st) } else { st })
     }
-    let note = if p.pick is .Some(i) { p.items[i].note } else if n == 1 { p.items[0].note } else { "" }
-    if !note.is_empty() && y > down { let _ = put(mut g, 0, y - down - 1, w, " $note ", s.info.over(s.text)) }
+    // Help for the one chosen, the only one, or the one typed in full.
+    let note = if p.pick is .Some(i) { p.items[i].note.clone() } else if n == 1 { p.items[0].note.clone() } else { "" }
+    if note.is_empty() { let typed = p.text(); for i in p.items { if i.text == typed { note = i.note.clone() } } }
+    let look = s.command_help.over(s.text)
+    if !note.is_empty() { draw_framed(mut g, Rect { x: 0, y: 0, w: std.num.min(w, 90), h: y - down }, false, "", fold_text(note, std.num.min(w, 90) - 4), look, look) }
 }
 
 /// A prompt's line and cursor, in `w` cells.
@@ -374,8 +400,8 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
         }
         if e.menu.clone() is .Some(m) { draw_menu(mut g, mut e, s, m) }
         draw_popup(mut g, mut e, s)
-        if !e.info.is_empty() { draw_info(mut g, s, e.area, e.info.lines()) }
-        else if !e.keys.is_empty() { draw_info(mut g, s, e.area, next_keys(e)) }
+        if !e.info.is_empty() { draw_info(mut g, s, e.area, "", e.info.lines()) }
+        else if !e.keys.is_empty() { draw_info(mut g, s, e.area, menu_name(e.keys), next_keys(e)) }
     }
 }
 
