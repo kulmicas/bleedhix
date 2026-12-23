@@ -69,6 +69,9 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
+    // Escape codes for the keys that need them and nothing else, as hx2 asks. With more flags a character
+    // typed with Option cannot be told from an Alt key, and Shift alone arrives as a key.
+    if u.modes.kitty != 0 { u.modes.kitty = 5 }
     let io = Io {}
     let buf: Vec<u8> = Vec.filled(TURN, 0)
     let frames: u64 = 0
@@ -114,7 +117,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
                 .None => break
                 .Key { code, mods, kind, .. } => {
                     if kind == terminal.KEY_RELEASE { continue }
-                    let key = key_of(code, mods)
+                    let key = key_of(code, mods) ?? { continue }
                     // While a program holds up the editor, Esc gives up on it and keys wait.
                     if key.code == KEY_ESC && (!io.kids.is_empty() || e.format_question > 0) { io.cancel(mut e) } else { e.type_key(key) }
                     typed = true
@@ -165,13 +168,22 @@ const NAMED_KEYS: [(u32, u32); 14] = [
     (terminal.KEY_HOME, KEY_HOME), (terminal.KEY_END, KEY_END),
 ]
 
-fn key_of(code: u32, mods: u8) -> Key {
-    let named = if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 24 { KEY_F0 + 1 + code - terminal.KEY_F1 } else { code }
+/// The keypad's characters from 57399 on, as some terminals name its keys. Its Enter never gets here.
+const KEYPAD: str = "0123456789./*-+\n=,"
+
+/// The key as we name it, or `None` for one that is no key of ours: Command with anything, and the lock,
+/// volume and modifier keys. The kitty protocol numbers the keys without a character 57358 to 57454.
+fn key_of(code: u32, mods: u8) -> Option<Key> {
+    if mods & terminal.MOD_SUPER != 0 { return .None }
+    let named = code
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 { named = KEY_F0 + 1 + code - terminal.KEY_F1 }
+    else if code >= 57399 && code < 57399 + KEYPAD.len().to_u32() { named = KEYPAD.byte((code - 57399).to_u64()).to_u32() }
+    else if code >= 57358 && code <= 57454 { return .None }
     for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours } }
     let m: u8 = 0
     // Shift is part of the character, except on keys that type none.
     if mods & terminal.MOD_SHIFT != 0 && named >= KEY_ESC { m |= SHIFT }
     if mods & terminal.MOD_ALT != 0 { m |= ALT }
     if mods & terminal.MOD_CTRL != 0 { m |= CTRL }
-    Key { code: named, mods: m }
+    .Some(Key { code: named, mods: m })
 }
