@@ -49,11 +49,15 @@ pub struct Question {
     /// Requests still open: the server's id and the request's number.
     pub open: Vec<(u64, u64)> = []
     pub got: Vec<Answer> = []
+    /// When it was asked, on the clock and in the count of changes.
     pub asked: u64
-    pub until: u64
-    /// Why a server could not answer.
+    pub tick: u64
+    /// Why an answer is missing: a server refused, stopped, or took too long.
     pub failed: str = ""
 }
+/// When to stop waiting. What some servers said is not held up for long by the others. With nothing said yet,
+/// only what can go on without gives up that soon: a save, and symbols, which the parser finds too.
+priv fn Question.due(q: Question) -> u64 { if !q.got.is_empty() || q.want is .Format || q.want is .Symbols { q.asked + ANSWER_NS } else { q.asked + ANSWER_NS * 5 } }
 
 pub fn place_of(t: Text, at: u64) -> Place {
     let line = t.line_of(at)
@@ -169,7 +173,7 @@ pub fn Editor.sync(mut e: Editor, d: u64) {
 /// Answers how many were asked; `want` runs when their answers are in.
 pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method: str, params: (Editor, bool) -> str) -> u64 {
     e.sync(d)
-    let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, asked: e.now_ns, until: e.now_ns + ANSWER_NS }
+    let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, asked: e.now_ns, tick: e.tick() }
     for i in e.servers_of(d) {
         if !e.servers[i].can(can) { continue }
         let p = params(e, e.servers[i].utf16())
@@ -185,7 +189,7 @@ pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method:
 pub fn Editor.question_one(mut e: Editor, i: u64, move want: Want, doc: u64, method: str, params: str) {
     let n = e.fresh_id()
     let version = if e.doc_at(doc) is .Some(d) { e.docs[d].version } else { 0 }
-    e.questions.push(Question { id: n, want: move want, doc, version, open: [(e.servers[i].id, n)], asked: e.now_ns, until: e.now_ns + ANSWER_NS * 5 })
+    e.questions.push(Question { id: n, want: move want, doc, version, open: [(e.servers[i].id, n)], asked: e.now_ns, tick: e.tick() })
     e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}")
 }
 const ANSWER_NS: u64 = 2_000_000_000
@@ -287,15 +291,17 @@ pub fn Editor.serve(mut e: Editor) -> bool needs { Sys, Ts } {
         if e.servers[i].child.is_done() {
             let there = e.servers[i].child.status != .Some(127)
             e.lost_server(i)
-            if there { e.fail("language server ${e.servers[i].name} stopped; :lsp-restart starts it again") }
+            if there { e.fail(stopped(e.servers[i].name)) }
             heard = true
         }
     }
     let k: u64 = 0
     while k < e.questions.len() {
-        let late = e.now_ns > e.questions[k].until
+        let late = e.now_ns > e.questions[k].due()
         if e.questions[k].open.is_empty() || late {
             let q = e.questions[k].clone()
+            // A command may take its time: nothing waits for what it answers.
+            if !q.open.is_empty() && q.failed.is_empty() && !(q.want is .Ignore) { if e.server_at(q.open[0].0) is .Some(i) { q.failed = "${e.servers[i].name} took too long to answer" } }
             take_at(mut e.questions, k)
             e.answered(q)
             heard = true
@@ -321,15 +327,19 @@ pub fn Editor.due_in(e: Editor, most: u64) -> u64 {
     let left = most
     let hints = if e.opts.inlay_hints && e.pressed_ns > 0 && e.now_ns < e.pressed_ns + e.opts.idle_ms * 1_000_000 { e.pressed_ns + e.opts.idle_ms * 1_000_000 } else { 0 }
     for at in [e.menu_at, e.resolve_at, e.signature_at, hints] { if at > 0 { left = std.num.min(left, at - std.num.min(at, e.now_ns)) } }
-    for q in e.questions { left = std.num.min(left, q.until - std.num.min(q.until, e.now_ns)) }
+    for q in e.questions { left = std.num.min(left, q.due() - std.num.min(q.due(), e.now_ns)) }
     left
 }
 
+priv fn stopped(name: str) -> str { "language server $name stopped; :lsp-restart starts it again" }
 /// Forget what a server that is gone said and was asked.
 priv fn Editor.lost_server(mut e: Editor, i: u64) {
     e.servers[i].life = .Gone
     let id = e.servers[i].id
-    for q in 0..e.questions.len() { let open = std.mem.take(mut e.questions[q].open); e.questions[q].open = open.filter { o => o.0 != id } }
+    for q in 0..e.questions.len() {
+        let left = e.questions[q].open.filter { o => o.0 != id }
+        if left.len() < e.questions[q].open.len() { e.questions[q].open = move left; e.questions[q].failed = stopped(e.servers[i].name) }
+    }
     e.reports.retain { r => r.server != id }
     for d in 0..e.docs.len() { e.place_reports(d); if e.docs[d].served.contains(id) { e.docs[d].hints = [] } }
 }

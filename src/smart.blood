@@ -306,6 +306,9 @@ priv fn places_in(got: [Answer]) -> Vec<(str, Stretch)> {
     out
 }
 
+/// Say that there is nothing to show, or why a server did not answer.
+priv fn Editor.nothing(mut e: Editor, q: Question, words: str) { e.fail(if q.failed.is_empty() { words } else { q.failed }) }
+
 pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
     // Whoever pressed another key meanwhile has moved on, and a list or a jump would get in the way.
     let sudden = q.want is .Goto { .. } || q.want is .Hover || q.want is .RenameFrom || q.want is .Actions || q.want is .Symbols
@@ -317,14 +320,14 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
         .Goto { what } => {
             if e.here() != d { return }
             let places = places_in(q.got)
-            if places.is_empty() { if q.failed.is_empty() { e.fail("No $what found.") }; return }
+            if places.is_empty() { e.nothing(q, "No $what found."); return }
             if places.len() == 1 { e.push_jump(); e.jobs.push([Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }]); return }
             e.jobs.push([Job.List { title: "${what}s", places }])
         }
         .Hover => {
             let parts: Vec<str> = []
             for g in q.got { let s = help_text(dig(g.value, "contents")); if !s.trim().is_empty() { parts.push(s) } }
-            if parts.is_empty() { e.fail("No hover results available."); return }
+            if parts.is_empty() { e.nothing(q, "No hover results available."); return }
             e.popup = .Some(Popup { text: std.text.join(parts, "\n\n---\n\n") })
         }
         .Signature => { if current || e.mode == Mode.Insert { e.show_signature(q.got) } }
@@ -340,11 +343,11 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
             if q.got.is_empty() { return }
             e.ask(Ask.Rename, text)
         }
-        .Rename { .. } => if !current { e.fail("the text changed while the server worked out the new name; nothing was renamed") } else { for g in q.got { if !g.value.is_null() { let _ = e.apply_workspace_edit(g.value, g.utf16) } } }
+        .Rename { .. } => if e.docs.any({ x => x.changed_at > q.tick }) { e.fail("the text changed while the server worked out the new name; nothing was renamed") } else { for g in q.got { if !g.value.is_null() { let _ = e.apply_workspace_edit(g.value, g.utf16) } } }
         .Actions => {
             let list: Vec<Answer> = []
             for g in q.got { for x in items_of(g.value) { if !has(x, "disabled") { list.push(Answer { server: g.server, utf16: g.utf16, value: x.clone() }) } } }
-            if list.is_empty() { e.fail("No code actions available"); return }
+            if list.is_empty() { e.nothing(q, "No code actions available"); return }
             // Fixes first, and among them the ones the server prefers.
             list.sort_by { a, b => action_rank(a.value).cmp(action_rank(b.value)) }
             let p = Picker.new("actions")

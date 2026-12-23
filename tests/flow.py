@@ -21,6 +21,10 @@ def serve(name, log, how):
     def answer(m):
         what = m["method"]
         time.sleep(how.get("delay", {}).get(what, 0))
+        if what in how.get("dies", []):
+            os._exit(1)
+        if what in how.get("refuses", []):
+            return send({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32000, "message": "refused " + what}})
         send({"jsonrpc": "2.0", "id": m["id"], "result": {"capabilities": how["caps"]} if what == "initialize" else how.get("answers", {}).get(what)})
 
     while True:
@@ -234,8 +238,8 @@ def a_macro_replays_a_bound_key(e):
     assert e.text("c.txt") == "bbbQQ\n"
 
 
-def server(delay={}, answers={}, **caps):
-    return {"caps": {"textDocumentSync": 2, **caps}, "delay": delay, "answers": answers}
+def server(delay={}, answers={}, dies=[], refuses=[], **caps):
+    return {"caps": {"textDocumentSync": 2, **caps}, "delay": delay, "answers": answers, "dies": dies, "refuses": refuses}
 
 
 SLOW = {"initialize": 1}
@@ -277,6 +281,104 @@ def an_action_still_goes_to_its_own_server(e):
     assert pick_again_after_a_restart(e) == [("two", "do-two")]
 
 
+def span(line, a, b):
+    return {"start": {"line": line, "character": a}, "end": {"line": line, "character": b}}
+
+
+GOTO, RENAME, FORMAT, HOVER = ("textDocument/" + x for x in ("definition", "rename", "formatting", "hover"))
+ALL = dict(definitionProvider=True, renameProvider=True, documentFormattingProvider=True, hoverProvider=True)
+
+
+def smart(w, files=["a.c"], **how):
+    """A server that finds things on line 2, renames the name after `int ` to NEW, and formats by adding DONE."""
+    return server(answers={
+        GOTO: {"uri": f"file://{w}/a.c", "range": span(1, 0, 0)},
+        RENAME: {"changes": {f"file://{w}/{f}": [{"range": span(0, 4, 5), "newText": "NEW"}] for f in files}},
+        FORMAT: [{"range": span(0, 0, 0), "newText": "DONE "}],
+        HOVER: {"contents": "about this"},
+    }, **ALL, **how)
+
+
+C = {"a.c": "int a;\nint b;\n"}
+AB = {"a.c": "int a;\n", "b.c": "int a;\n"}
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, delay={GOTO: 3, RENAME: 3})})
+def a_slow_answer_is_still_used(e):
+    e.wait(0.3)
+    e.send("llll", " r", "\x15NEW" + RET)
+    e.wait(3.3)
+    e.send("gd")
+    e.wait(3.3)
+    e.send("iZ", ESC, ":w" + RET)
+    assert e.text("a.c") == "int NEW;\nZint b;\n"
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, delay={GOTO: 60})})
+def no_answer_at_all_is_said(e):
+    e.wait(0.3)
+    e.send("gd")
+    e.shown()
+    e.until(lambda: b"too long" in e.out, 12)
+    assert "one took too long to answer" in e.shown()
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w), "two": smart(w, delay={GOTO: 60})})
+def one_silent_server_does_not_hold_up_another(e):
+    e.wait(0.3)
+    e.send("gd")
+    e.wait(2.4)
+    e.send("iZ", ESC, ":w" + RET)
+    assert e.text("a.c") == "int a;\nZint b;\n"
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, refuses=[HOVER, GOTO])})
+def a_refusal_is_said_as_the_server_put_it(e):
+    e.wait(0.3)
+    for keys, what in (("gd", GOTO), (" k", HOVER)):
+        e.shown()
+        e.send(keys)
+        e.wait(0.3)
+        assert what.split("/")[1] in e.shown()
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, dies=[GOTO])})
+def a_server_that_stops_is_said(e):
+    e.wait(0.3)
+    e.shown()
+    e.send("gd")
+    e.wait(0.5)
+    shown = e.shown()
+    assert "server one stopped" in shown and "No definition" not in shown
+
+
+@case(AB, ["b.c", "a.c"], servers=lambda w: {"one": smart(w, ["a.c", "b.c"], delay={RENAME: 1.5})})
+def a_rename_is_dropped_when_another_file_changed_meanwhile(e):
+    e.wait(0.3)
+    e.send("llll", " r", "\x15NEW" + RET, ":o b.c" + RET, "iQQ", ESC)
+    e.wait(1.6)
+    assert "nothing was renamed" in e.shown()
+    e.send(":wa" + RET)
+    assert (e.text("a.c"), e.text("b.c")) == ("int a;\n", "QQint a;\n")
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, delay={FORMAT: 1})})
+def Esc_cancels_formatting(e):
+    e.wait(0.3)
+    e.send(":format" + RET, ESC)
+    e.wait(1.3)
+    e.send(":w b.c" + RET)
+    assert "cancelled" in e.shown() and e.text("b.c") == C["a.c"]
+
+
+@case(C, ["a.c"], servers=lambda w: {"one": smart(w, delay={FORMAT: 1})})
+def formatting_waits_for_the_server(e):
+    e.wait(0.3)
+    e.send(":format" + RET, ":w b.c" + RET)
+    e.until(lambda: e.text("b.c"))
+    assert e.text("b.c") == "DONE " + C["a.c"]
+
+
 # More cases go above this line.
 
 
@@ -299,7 +401,7 @@ if sys.argv[1] == "--serve":
 BX = os.path.abspath(sys.argv[1])
 names = [n for n in CASES if len(sys.argv) < 3 or sys.argv[2] in n]
 bad = 0
-with concurrent.futures.ThreadPoolExecutor(6) as pool:
+with concurrent.futures.ThreadPoolExecutor(8) as pool:
     for name, why in zip(names, pool.map(run, names)):
         bad += why is not None
         print(f"{'BAD ' if why else 'ok  '} {name}{': ' + why if why else ''}")

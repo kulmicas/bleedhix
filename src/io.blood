@@ -34,6 +34,9 @@ pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
     io.trouble = ""
     e.jobs = []
     e.drop_steps()
+    // An answer that still comes must not change the text.
+    let id = e.format_question
+    e.questions.retain { q => q.id != id }
     e.format_question = 0
     e.fail("cancelled")
 }
