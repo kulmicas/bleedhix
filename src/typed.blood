@@ -99,13 +99,14 @@ fn ex_lsp_stop(mut e: Editor, a: Args) { e.jobs.push([Job.EndServers { names: a.
 fn ex_lsp_command(mut e: Editor, a: Args) {
     let p = Picker.new("server commands")
     p.show_file = false
-    let found: Vec<(u64, std.json.Value)> = []
-    for i in e.servers_of(e.here()) { for c in items_of(dig(e.servers[i].caps, "executeCommandProvider.commands")) {
+    let found: Vec<Answer> = []
+    for i in e.servers_of(e.here()) { for c in items_of(e.servers[i].offers("executeCommandProvider.commands")) {
         let name = c.as_str() ?? ""
-        let x = std.json.Value.parse("{\"command\":${quote(name)}}") catch { std.json.Bad { .. } => continue }
-        if name == a.get(0) { e.actions = [(i, x)]; e.run_action(0); return }
+        let value = std.json.Value.parse("{\"command\":${quote(name)}}") catch { std.json.Bad { .. } => continue }
+        let x = Answer { server: e.servers[i].id, utf16: e.servers[i].utf16(), value }
+        if name == a.get(0) { e.actions = [x]; e.run_action(0); return }
         p.add(name, Go.Act { i: found.len() })
-        found.push((i, x))
+        found.push(move x)
     } }
     if found.is_empty() { e.fail("no language server here has commands"); return }
     e.actions = move found

@@ -98,7 +98,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             for i in ends { if names.is_empty() || names.contains(e.servers[i].name) { e.stop_server(i) } }
             // Documents choose their servers anew.
             if again {
-                e.servers.retain { s => !s.died }
+                e.servers.retain { s => !s.is_gone() }
                 for d in 0..e.docs.len() { if e.servers_of(d).len() < e.docs[d].served.len() { e.docs[d].served_as = "" } }
             }
         }

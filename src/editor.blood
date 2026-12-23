@@ -34,8 +34,8 @@ pub struct Doc {
     /// When it was last shown and last changed, in `Editor.ticks`.
     pub seen: u64 = 0
     pub changed_at: u64 = 0
-    /// The servers it is open in, by process number, and the language that chose them.
-    pub served: Vec<i64> = []
+    /// The ids of its servers, and the language that chose them.
+    pub served: Vec<u64> = []
     pub served_as: str = ""
     /// The committed text, whether there is one and git was asked, and what differs from it.
     pub base: Text
@@ -197,7 +197,7 @@ pub struct Editor {
     pub questions: Vec<Question> = []
     pub reports: Vec<Report> = []
     /// Changes a server offered, while a picker shows them.
-    pub actions: Vec<(u64, std.json.Value)> = []
+    pub actions: Vec<Answer> = []
     pub popup: Option<Popup> = .None
     pub menu: Option<Menu> = .None
     pub stops: Option<Stops> = .None

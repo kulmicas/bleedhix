@@ -114,7 +114,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         }
         for c in io.kids { used = c.watch(mut fds, used) }
         for b in io.bases { used = b.child.watch(mut fds, used) }
-        for l in e.servers { if !l.died { used = l.child.watch(mut fds, used) } }
+        for l in e.servers { if !l.is_gone() { used = l.child.watch(mut fds, used) } }
         let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { ((FRAME_NS - std.num.min(e.now_ns - drawn, FRAME_NS)) / 1_000_000 + 1).to_i32() } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
         if watch { nap = std.num.min(nap, 10) }
         let due = u.wait_deadline(0)

@@ -96,6 +96,31 @@ class Editor:
         lines = [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
         return [x for x in lines if not methods or x[1] in methods]
 
+    def copies(self, whole=(), utf8=()):
+        """Each server's copy of every open file, made from what it was told and read as that server would."""
+        out = {}
+        for name, method, p in self.told():
+            if method == "initialize":
+                out[name] = {}
+            elif method in ("textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"):
+                file = p["textDocument"]["uri"].split("/")[-1]
+                if method.endswith("didClose"):
+                    del out[name][file]
+                elif method.endswith("didOpen"):
+                    out[name][file] = p["textDocument"]["text"]
+                for c in p.get("contentChanges", []):
+                    assert ("range" in c) != (name in whole), f"{name} was told {c}"
+                    enc, unit = ("utf-8", 1) if name in utf8 else ("utf-16-le", 2)
+                    old = out[name].get(file, "")
+
+                    def at(place):
+                        line = old.split("\n")[place["line"]]
+                        before = line.encode(enc)[:place["character"] * unit].decode(enc, "replace")
+                        return sum(len(x) + 1 for x in old.split("\n")[:place["line"]]) + len(before)
+
+                    out[name][file] = old[:at(c["range"]["start"])] + c["text"] + old[at(c["range"]["end"]):] if "range" in c else c["text"]
+        return out
+
     def close(self):
         try:
             os.kill(self.pid, 9)
@@ -207,6 +232,49 @@ def a_bound_key_leaves_insert_mode_after_a_save(e):
 def a_macro_replays_a_bound_key(e):
     e.send("Q", "\x19", "Q", ESC, "Q", ":o a.txt" + RET, "q", ":w c.txt" + RET)
     assert e.text("c.txt") == "bbbQQ\n"
+
+
+def server(delay={}, answers={}, **caps):
+    return {"caps": {"textDocumentSync": 2, **caps}, "delay": delay, "answers": answers}
+
+
+SLOW = {"initialize": 1}
+
+
+@case({"a.c": "// ééé\n"}, ["a.c"], servers=lambda w: {"quick": server(), "whole": server(SLOW, textDocumentSync=1), "bytes": server(SLOW, positionEncoding="utf-8")})
+def servers_that_start_slowly_have_the_text_right(e):
+    e.send("Ax", ESC)
+    e.wait(1.3)
+    e.send("Ay", ESC)
+    e.wait(0.3)
+    assert e.copies(whole=["whole"], utf8=["bytes"]) == dict.fromkeys(["quick", "whole", "bytes"], {"a.c": "// éééxy\n"})
+
+
+def fixer(n, offers):
+    return server(answers={"textDocument/codeAction": [{"title": "fix by " + n, "command": "do-" + n}] if offers else []}, codeActionProvider=True, executeCommandProvider={"commands": ["do-" + n]})
+
+
+def pick_again_after_a_restart(e):
+    e.wait(0.3)
+    e.send(" a")
+    e.until(lambda: b"fix by" in e.out)
+    e.send(ESC, ":lsp-restart one" + RET)
+    e.until(lambda: len(e.told("initialized")) == 3)
+    e.shown()
+    e.send(" '", RET)
+    e.wait(0.3)
+    return [(n, p["command"]) for n, _, p in e.told("workspace/executeCommand")]
+
+
+@case({"a.c": "int a;\n"}, ["a.c"], servers=lambda w: {"one": fixer("one", True), "two": fixer("two", False)})
+def an_action_goes_to_no_other_server(e):
+    assert pick_again_after_a_restart(e) == []
+    assert "is gone" in e.shown()
+
+
+@case({"a.c": "int a;\n"}, ["a.c"], servers=lambda w: {"one": fixer("one", False), "two": fixer("two", True)})
+def an_action_still_goes_to_its_own_server(e):
+    assert pick_again_after_a_restart(e) == [("two", "do-two")]
 
 
 # More cases go above this line.

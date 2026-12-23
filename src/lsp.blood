@@ -5,22 +5,32 @@ namespace bx
 
 /// A language server. Commands add to its input; only the main loop moves bytes.
 pub struct Lsp {
+    /// What everything else knows it by. A server started again is another one.
+    pub id: u64
     pub name: str
     pub root: str
     pub child: Child
-    /// Whether it has answered `initialize`; until then messages wait in `held`.
-    pub ready: bool = false
-    pub held: Vec<str> = []
-    pub caps: std.json.Value = std.json.Value.Null
-    pub utf16: bool = true
-    /// Whether it takes whole files rather than edits.
-    pub whole: bool = false
+    pub life: Life = .Starting
     /// The JSON config from `languages.toml`.
     pub config: str = "{}"
     /// Work it reports, by token.
     pub work: Map<str, str>
-    pub died: bool = false
 }
+
+/// Until a server has answered `initialize`, nobody knows how it counts or what it takes, so it is told nothing.
+pub enum Life { Starting, Ready(Terms), Gone }
+/// What a server offers, whether it counts columns in UTF-16 units, and whether it takes whole files rather than edits.
+pub struct Terms { pub caps: std.json.Value, pub utf16: bool, pub whole: bool }
+
+pub fn Lsp.is_ready(s: Lsp) -> bool { s.life is .Ready(_) }
+pub fn Lsp.is_gone(s: Lsp) -> bool { s.life is .Gone }
+pub fn Lsp.utf16(s: Lsp) -> bool { if s.life is .Ready(t) { t.utf16 } else { true } }
+/// What it says about something it may offer, such as `hoverProvider`, or null.
+pub fn Lsp.offers(s: Lsp, what: str) -> std.json.Value { if s.life is .Ready(t) { dig(t.caps, what) } else { std.json.Value.Null } }
+pub fn Lsp.can(s: Lsp, what: str) -> bool { let c = s.offers(what); !c.is_null() && c.as_bool() != .Some(false) }
+
+/// What a server answered, with all it takes to read that later.
+pub struct Answer { pub server: u64, pub utf16: bool, pub value: std.json.Value }
 
 /// A place as servers count: line, and column in bytes and in UTF-16 units.
 @derive(Copy, Eq)
@@ -36,9 +46,9 @@ pub struct Question {
     pub want: Want
     pub doc: u64
     pub version: u64
-    /// Requests still open: the server's index and the request's number.
+    /// Requests still open: the server's id and the request's number.
     pub open: Vec<(u64, u64)> = []
-    pub got: Vec<(u64, std.json.Value)> = []
+    pub got: Vec<Answer> = []
     pub asked: u64
     pub until: u64
     /// Why a server could not answer.
@@ -112,14 +122,7 @@ priv fn unhex(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a
 priv fn Lsp.post(mut s: Lsp, body: str) {
     s.child.input.append_cloned(std.bytes.of_str("Content-Length: ${body.len()}\r\n\r\n$body"))
 }
-pub fn Lsp.send(mut s: Lsp, body: str) { if s.died { return }; if s.ready { s.post(body) } else { s.held.push(body.clone()) } }
-pub fn Lsp.notify(mut s: Lsp, method: str, params: str) { s.send("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}") }
-
-/// Whether a server offers something, such as `hoverProvider`.
-pub fn Lsp.can(s: Lsp, what: str) -> bool {
-    let c = dig(s.caps, what)
-    s.ready && !s.died && !c.is_null() && c.as_bool() != .Some(false)
-}
+pub fn Lsp.notify(mut s: Lsp, method: str, params: str) { if s.is_ready() { s.post("{\"jsonrpc\":\"2.0\",\"method\":\"$method\",\"params\":$params}") } }
 
 const CLIENT: str = "{\"general\":{\"positionEncodings\":[\"utf-8\",\"utf-16\"]},\"window\":{\"workDoneProgress\":true,\"showMessage\":{}},\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceFolders\":true,\"didChangeConfiguration\":{},\"symbol\":{},\"executeCommand\":{},\"workspaceEdit\":{\"documentChanges\":true,\"resourceOperations\":[\"create\",\"rename\",\"delete\"]}},\"textDocument\":{\"synchronization\":{\"didSave\":true},\"publishDiagnostics\":{\"versionSupport\":true},\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},\"definition\":{\"linkSupport\":true},\"declaration\":{\"linkSupport\":true},\"typeDefinition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},\"references\":{},\"documentHighlight\":{},\"formatting\":{},\"rangeFormatting\":{},\"rename\":{\"prepareSupport\":true},\"inlayHint\":{},\"documentSymbol\":{\"hierarchicalDocumentSymbolSupport\":true},\"codeAction\":{\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":[\"\",\"quickfix\",\"refactor\",\"refactor.extract\",\"refactor.inline\",\"refactor.rewrite\",\"source\",\"source.organizeImports\"]}},\"isPreferredSupport\":true,\"disabledSupport\":true,\"dataSupport\":true,\"resolveSupport\":{\"properties\":[\"edit\",\"command\"]}},\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"markdown\"],\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":SNIPPETS,\"documentationFormat\":[\"markdown\"],\"insertReplaceSupport\":true,\"deprecatedSupport\":true,\"labelDetailsSupport\":true,\"resolveSupport\":{\"properties\":[\"documentation\",\"detail\",\"additionalTextEdits\"]}},\"completionList\":{\"itemDefaults\":[\"editRange\",\"insertTextFormat\"]}}}}"
 
@@ -129,10 +132,15 @@ pub fn Doc.named(d: Doc) -> str { "{\"uri\":${quote(uri_of(d.path))}}" }
 pub fn at_json(p: Place, utf16: bool) -> str { "{\"line\":${p.line},\"character\":${if utf16 { p.unit } else { p.byte }}}" }
 pub fn span_json(t: Text, from: u64, to: u64, utf16: bool) -> str { "{\"start\":${at_json(place_of(t, from), utf16)},\"end\":${at_json(place_of(t, to), utf16)}}" }
 
-/// The servers a document is open in, as places in `Editor.servers`.
+/// A server that still runs, as a place in `Editor.servers`.
+pub fn Editor.server_at(e: Editor, id: u64) -> Option<u64> {
+    for i in 0..e.servers.len() { if e.servers[i].id == id && !e.servers[i].is_gone() { return .Some(i) } }
+    .None
+}
+/// The servers of a document, as places in `Editor.servers`. It is open in those that are ready.
 pub fn Editor.servers_of(e: Editor, d: u64) -> Vec<u64> {
     let out: Vec<u64> = []
-    for i in 0..e.servers.len() { if !e.servers[i].died && e.docs[d].served.contains(e.servers[i].child.pid.to_i64()) { out.push(i) } }
+    for id in e.docs[d].served { if e.server_at(id) is .Some(i) { out.push(i) } }
     out
 }
 
@@ -143,8 +151,8 @@ pub fn Editor.sync(mut e: Editor, d: u64) {
     let all = ""
     for i in e.servers_of(d) {
         let parts = ""
-        let wide = e.servers[i].utf16
-        if e.servers[i].whole {
+        let (wide, whole) = match e.servers[i].life { .Ready(t) => (t.utf16, t.whole), _ => continue }
+        if whole {
             if all.is_empty() { all = quote(std.sys.decode_utf8_lossy(e.docs[d].text.bytes.view_of().to_vec())) }
             parts = "{\"text\":$all}"
         } else {
@@ -164,10 +172,10 @@ pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method:
     let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, asked: e.now_ns, until: e.now_ns + ANSWER_NS }
     for i in e.servers_of(d) {
         if !e.servers[i].can(can) { continue }
-        let p = params(e, e.servers[i].utf16)
+        let p = params(e, e.servers[i].utf16())
         let n = e.fresh_id()
-        q.open.push((i, n))
-        e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$p}")
+        q.open.push((e.servers[i].id, n))
+        e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$p}")
     }
     let n = q.open.len()
     if n > 0 { e.questions.push(move q) }
@@ -177,8 +185,8 @@ pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method:
 pub fn Editor.question_one(mut e: Editor, i: u64, move want: Want, doc: u64, method: str, params: str) {
     let n = e.fresh_id()
     let version = if e.doc_at(doc) is .Some(d) { e.docs[d].version } else { 0 }
-    e.questions.push(Question { id: n, want: move want, doc, version, open: [(i, n)], asked: e.now_ns, until: e.now_ns + ANSWER_NS * 5 })
-    e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}")
+    e.questions.push(Question { id: n, want: move want, doc, version, open: [(e.servers[i].id, n)], asked: e.now_ns, until: e.now_ns + ANSWER_NS * 5 })
+    e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}")
 }
 const ANSWER_NS: u64 = 2_000_000_000
 
@@ -197,18 +205,23 @@ pub fn Editor.start_servers(mut e: Editor) needs { Sys } {
         let root = root_for(e.docs[d].path, e.root, e.langs.all[i].roots)
         for name in e.langs.all[i].servers.clone() {
             let k = e.server_for(name, root) ?? { continue }
-            e.docs[d].served.push(e.servers[k].child.pid.to_i64())
-            let text = std.sys.decode_utf8_lossy(e.docs[d].text.bytes.view_of().to_vec())
-            let kind = match e.docs[d].lang { "tsx" => "typescriptreact", "jsx" => "javascriptreact", "bash" => "shellscript", _ => e.docs[d].lang.clone() }
-            e.servers[k].notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":${quote(uri_of(e.docs[d].path))},\"languageId\":\"$kind\",\"version\":${e.docs[d].version},\"text\":${quote(text)}}}")
+            e.docs[d].served.push(e.servers[k].id)
+            e.open_in_server(d, k)
         }
         e.place_reports(d)
     }
 }
+/// Give a server a document as it is now. One that is not ready gets it when it is.
+priv fn Editor.open_in_server(mut e: Editor, d: u64, i: u64) {
+    if !e.servers[i].is_ready() { return }
+    let text = std.sys.decode_utf8_lossy(e.docs[d].text.bytes.view_of().to_vec())
+    let kind = match e.docs[d].lang { "tsx" => "typescriptreact", "jsx" => "javascriptreact", "bash" => "shellscript", _ => e.docs[d].lang.clone() }
+    e.servers[i].notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":${quote(uri_of(e.docs[d].path))},\"languageId\":\"$kind\",\"version\":${e.docs[d].version},\"text\":${quote(text)}}}")
+}
 
 /// A running server by name for a project, started if need be.
 priv fn Editor.server_for(mut e: Editor, name: str, root: str) -> Option<u64> needs { Sys } {
-    for i in 0..e.servers.len() { if e.servers[i].name == name && e.servers[i].root == root { return if e.servers[i].died { .None } else { .Some(i) } } }
+    for i in 0..e.servers.len() { if e.servers[i].name == name && e.servers[i].root == root { return if e.servers[i].is_gone() { .None } else { .Some(i) } } }
     let how: Option<Server> = .None
     for s in e.langs.servers { if s.name == name { how = .Some(s.clone()) } }
     let .Some(s) = how else { return .None }
@@ -218,7 +231,7 @@ priv fn Editor.server_for(mut e: Editor, name: str, root: str) -> Option<u64> ne
     for a in s.args { args.push(a.clone()) }
     let child = Child.start(args, root, [], false) ?? { return .None }
     child.stay = true
-    let l = Lsp { name: name.clone(), root: root.clone(), child: move child, work: Map.new(), config: if s.config.is_empty() { "{}" } else { s.config } }
+    let l = Lsp { id: e.fresh_id(), name: name.clone(), root: root.clone(), child: move child, work: Map.new(), config: if s.config.is_empty() { "{}" } else { s.config } }
     let caps = CLIENT.replace("SNIPPETS", if e.opts.snippets { "true" } else { "false" })
     let folder = "{\"uri\":${quote(uri_of(root))},\"name\":${quote(std.path.file_name(root) ?? root)}}"
     // The number 0 is kept for this one.
@@ -258,7 +271,7 @@ pub fn Editor.serve(mut e: Editor) -> bool needs { Sys, Ts } {
     e.ask_when_due()
     let heard = false
     for i in 0..e.servers.len() {
-        if e.servers[i].died { continue }
+        if e.servers[i].is_gone() { continue }
         let _ = e.servers[i].child.step()
         // What servers print to stderr is their log, not ours.
         e.servers[i].child.errors.clear()
@@ -314,12 +327,11 @@ pub fn Editor.due_in(e: Editor, most: u64) -> u64 {
 
 /// Forget what a server that is gone said and was asked.
 priv fn Editor.lost_server(mut e: Editor, i: u64) {
-    e.servers[i].died = true
-    for q in 0..e.questions.len() { let left: Vec<(u64, u64)> = []; for o in e.questions[q].open { if o.0 != i { left.push(o) } }; e.questions[q].open = move left }
-    let name = e.servers[i].name.clone()
-    let root = "${e.servers[i].root}/"
-    e.reports.retain { r => r.server != name || !r.path.starts_with(root) }
-    for d in 0..e.docs.len() { e.place_reports(d); if e.docs[d].served.contains(e.servers[i].child.pid.to_i64()) { e.docs[d].hints = [] } }
+    e.servers[i].life = .Gone
+    let id = e.servers[i].id
+    for q in 0..e.questions.len() { let open = std.mem.take(mut e.questions[q].open); e.questions[q].open = open.filter { o => o.0 != id } }
+    e.reports.retain { r => r.server != id }
+    for d in 0..e.docs.len() { e.place_reports(d); if e.docs[d].served.contains(id) { e.docs[d].hints = [] } }
 }
 
 /// Where the next whole message is, looking from `at`.
@@ -344,7 +356,7 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
     let method = str_at(v, "method")
     if method.is_empty() {
         let n = num_at(v, "id")
-        if !e.servers[i].ready && n == 0 {
+        if e.servers[i].life is .Starting && n == 0 {
             if has(v, "error") {
                 e.stop_server(i)
                 e.fail("${e.servers[i].name}: ${str_at(v, "error.message").replace("\n", " ")}")
@@ -355,7 +367,7 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
             for o in 0..e.questions[q].open.len() {
                 if e.questions[q].open[o].1 != n { continue }
                 take_at(mut e.questions[q].open, o)
-                if has(v, "error") { e.questions[q].failed = str_at(v, "error.message") } else { e.questions[q].got.push((i, dig(v, "result"))) }
+                if has(v, "error") { e.questions[q].failed = str_at(v, "error.message") } else { let (server, utf16) = (e.servers[i].id, e.servers[i].utf16()); e.questions[q].got.push(Answer { server, utf16, value: dig(v, "result") }) }
                 return
             }
         }
@@ -371,15 +383,15 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
                 for x in items_of(dig(p, "items")) { let s = str_at(x, "section"); parts.push(if s.is_empty() { config.encode() } else { dig(config, s).encode() }) }
                 "[${std.text.join(parts, ",")}]"
             }
-            "workspace/applyEdit" => { let ok = e.apply_workspace_edit(dig(p, "edit"), e.servers[i].utf16); "{\"applied\":$ok}" }
+            "workspace/applyEdit" => { let ok = e.apply_workspace_edit(dig(p, "edit"), e.servers[i].utf16()); "{\"applied\":$ok}" }
             "workspace/workspaceFolders" => "[{\"uri\":${quote(uri_of(e.servers[i].root))},\"name\":\"root\"}]"
             _ => "null"
         }
-        e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
+        e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}")
         return
     }
     match method {
-        "textDocument/publishDiagnostics" => e.report(path_of(str_at(p, "uri")), e.servers[i].name.clone(), i, dig(p, "diagnostics"))
+        "textDocument/publishDiagnostics" => e.report(path_of(str_at(p, "uri")), i, dig(p, "diagnostics"))
         "window/showMessage" => if e.opts.lsp_messages { let text = "${e.servers[i].name}: ${str_at(p, "message").replace("\n", " ")}"; if num_at(p, "type") == 1 { e.fail(text) } else { e.say(text) } }
         "$$/progress" => {
             let token = (dig(p, "token")).encode()
@@ -395,14 +407,15 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
 }
 
 priv fn Editor.server_ready(mut e: Editor, i: u64, caps: std.json.Value) {
-    e.servers[i].utf16 = str_at(caps, "positionEncoding") != "utf-8"
+    let id = e.servers[i].id
+    // Edits the other servers are still to hear of are in the text this one gets.
+    for d in 0..e.docs.len() { e.sync(d) }
     let sync = dig(caps, "textDocumentSync")
-    e.servers[i].whole = (if sync.is_number() { sync.as_u64() ?? 1 } else { num_at(sync, "change") }) == 1
-    e.servers[i].caps = caps.clone()
-    e.servers[i].ready = true
+    let whole = (if sync.is_number() { sync.as_u64() ?? 1 } else { num_at(sync, "change") }) == 1
+    e.servers[i].life = .Ready(Terms { utf16: str_at(caps, "positionEncoding") != "utf-8", whole, caps: caps.clone() })
     e.servers[i].notify("initialized", "{}")
     if e.servers[i].config != "{}" { let c = e.servers[i].config.clone(); e.servers[i].notify("workspace/didChangeConfiguration", "{\"settings\":$c}") }
-    for m in std.mem.take(mut e.servers[i].held) { e.servers[i].post(m) }
+    for d in 0..e.docs.len() { if e.docs[d].served.contains(id) { e.open_in_server(d, i) } }
     e.hinted = (0, 0, 0)
 }
 
@@ -411,7 +424,7 @@ pub fn Editor.stop_servers(mut e: Editor) needs { Sys } {
     for i in 0..e.servers.len() { e.stop_server(i) }
 }
 pub fn Editor.stop_server(mut e: Editor, i: u64) needs { Sys } {
-    if !e.servers[i].died {
+    if !e.servers[i].is_gone() {
         e.servers[i].post("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}")
         e.servers[i].post("{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")
         let _ = e.servers[i].child.step()
@@ -424,7 +437,7 @@ pub fn Editor.stop_server(mut e: Editor, i: u64) needs { Sys } {
 pub fn Editor.busy_with(e: Editor) -> str {
     let out: Vec<str> = []
     for i in e.servers_of(e.here()) {
-        if !e.servers[i].ready { out.push("${e.servers[i].name} is starting") }
+        if !e.servers[i].is_ready() { out.push("${e.servers[i].name} is starting") }
         for k in e.servers[i].work.keys_view() { out.push("${e.servers[i].name}: ${e.servers[i].work.lookup(k) ?? ""}") }
     }
     std.text.join(out, "  ")

@@ -15,7 +15,7 @@ pub struct Choice {
     /// Bytes it replaces before and after where completion was asked for.
     pub before: u64
     pub after: u64 = 0
-    /// Its server's index, or `NO_SERVER`, and that server's own words for it.
+    /// Its server's id, or `NO_SERVER`, and that server's own words for it.
     pub server: u64 = NO_SERVER
     pub raw: std.json.Value = std.json.Value.Null
     /// Edits elsewhere that come with it, such as an import.
@@ -80,14 +80,14 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
             if q.hits.is_empty() { e.menu = .None } else {
                 let again = q.partial.clone()
                 e.menu = .Some(move q)
-                for i in again { e.ask_server(i, false) }
+                for id in again { if e.server_at(id) is .Some(i) { e.ask_server(i, false) } }
             }
         } else { e.menu = .None }
     }
     let d = e.here()
     if typed && e.menu.is_none() && e.opts.auto_complete {
         let trigger = key.code == '/'
-        for i in e.servers_of(d) { if ends_with_any(e, dig(e.servers[i].caps, "completionProvider.triggerCharacters")).is_some() { trigger = true } }
+        for i in e.servers_of(d) { if ends_with_any(e, e.servers[i].offers("completionProvider.triggerCharacters")).is_some() { trigger = true } }
         let waiting = e.questions.any { q => q.want is .Items { .. } || q.want is .Names { .. } }
         if trigger { e.menu_at = e.now_ns + 5_000_000; e.drop_items() }
         else if characters(Text.from_str(word), 0, word.len()) >= e.opts.complete_after { if e.menu_at == 0 && !waiting { e.menu_at = e.now_ns + e.opts.complete_ms * 1_000_000 } }
@@ -97,7 +97,7 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
     if e.opts.signatures {
         let showing = if e.popup is .Some(p) { p.above } else { false }
         let call = false
-        if typed { for i in e.servers_of(d) { call = call || ends_with_any(e, dig(e.servers[i].caps, "signatureHelpProvider.triggerCharacters")).is_some() } }
+        if typed { for i in e.servers_of(d) { call = call || ends_with_any(e, e.servers[i].offers("signatureHelpProvider.triggerCharacters")).is_some() } }
         if showing || call { e.signature_at = e.now_ns + (if call { 5_000_000 } else { 80_000_000 }) }
     }
 }
@@ -127,9 +127,9 @@ priv fn Editor.ask_server(mut e: Editor, i: u64, asked: bool) {
         return
     }
     e.sync(d)
-    let c = ends_with_any(e, dig(e.servers[i].caps, "completionProvider.triggerCharacters"))
+    let c = ends_with_any(e, e.servers[i].offers("completionProvider.triggerCharacters"))
     let how = if c is .Some(s) && !asked { "{\"triggerKind\":2,\"triggerCharacter\":${quote(s)}}" } else { "{\"triggerKind\":1}" }
-    let p = here_json(e, e.servers[i].utf16)
+    let p = here_json(e, e.servers[i].utf16())
     let id = e.docs[d].id
     e.question_one(i, Want.Items { word: word_before(e) }, id, "textDocument/completion", "${p[0..p.len() - 1]},\"context\":$how}")
 }
@@ -156,7 +156,7 @@ priv fn Editor.own_choices(mut e: Editor, asked: bool) -> Vec<Choice> {
     }
     let word = word_before(e)
     let n = characters(Text.from_str(word), 0, word.len())
-    let served = e.servers_of(e.here()).any { i => !e.servers[i].ready || e.servers[i].can("completionProvider") }
+    let served = e.servers_of(e.here()).any { i => !e.servers[i].is_ready() || e.servers[i].can("completionProvider") }
     if n == 0 || n < LONG_WORD && !asked && served { return out }
     let seen: Set<str> = Set.new()
     let _ = seen.insert(word.clone())
@@ -178,10 +178,11 @@ priv fn Editor.own_choices(mut e: Editor, asked: bool) -> Vec<Choice> {
 }
 
 /// Take a server's completions.
-pub fn Editor.take_items(mut e: Editor, d: u64, word: str, i: u64, v: std.json.Value) {
+pub fn Editor.take_items(mut e: Editor, d: u64, word: str, g: Answer) {
     if e.mode != Mode.Insert || e.here() != d { return }
+    let v = g.value
     let list = if v.is_array() { v.clone() } else { dig(v, "items") }
-    let wide = e.servers[i].utf16
+    let wide = g.utf16
     let shared = dig(v, "itemDefaults")
     let out: Vec<Choice> = []
     let t = e.text()
@@ -210,23 +211,23 @@ pub fn Editor.take_items(mut e: Editor, d: u64, word: str, i: u64, v: std.json.V
         out.push(Choice {
             kind: KINDS[std.num.min(num_at(x, "kind"), 25)], detail: "${str_at(x, "detail")}${str_at(x, "labelDetails.detail")}", help: help_text(dig(x, "documentation"))
             filter: if has(x, "filterText") { str_at(x, "filterText") } else { label.clone() }, order: if has(x, "sortText") { str_at(x, "sortText") } else { label.clone() }
-            label: label.trim().clone(), text, snippet: format == 2, before, after, server: i, raw: x.clone(), extra: dig(x, "additionalTextEdits")
+            label: label.trim().clone(), text, snippet: format == 2, before, after, server: g.server, raw: x.clone(), extra: dig(x, "additionalTextEdits")
         })
     }
-    e.offer(word, out, i, (dig(v, "isIncomplete")).as_bool() == .Some(true))
+    e.offer(word, out, g.server, (dig(v, "isIncomplete")).as_bool() == .Some(true))
 }
 
 /// Take project names as completions.
-pub fn Editor.take_names(mut e: Editor, d: u64, word: str, i: u64, v: std.json.Value) {
+pub fn Editor.take_names(mut e: Editor, d: u64, word: str, g: Answer) {
     if e.mode != Mode.Insert || e.here() != d || !word_before(e).starts_with(word) { return }
     let out: Vec<Choice> = []
-    for x in items_of(v) {
+    for x in items_of(g.value) {
         let parts = (str_at(x, "name")).split(".")
         let label = parts[parts.len() - 1].clone()
         if out.any({ c => c.label == label }) { continue }
-        out.push(Choice { kind: SYMBOLS[std.num.min(num_at(x, "kind"), 26)], detail: str_at(x, "name"), filter: label.clone(), order: label.clone(), text: label.clone(), before: word.len(), server: i, resolved: true, label })
+        out.push(Choice { kind: SYMBOLS[std.num.min(num_at(x, "kind"), 26)], detail: str_at(x, "name"), filter: label.clone(), order: label.clone(), text: label.clone(), before: word.len(), server: g.server, resolved: true, label })
     }
-    e.offer(word, out, i, true)
+    e.offer(word, out, g.server, true)
 }
 
 /// Add choices to the menu, in place of the ones the same server gave before.
@@ -320,21 +321,21 @@ priv fn Editor.take_choice(mut e: Editor, m: Menu, i: u64) {
     let line = e.text().line_of(e.sel().lead().cursor(e.text()))
     if x.snippet { e.put_back(m); e.insert_snippet(x.text, m.reach(x), x.after) }
     else if x.after > 0 { let n = x.after; type_at_cursors(mut e) { _, _, at => Typed { from: at, to: at + n } } }
-    if x.server == NO_SERVER { return }
-    if !x.extra.is_null() { e.add_extra(x.extra, x.server, line) }
-    else if !x.resolved && e.servers[x.server].can("completionProvider.resolveProvider") {
+    let s = e.server_at(x.server) ?? { return }
+    if !x.extra.is_null() { e.add_extra(x.extra, e.servers[s].utf16(), line) }
+    else if !x.resolved && e.servers[s].can("completionProvider.resolveProvider") {
         let id = e.docs[e.here()].id
-        e.question_one(x.server, Want.Item { label: x.label, line: .Some(line) }, id, "completionItem/resolve", x.raw.encode())
+        e.question_one(s, Want.Item { label: x.label, line: .Some(line) }, id, "completionItem/resolve", x.raw.encode())
     }
     if e.opts.signatures { e.signature_at = e.now_ns + 5_000_000 }
 }
 
 /// Edits that come with a choice, as far as they are above the line it went into; those below
 /// were counted before it.
-priv fn Editor.add_extra(mut e: Editor, list: std.json.Value, i: u64, line: u64) {
+priv fn Editor.add_extra(mut e: Editor, list: std.json.Value, utf16: bool, line: u64) {
     let d = e.here()
     let edits: Vec<Edit> = []
-    for x in edits_in(e.docs[d].text, list, e.servers[i].utf16) { if e.docs[d].text.line_of(x.to) <= line { edits.push(x.clone()) } }
+    for x in edits_in(e.docs[d].text, list, utf16) { if e.docs[d].text.line_of(x.to) <= line { edits.push(x.clone()) } }
     let _ = e.change_doc(d, move edits)
 }
 
@@ -344,15 +345,17 @@ pub fn Editor.resolve_choice(mut e: Editor) {
     let .Some(m) = e.menu else { return }
     let i = m.pick ?? { return }
     let x = m.choices[m.hits[i].0].clone()
-    if x.server == NO_SERVER || x.resolved || !e.servers[x.server].can("completionProvider.resolveProvider") { return }
+    let s = e.server_at(x.server) ?? { return }
+    if x.resolved || !e.servers[s].can("completionProvider.resolveProvider") { return }
     let id = m.doc
-    e.question_one(x.server, Want.Item { label: x.label, line: .None }, id, "completionItem/resolve", x.raw.encode())
+    e.question_one(s, Want.Item { label: x.label, line: .None }, id, "completionItem/resolve", x.raw.encode())
 }
-pub fn Editor.take_item(mut e: Editor, label: str, line: Option<u64>, i: u64, v: std.json.Value) {
-    if line is .Some(l) { let x = dig(v, "additionalTextEdits"); if !x.is_null() { e.add_extra(x, i, l) }; return }
+pub fn Editor.take_item(mut e: Editor, label: str, line: Option<u64>, g: Answer) {
+    let v = g.value
+    if line is .Some(l) { let x = dig(v, "additionalTextEdits"); if !x.is_null() { e.add_extra(x, g.utf16, l) }; return }
     let .Some(m) = std.mem.take(mut e.menu) else { return }
     for k in 0..m.choices.len() {
-        if m.choices[k].server != i || m.choices[k].label != label || m.choices[k].resolved { continue }
+        if m.choices[k].server != g.server || m.choices[k].label != label || m.choices[k].resolved { continue }
         m.choices[k].resolved = true
         m.choices[k].help = help_text(dig(v, "documentation"))
         if has(v, "detail") { m.choices[k].detail = str_at(v, "detail") }
