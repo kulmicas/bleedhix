@@ -243,6 +243,25 @@ by random edits, parsed the same as from nothing, and undone to the same bytes;
 Unicode's grapheme tests; five real language servers in tmux (`tests/live.py`);
 saves broken at every step, with no text lost (`tests/safety`).
 
+### Against upstream Helix
+
+Helix 25.07.1 from Homebrew, the latest release, measured the same way: our
+aura-dark theme in both, language servers off, in turns, 3 rounds. The machine
+was busier, load 5 to 7. Median / p99; **bold** is where Helix wins.
+
+| | Helix | bx |
+| --- | --- | --- |
+| Start: 45 KB C, 91 KB Rust, 100 MB text | 23.6, 110.6, 72.2 ms | 11.3, 48.7, 51.3 ms |
+| Type, C | 4.46 / 9.17 ms | 1.98 / 5.76 ms |
+| Type, Rust | 10.45 / 33.08 ms | 1.69 / 5.18 ms |
+| Type, 100 MB text | 0.77 / 4.07 ms | **4.66 / 11.47 ms** |
+| Move down, C | 1.47 / 5.22 ms | 0.68 / 3.75 ms |
+| Move down, Rust | 1.43 / 6.00 ms | 0.86 / 5.17 ms |
+| Move down, 100 MB text | 0.82 / 4.01 ms | 0.27 / 1.26 ms |
+| Undo: C, Rust, 100 MB | 7.0, 23.4, 0.9 ms | 1.2, 1.4, **7.5** ms |
+| Memory: C, Rust, 100 MB | 11, 19, 126 MB | 3.9, 6.1, 114 MB |
+| Program | 26.5 MB, plus 194 MB of grammars (245 files) | 19.9 MB, 16 grammars inside |
+
 ## Linux
 
 Ubuntu 26.04, x86-64, glibc 2.43, on a 2-CPU VPS. Cross-compiled on the Mac,
