@@ -61,11 +61,12 @@ as confirmed.
 3. Config: hx2's format, read from hx2's folder until `~/.config/bleedhix` exists.
 4. License: MPL-2.0, with anything from Helix in its own folder. There is no LICENSE file yet.
 
-`art/` holds the user's logo files, uncommitted. If they ask for a README: very minimal, no filler.
+`art/` holds the user's logo files. Keep the README very minimal, no filler.
 
 ## Rules from the user
 
-- Do not push or create a GitHub repo until they say so. Small working commits.
+- The repo is `github.com/kulmicas/bleedhix`. Something of the user's depends on that exact URL, so
+  never rename it. Push only when they ask. Small working commits.
 - For each design choice, measure, recommend one, carry on. Keep DESIGN.md short.
 - When Blood gets in the way, make a tiny example in `tests/blood/` and tell them if it changes
   the design. Do not work around it quietly.
