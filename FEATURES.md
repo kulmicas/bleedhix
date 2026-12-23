@@ -7,7 +7,8 @@ later one removed it.
 **Keep** means same behavior. **Improve** means same job, changed behavior or
 design. **Drop** means it does not come over.
 
-M1 is the first milestone (edit Bleedhix in Bleedhix). M2 is your own features.
+M1 is the first milestone (edit Bleedhix in Bleedhix). M2 is the embedded terminal and
+what is left of your own features.
 
 ## Embedded terminal
 
@@ -28,19 +29,22 @@ M1 is the first milestone (edit Bleedhix in Bleedhix). M2 is your own features.
 
 ## Build and run
 
+Dropped on 2026-12-23: you never used `:build`, `:run` or `:rerun`. `Ctrl-r` runs
+`./run.sh`, language servers show most errors, and the terminal shows the rest.
+
 | Feature | Commits | Verdict | When | Reason |
 | --- | --- | --- | --- | --- |
-| `:build` finds the build command by project file | 37185da, c885f80 | improve | M2 | Adds `package.blood`. The search order becomes a data table. |
-| `:build` opens a `build.sh` template when there is nothing to build | 4738a4e | keep | M2 | |
-| Build runs in a bottom split and focus stays in the code | 37185da | keep | M2 | |
-| Clean, silent builds close their split | 91ca862 | keep | M2 | |
-| Status line: duration, errors, warnings | 8b27e54 | keep | M2 | |
-| Build errors become diagnostics in the files they name | 8b27e54, c885f80 | improve | M2 | hx2 parses only after the build ends. Bleedhix parses while it runs, so the first error shows early. Adds Blood's format. |
-| Hide a build error the language server already shows | 8b27e54 | keep | M2 | |
+| `:build` finds the build command by project file | 37185da, c885f80 | drop | | |
+| `:build` opens a `build.sh` template when there is nothing to build | 4738a4e | drop | | |
+| Build runs in a bottom split and focus stays in the code | 37185da | drop | | |
+| Clean, silent builds close their split | 91ca862 | drop | | |
+| Status line: duration, errors, warnings | 8b27e54 | drop | | |
+| Build errors become diagnostics in the files they name | 8b27e54, c885f80 | drop | | |
+| Hide a build error the language server already shows | 8b27e54 | drop | | |
 | `gf` on `path:line:col`; opens beside build output, not over it | 8b27e54 | keep | M1 | Needed for grep output and compiler errors anyway. |
-| `:run` picks a `#!` script, with its opening comment as a summary | 8b27e54 | keep | M2 | |
-| `:rerun` | 8b27e54 | keep | M2 | |
-| `space x` menu | 8b27e54 | keep | M2 | Without the Copilot entry. |
+| `:run` picks a `#!` script, with its opening comment as a summary | 8b27e54 | drop | | |
+| `:rerun` | 8b27e54 | drop | | |
+| `space x` menu | 8b27e54 | improve | M2 | Only opens terminals: `t` below, `v` beside. |
 | clangd "no flags" tip | 8b27e54, 4738a4e | keep | M2 | One-time and short. It explains made-up "file not found" errors. |
 
 ## Editor and language servers
