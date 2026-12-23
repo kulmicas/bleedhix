@@ -10,7 +10,7 @@ pub fn Editor.view_at(e: Editor, id: u64) -> Option<u64> {
 }
 
 /// A scratch buffer nobody has typed in.
-priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
+priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && e.docs[d].term.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
 
 /// Show a document in the focused view.
 pub fn Editor.show(mut e: Editor, id: u64) {
@@ -32,11 +32,13 @@ priv fn Editor.is_shown(e: Editor, id: u64) -> bool { e.views.any { v => v.doc =
 
 pub fn Editor.tick(mut e: Editor) -> u64 { e.ticks += 1; e.ticks }
 
-/// Drop a document. Views on it go back to what they showed before.
+/// Drop a document, and end the program in it. Views on it go back to what they showed before.
 pub fn Editor.forget(mut e: Editor, id: u64) {
     let d = e.doc_at(id) ?? { return }
     if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
     e.close_in_servers(d)
+    let shell = !e.docs[d].term.is_empty()
+    e.terms.retain { t => t.doc != id }
     take_at(mut e.docs, d)
     for v in 0..e.views.len() {
         let kept: Vec<Jump> = []
@@ -48,7 +50,10 @@ pub fn Editor.forget(mut e: Editor, id: u64) {
     let next = e.last_seen(0)
     let focus = e.focus
     for v in 0..e.views.len() {
-        if e.views[v].doc == id { e.focus = v; e.views[v].doc = next; let s = e.sel(); e.set_sel(s) }
+        // From a terminal, to where it was opened.
+        let n = e.views[v].jumps.len()
+        let back = if shell && n > 0 { e.views[v].jumps[n - 1].doc } else { next }
+        if e.views[v].doc == id { e.focus = v; e.views[v].doc = back; let s = e.sel(); e.set_sel(s) }
     }
     e.focus = focus
 }

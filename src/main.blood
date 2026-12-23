@@ -20,7 +20,7 @@ bx DIR                           pick a file in a directory
 """
 
 pub fn main() -> u8 {
-    provide { Sys, Ts, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
+    provide { Sys, Ts, pty.PtySys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
         let e = Editor.new()
         e.home = std.sys.Env.var("HOME") ?? "/"
         e.cwd = working_dir()
@@ -65,7 +65,7 @@ pub fn main() -> u8 {
 }
 
 /// The one loop: wait for keys, programs and time; handle keys first; draw what changed.
-fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
@@ -74,6 +74,8 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     if u.modes.kitty != 0 { u.modes.kitty = 5 }
     let io = Io {}
     let buf: Vec<u8> = Vec.filled(TURN, 0)
+    let shells: Vec<Shell> = Vec.new_linear()
+    let output: Vec<u8> = Vec.filled(TURN, 0)
     let frames: u64 = 0
     let drawn: u64 = 0
     let dirty = true
@@ -100,10 +102,17 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
         }
         let fds = std.os.poll_batch(0, std.os.POLLIN)
         let used: u64 = 1
+        // Whether something needs a look though `poll` will not say so.
+        let watch = false
+        for k in 0..shells.len() {
+            if e.term_of(shells[k].doc) is .Some(i) { if e.terms[i].sent < e.terms[i].out.len() { watch = true } } else { watch = true }
+            if shells[k].closed { watch = true } else if used < 16 { fds.items[used] = std.os.PollFd { fd: shells[k].fd, events: std.os.POLLIN, revents: 0 }; used += 1 } else { watch = true }
+        }
         for c in io.kids { used = c.watch(mut fds, used) }
         for b in io.bases { used = b.child.watch(mut fds, used) }
         for l in e.servers { if !l.died { used = l.child.watch(mut fds, used) } }
         let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { 8 } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
+        if watch { nap = std.num.min(nap, 10) }
         let due = u.wait_deadline(0)
         if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
         let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(used), nap) catch { std.os.Errno { .. } => 0 }
@@ -119,13 +128,16 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
                     if kind == terminal.KEY_RELEASE { continue }
                     let key = key_of(code, mods) ?? { continue }
                     // While a program holds up the editor, Esc gives up on it and keys wait.
+                    let before = e.typing_into()
                     if key.code == KEY_ESC && (!io.kids.is_empty() || e.format_question > 0) { io.cancel(mut e) } else { e.type_key(key) }
-                    typed = true
+                    work(mut io, mut e)
+                    // What a key does in a program is drawn when the program answers.
+                    if before.is_none() || e.typing_into().is_none() { typed = true }
                 }
                 .Paste { span } => { 
                     let from = span.off.to_u64()
                     let bytes = u.rx.view_range(from, from + span.len.to_u64()).to_vec()
-                    if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
+                    if e.typing_into().is_some() { e.fail("pasting into a terminal is not built yet") } else if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
                     typed = true
                  }
                 .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
@@ -134,9 +146,11 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
             }
             // Keys and their jobs in order, so `:w` then `:q` works however fast they come.
             work(mut io, mut e)
+            start_shells(mut shells, mut e)
             if e.quit { break }
         }
         e.now_ns = std.perf.now_ns()
+        if serve_shells(mut shells, mut e, mut output) { dirty = true }
         if e.serve() { dirty = true }
         if io.read_bases(mut e) { dirty = true }
         let busy = io.feed(mut e)
@@ -147,6 +161,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     }
     for i in 0..io.kids.len() { io.kids[i].stop() }
     let _ = h.close()
+    end_shells(move shells, mut output)
     e.stop_servers()
 }
 

@@ -333,7 +333,7 @@ priv fn Editor.add_extra(mut e: Editor, list: std.json.Value, i: u64, line: u64)
     let d = e.here()
     let edits: Vec<Edit> = []
     for x in edits_in(e.docs[d].text, list, e.servers[i].utf16) { if e.docs[d].text.line_of(x.to) <= line { edits.push(x.clone()) } }
-    e.change_doc(d, move edits)
+    let _ = e.change_doc(d, move edits)
 }
 
 /// Ask for the help on the choice being looked at.

@@ -60,6 +60,12 @@ fn put_cell(mut g: terminal.Grid, x: u64, y: u64, t: Text, p: u64, next: u64, st
 
 fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) needs { Ts } {
     let d = e.doc_at(e.views[v].doc) ?? { return }
+    let bar = Rect { x: r.x, y: r.y + r.h - std.num.min(r.h, 1), w: r.w, h: 1 }
+    if e.live_in(v) is .Some(i) {
+        draw_terminal(mut g, e.terms[i].vt, s, Rect { x: r.x, y: r.y, w: r.w, h: bar.y - r.y }, e.typing_into() == .Some(i) && v == e.focus)
+        draw_status(mut g, e, s, v, d, bar)
+        return
+    }
     e.find_changes(d)
     let focused = v == e.focus
     let a = e.text_area(v, r)
@@ -191,7 +197,7 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
         line += 1
     }
     e.views[v].notes = notes
-    draw_status(mut g, e, s, v, d, Rect { x: r.x, y: r.y + r.h - 1, w: r.w, h: 1 })
+    draw_status(mut g, e, s, v, d, bar)
 }
 
 /// The bracket that pairs with the one at `at`, if it is within `from..to`.
@@ -216,7 +222,7 @@ fn draw_status(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, d: u64, r: Rect
     let end = r.x + r.w
     let x = r.x
     if focused {
-        let (name, look) = match e.mode { .Normal => (" NOR ", s.normal), .Select => (" SEL ", s.select), .Insert => (" INS ", s.insert) }
+        let (name, look) = if e.live_in(v).is_some() { (" TERM ", s.insert) } else { match e.mode { .Normal => (" NOR ", s.normal), .Select => (" SEL ", s.select), .Insert => (" INS ", s.insert) } }
         x = put(mut g, x, r.y, end - x, name, look.over(st))
     } else { x = put(mut g, x, r.y, end - x, "     ", st) }
     let t = e.docs[d].text
@@ -234,8 +240,9 @@ fn draw_status(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, d: u64, r: Rect
     if e.docs[d].crlf { right = "$right crlf  " }
     if !e.docs[d].lang.is_empty() { right = "$right${e.docs[d].lang}  " }
     right = "$right$pos"
+    if e.live_in(v).is_some() { right = "" }
     let from = end - std.num.min(r.w, cells(right))
-    let name = "${e.short_path(e.docs[d].path)}${if e.docs[d].is_changed() { " [+]" } else { "" }}"
+    let name = "${e.shown_name(d)}${if e.docs[d].is_changed() { " [+]" } else { "" }}"
     // A long path loses its start, not its name.
     let room = if from > x + 1 { from - x - 1 } else { 0 }
     terminal.put_str_fit(mut g, x, r.y, room, " $name", st, ui.tokens.Cut.Left)
@@ -249,8 +256,8 @@ pub fn characters(t: Text, from: u64, to: u64) -> u64 {
     n
 }
 
+pub fn Editor.shown_name(e: Editor, d: u64) -> str { if e.docs[d].path.is_empty() { e.docs[d].name() } else { e.short_path(e.docs[d].path) } }
 pub fn Editor.short_path(e: Editor, path: str) -> str {
-    if path.is_empty() { return "[scratch]" }
     if path.starts_with("${e.cwd}/") { return path[e.cwd.len() + 1..path.len()].clone() }
     if path.starts_with("${e.home}/") { return "~${path[e.home.len()..path.len()]}" }
     path.clone()
@@ -376,6 +383,7 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
     terminal.set_cursor(mut g, 0, 0, false)
     if rows < 2 || cols < 4 { return }
     for v in 0..e.views.len() { e.follow_cursor(v) }
+    e.fit_terminals()
     for p in e.places() {
         let v = e.view_at(p.0) ?? { continue }
         if e.doc_at(e.views[v].doc) is .Some(d) {

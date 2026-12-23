@@ -10,6 +10,9 @@ pub extern service Sys {
     fn write(fd: i32, b: [u8]) -> i64 = "bx_write";
     fn close(fd: i32) = "bx_close";
     fn kill(pid: i32) = "bx_kill";
+    fn calm(fd: i32) = "bx_calm";
+    fn front(fd: i32) -> i32 = "bx_front";
+    fn runs(group: i32) -> i32 = "bx_runs";
     fn wait(pid: i32) -> i32 = "bx_wait";
     fn pause() = "bx_pause";
     fn facts(path: [u8]) -> i32 = "bx_facts";

@@ -19,7 +19,7 @@ pub enum Job {
     FileOp { op: str, path: str, to: str }
     /// Open a file named in the text: next to that text's own file, else from the working directory.
     Find { name: str, how: Where }
-    /// Write a document to its path, or to `path` from now on.
+    /// Write a document: see `save_file`.
     Save { doc: u64, path: str, force: bool }
     Format { doc: u64 }
     Reload { doc: u64 }
@@ -54,7 +54,7 @@ pub fn Editor.unsaved(e: Editor) -> Vec<str> {
     out
 }
 
-pub fn Doc.name(d: Doc) -> str { if d.path.is_empty() { "[scratch]" } else { d.path.clone() } }
+pub fn Doc.name(d: Doc) -> str { if !d.term.is_empty() { "[terminal] ${d.term}" } else if d.path.is_empty() { "[scratch]" } else { d.path.clone() } }
 pub fn Doc.is_changed(d: Doc) -> bool { d.history.at != d.saved || d.history.is_open() }
 
 /// Say no when leaving would lose work.

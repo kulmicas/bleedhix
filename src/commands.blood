@@ -480,7 +480,7 @@ pub fn find_command(name: str) -> Option<u32> {
 
 /// Every `:` command: name, other names, usage and help. `!` in the usage means it can be forced;
 /// `...` that it takes the rest of the line as it is.
-const TYPED: [(str, str, str, str); 62] = [
+const TYPED: [(str, str, str, str); 63] = [
     ("append-output", "", "command...", "Insert a shell command's output after each selection."),
     ("buffer-close", "bc bclose", "!", "Close this buffer."),
     ("buffer-close-all", "bca bcloseall", "!", "Close every buffer."),
@@ -531,6 +531,7 @@ const TYPED: [(str, str, str, str); 62] = [
     ("set-register", "", "[register] [text]", "Put text in a register."),
     ("show-directory", "pwd", "", "Show the working directory."),
     ("sort", "", "[-r] [--reverse] [-i] [--insensitive]", "Sort the selections; -r reverses, -i ignores case."),
+    ("terminal", "term", "command...", "Open a terminal here, running your shell or a command."),
     ("theme", "", "[theme]", "Use another color theme, or show which one is used."),
     ("toggle-option", "toggle", "[option] [value...]", "Switch a setting on or off, or to the next of some values."),
     ("update", "u", "! [--no-format]", "Write the file if it changed."),
@@ -597,18 +598,19 @@ pub fn run_typed(mut e: Editor, id: u32, a: Args) needs { Ts } {
         47 => ex_set_register(mut e, a)
         48 => ex_pwd(mut e, a)
         49 => ex_sort(mut e, a)
-        50 => ex_theme(mut e, a)
-        51 => ex_toggle(mut e, a)
-        52 => ex_update(mut e, a)
-        53 => ex_vsplit(mut e, a)
-        54 => ex_vsplit_new(mut e, a)
-        55 => ex_write(mut e, a)
-        56 => ex_write_all(mut e, a)
-        57 => ex_write_buffer_close(mut e, a)
-        58 => ex_write_quit(mut e, a)
-        59 => ex_write_quit_all(mut e, a)
-        60 => ex_yank_diagnostic(mut e, a)
-        61 => ex_yank_join(mut e, a)
+        50 => ex_terminal(mut e, a)
+        51 => ex_theme(mut e, a)
+        52 => ex_toggle(mut e, a)
+        53 => ex_update(mut e, a)
+        54 => ex_vsplit(mut e, a)
+        55 => ex_vsplit_new(mut e, a)
+        56 => ex_write(mut e, a)
+        57 => ex_write_all(mut e, a)
+        58 => ex_write_buffer_close(mut e, a)
+        59 => ex_write_quit(mut e, a)
+        60 => ex_write_quit_all(mut e, a)
+        61 => ex_yank_diagnostic(mut e, a)
+        62 => ex_yank_join(mut e, a)
         _ => {}
     }
 }

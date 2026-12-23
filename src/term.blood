@@ -1,0 +1,279 @@
+namespace bx
+
+/// A program in a terminal. Its screen stands in for document `doc` while keys go to it (`live`);
+/// otherwise the document shows a copy of its text. `Shell` is the running program itself.
+pub struct Tty {
+    pub doc: u64
+    pub vt: vt.Terminal
+    /// The command, or empty for the user's shell.
+    pub cmd: str
+    pub live: bool = true
+    /// Bytes for the program, and how many of them it has.
+    pub out: std.bytes.Bytes
+    pub sent: u64 = 0
+}
+
+/// Replies a program asks for but never reads are dropped beyond this.
+const MOST_REPLIES: u64 = 65536
+
+pub fn Editor.term_of(e: Editor, doc: u64) -> Option<u64> {
+    for i in 0..e.terms.len() { if e.terms[i].doc == doc { return .Some(i) } }
+    .None
+}
+/// The terminal that shows in a view as a screen, not as text.
+pub fn Editor.live_in(e: Editor, v: u64) -> Option<u64> {
+    let i = e.term_of(e.views[v].doc) ?? { return .None }
+    if e.terms[i].live { .Some(i) } else { .None }
+}
+/// The terminal that keys go to.
+pub fn Editor.typing_into(e: Editor) -> Option<u64> {
+    if e.prompt.is_some() || e.picker.is_some() || e.wait != Wait.Nothing || !e.keys.is_empty() { return .None }
+    e.live_in(e.focus)
+}
+
+/// Open a terminal in this view. The main loop starts its program.
+pub fn Editor.open_terminal(mut e: Editor, cmd: str) {
+    let doc = e.add_doc(Text.from_str("\n"))
+    let d = e.docs.len() - 1
+    e.docs[d].term = if cmd.is_empty() { "shell" } else { cmd.clone() }
+    e.show(doc)
+    let r = e.rect_of(e.focus)
+    e.terms.push(Tty { doc, vt: vt.Terminal.new(std.num.max(r.h, 2) - 1, std.num.max(r.w, 1)), cmd: cmd.clone(), out: std.bytes.Bytes.new() })
+    e.mode = Mode.Normal
+}
+
+/// Give each terminal the size of its view: of the focused one, when several show it.
+pub fn Editor.fit_terminals(mut e: Editor) {
+    for p in e.places() {
+        let v = e.view_at(p.0) ?? { continue }
+        let i = e.live_in(v) ?? { continue }
+        let doc = e.views[v].doc
+        if v != e.focus && e.views.any({ x => x.doc == doc && x.id != p.0 }) { continue }
+        let (h, w) = (std.num.max(p.1.h, 2) - 1, std.num.max(p.1.w, 1))
+        if e.terms[i].vt.rows() != h || e.terms[i].vt.cols() != w { e.terms[i].vt.resize(h, w) }
+    }
+}
+
+/// Stop typing into a terminal, and look around in its text instead.
+priv fn Editor.browse(mut e: Editor, i: u64) {
+    e.copy_screen(i)
+    e.terms[i].live = false
+    e.mode = Mode.Normal
+    let t = e.text()
+    // Rows under the cursor are lines of their own, or nothing.
+    let cur = e.terms[i].vt.cursor()
+    let all = e.terms[i].vt.scrollback_len() + cur.row
+    let line = std.num.min(all, last_line(t))
+    let at = t.line_start(line)
+    e.views[e.focus].top = line - std.num.min(line, cur.row)
+    e.set_sel(Sel.one(Range.at(at)))
+}
+
+/// Go back to typing, when this document is a terminal's. Answers whether it is.
+pub fn Editor.type_again(mut e: Editor) -> bool {
+    let d = e.here()
+    if e.docs[d].term.is_empty() { return false }
+    match e.term_of(e.docs[d].id) {
+        .Some(i) => { e.terms[i].live = true; e.mode = Mode.Normal; e.say("") }
+        .None => e.fail("the program has ended")
+    }
+    true
+}
+
+/// Bring a terminal's text into its document, to be searched and copied like any other.
+priv fn Editor.copy_screen(mut e: Editor, i: u64) {
+    let d = e.doc_at(e.terms[i].doc) ?? { return }
+    let text = std.bytes.of_str(e.terms[i].vt.format_plain(e.terms[i].vt.scrollback_len()))
+    while !text.is_empty() && (text[text.len() - 1] == '\n' || text[text.len() - 1] == ' ') { let _ = text.pop() ?? 0 }
+    text.push('\n')
+    e.refresh(d, text)
+}
+
+/// Its program is gone. The shell's view goes back to what it showed before, unless its text is being
+/// read; a command leaves its output.
+pub fn Editor.end_terminal(mut e: Editor, doc: u64, good: bool, how: str) {
+    let i = e.term_of(doc) ?? { return }
+    if e.terms[i].cmd.is_empty() && e.terms[i].live { e.forget(doc); return }
+    let what = if e.terms[i].cmd.is_empty() { "the shell" } else { e.terms[i].cmd.clone() }
+    let here = e.typing_into() == .Some(i)
+    if here { e.browse(i) } else { e.copy_screen(i) }
+    take_at(mut e.terms, i)
+    if good { e.say("$how: $what") } else { e.fail("$how: $what") }
+}
+
+/// The keys without a character, as we name them and as the program is told of them.
+const TERM_KEYS: [(u32, vt.Key); 14] = [
+    (KEY_TAB, vt.Key.Tab), (KEY_RET, vt.Key.Enter), (KEY_ESC, vt.Key.Escape), (KEY_BACKSPACE, vt.Key.Backspace),
+    (KEY_INS, vt.Key.Insert), (KEY_DEL, vt.Key.Delete), (KEY_LEFT, vt.Key.Left), (KEY_RIGHT, vt.Key.Right),
+    (KEY_UP, vt.Key.Up), (KEY_DOWN, vt.Key.Down), (KEY_PAGEUP, vt.Key.PageUp), (KEY_PAGEDOWN, vt.Key.PageDown),
+    (KEY_HOME, vt.Key.Home), (KEY_END, vt.Key.End),
+]
+
+/// Send a key to the program, or take the one that is ours: `Ctrl-\` stops typing.
+pub fn Editor.term_key(mut e: Editor, i: u64, key: Key) {
+    if key == (Key { code: '\\', mods: CTRL }) { e.browse(i); return }
+    let k = vt.Key.Char(key.code)
+    for (ours, theirs) in TERM_KEYS { if key.code == ours { k = theirs } }
+    if key.code > KEY_F0 && key.code <= KEY_F0 + 35 { k = vt.Key.F((key.code - KEY_F0).to_u8()) }
+    let mods = vt.KeyMods { shift: key.mods & SHIFT != 0, alt: key.mods & ALT != 0, ctrl: key.mods & CTRL != 0 }
+    let text = if k is .Char(_) && !mods.ctrl { std.text.from_scalar(key.code) } else { "" }
+    let out = e.terms[i].vt.encode_key(vt.KeyEvent { key: k, mods, action: .Press, text, shifted_key: .None, base_layout_key: .None }, vt.OptionAsAlt.Both)
+    e.terms[i].out.push_bytes(out.view_of())
+}
+
+priv fn color_of(c: vt.PackedColor, base: terminal.Color) -> terminal.Color {
+    match c.to_color() {
+        .Default => base
+        .Indexed(i) => if i < 16 { terminal.Color.Ansi { idx: i } } else { terminal.Color.Palette { idx: i } }
+        .Rgb { r, g, b } => terminal.rgb(r, g, b)
+    }
+}
+
+priv fn style_of(v: vt.Style, base: terminal.Style) -> terminal.Style {
+    let line: u16 = match v.underline { .None => 0, .Curly => terminal.ATTR_UNDERCURL.bits, _ => terminal.ATTR_UNDERLINE.bits }
+    terminal.style_full(color_of(v.fg, base.fg), color_of(v.bg, base.bg), terminal.Attr { bits: v.attrs | line })
+}
+
+/// Paint a terminal's screen in `r`, all of it: cells that did not change send nothing.
+fn draw_terminal(mut g: terminal.Grid, t: vt.Terminal, s: Skin, r: Rect, typing: bool) {
+    let cur = t.cursor()
+    // A character can be wider here than its program thinks, and must not reach the next view.
+    terminal.push_clip(mut g, terminal.rect(r.x, r.y, r.w, r.h))
+    for y in 0..std.num.min(r.h, t.rows()) {
+        // Style numbers mean something within one row only.
+        let last: u16 = 0
+        let st = s.text
+        for x in 0..std.num.min(r.w, t.cols()) {
+            let c = t.cell(y, x)
+            if c.style_id() != last { last = c.style_id(); st = if last == 0 { s.text } else { style_of(t.style_at(y, x), s.text) } }
+            let on = typing && cur.visible && cur.row == y && cur.col == x
+            // The second half of a wide character is painted with the first.
+            if c.width() is .WideTail { continue }
+            let look = if on { terminal.style_full(st.fg, st.bg, terminal.Attr { bits: st.attr.bits ^ terminal.ATTR_REVERSE.bits }) } else { st }
+            let blank = false
+            match c.content() {
+                .BgPalette(i) => { look = terminal.style_full(look.fg, color_of(vt.PackedColor.indexed(i), s.text.bg), look.attr); blank = true }
+                .BgRgb { r: red, g: green, b: blue } => { look = terminal.style_full(look.fg, terminal.rgb(red, green, blue), look.attr); blank = true }
+                .Scalar(cp) => if cp < 32 || cp >= 127 && cp < 160 || look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = on || last != 0 } else { terminal.put_char(mut g, r.x + x, r.y + y, std.text.Char(cp), look) }
+                .Grapheme(_) => if look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = true } else { terminal.put_grapheme(mut g, r.x + x, r.y + y, t.grapheme_at(y, x), look) }
+                .Empty => blank = on || last != 0
+            }
+            if blank { terminal.put_char(mut g, r.x + x, r.y + y, std.text.Char(32), look) }
+        }
+    }
+    terminal.pop_clip(mut g)
+}
+
+/// A program running in a terminal, which has to be given back to the system.
+pub struct Shell {
+    pub doc: u64
+    pub fd: i32
+    pub pty: pty.Pty
+    /// The rows and columns it was last told of.
+    pub size: (u64, u64)
+    /// It closed its terminal, but has not ended.
+    pub closed: bool = false
+    /// When it gets killed, once it was asked to end; and what was in front of it then.
+    pub deadline: u64 = 0
+    pub front: i32 = 0
+    pub killed: bool = false
+}
+
+/// How long a program gets to end by itself.
+const GRACE_NS: u64 = 500_000_000
+
+/// Start the programs of new terminals.
+pub fn start_shells(mut shells: Vec<Shell>, mut e: Editor) needs { pty.PtySys, std.sys.Env, Sys } {
+    let i: u64 = 0
+    while i < e.terms.len() {
+        let doc = e.terms[i].doc
+        let has = false
+        for k in 0..shells.len() { if shells[k].doc == doc { has = true } }
+        if has { i += 1; continue }
+        let line: Vec<str> = [std.sys.Env.var("SHELL") ?? "/bin/sh"]
+        if !e.terms[i].cmd.is_empty() { line = e.opts.shell.clone(); line.push(e.terms[i].cmd.clone()) }
+        let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
+        let made = try pty.Pty.spawn(line[0], line[1..line.len()], pty.SpawnOptions { cwd: e.cwd.clone(), env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]), size: pty.WinSize.new(size.0.to_u16(), size.1.to_u16()) })
+        match move made {
+            .Err(_) => { e.forget(doc); e.fail("cannot start ${line[0]}") }
+            .Ok(p) => {
+                let fd = p.wait_handle().as_raw_fd() ?? -1
+                // Neither a program that stops reading nor one that says nothing may hold up the editor.
+                Sys.calm(fd)
+                shells.push_linear(Shell { doc, fd, pty: move p, size })
+                i += 1
+            }
+        }
+    }
+}
+
+/// Move bytes both ways, at most `TURN` from each program. Answers whether anything on screen changed.
+pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>) -> bool needs { pty.PtySys, Sys, std.os.Libc } {
+    let moved = false
+    let events: Vec<vt.Event> = []
+    let k: u64 = 0
+    while k < shells.len() {
+        let done = if e.term_of(shells[k].doc) is .Some(i) {
+            let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
+            if size != shells[k].size { shells[k].size = size; let _ = try shells[k].pty.resize(pty.WinSize.new(size.0.to_u16(), size.1.to_u16())) }
+            let n = if shells[k].closed { -1 } else { Sys.read(shells[k].fd, mut buf) }
+            if n > 0 {
+                e.terms[i].vt.feed(buf[0..n.to_u64()])
+                e.terms[i].vt.drain_events(mut events)
+                for x in events { if x is .Reply(b) { if e.terms[i].out.len() - e.terms[i].sent < MOST_REPLIES { e.terms[i].out.push_bytes(b.view_of()) } } }
+                moved = true
+            }
+            if n == 0 { shells[k].closed = true }
+            e.terms[i].send(shells[k].fd)
+            let end = if n > 0 { Option<pty.ExitStatus>.None } else { shells[k].pty.try_wait() }
+            if end is .Some(st) {
+                let how = if st.signal() is .Some(x) { "ended by signal $x" } else if st.is_success() { "done" } else { "exit status ${st.code() ?? 0}" }
+                e.end_terminal(shells[k].doc, st.is_success(), how)
+                moved = true
+            }
+            end.is_some()
+        } else { shells[k].end(e.now_ns, mut buf) }
+        if done { drop_shell(mut shells, k) } else { k += 1 }
+    }
+    moved
+}
+
+priv fn Tty.send(mut t: Tty, fd: i32) needs { Sys } {
+    if t.sent == t.out.len() { return }
+    let n = Sys.write(fd, t.out.view_range(t.sent, std.num.min(t.out.len(), t.sent + TURN)))
+    if n > 0 { t.sent += n.to_u64() }
+    if t.sent == t.out.len() { t.out.clear(); t.sent = 0 }
+}
+
+/// One step towards the end of a program whose terminal is gone: hang up, as a closed window does, and
+/// kill what is still in front after `GRACE_NS`. What ignores a hang-up in the background stays, as `nohup` means it to.
+priv fn Shell.end(mut s: Shell, now: u64, mut buf: Vec<u8>) -> bool needs { pty.PtySys, Sys } {
+    if s.deadline == 0 { s.front = Sys.front(s.fd); let _ = try s.pty.signal(pty.Signal.Hangup); s.deadline = now + GRACE_NS }
+    // Output that nobody reads can keep a program from ending.
+    let _ = Sys.read(s.fd, mut buf)
+    let gone = s.pty.try_wait().is_some()
+    let left = Sys.runs(s.front) != 0
+    if gone && (s.killed || !left) { return true }
+    if now >= s.deadline && !s.killed {
+        s.killed = true
+        if !gone { Sys.kill(s.pty.process_id().raw().to_i32()) }
+        if left { Sys.kill(s.front) }
+    }
+    now >= s.deadline + GRACE_NS
+}
+
+priv fn drop_shell(mut shells: Vec<Shell>, k: u64) needs { pty.PtySys, std.os.Libc } {
+    let gone = try shells.remove(k)
+    match move gone { .Ok(s) => { let Shell { pty: p, .. } = move s; let _ = p.kill_and_close() }, .Err(_) => {} }
+}
+
+/// End every program, before leaving.
+pub fn end_shells(move shells: Vec<Shell>, mut buf: Vec<u8>) needs { pty.PtySys, Sys, std.os.Libc, std.sys.Clock } {
+    while shells.len() > 0 {
+        let now = std.perf.now_ns()
+        let k: u64 = 0
+        while k < shells.len() { if shells[k].end(now, mut buf) { drop_shell(mut shells, k) } else { k += 1 } }
+        if shells.len() > 0 { std.time.sleep(std.time.millis(2)) }
+    }
+    shells.drain_with { move s => { let Shell { pty: p, .. } = move s; let _ = p.kill_and_close() } }
+}

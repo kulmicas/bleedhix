@@ -181,7 +181,7 @@ fn buffer_picker(mut e: Editor) {
     order.sort_by { a, b => b.0.cmp(a.0) }
     for o in order {
         let d = e.docs[o.1]
-        p.add("${e.short_path(d.path)}${if d.is_changed() { " [+]" } else { "" }}", Go.Doc { id: d.id })
+        p.add("${e.shown_name(o.1)}${if d.is_changed() { " [+]" } else { "" }}", Go.Doc { id: d.id })
     }
     let n = e.docs.len()
     e.choose(move p, "")
@@ -199,7 +199,7 @@ fn jumplist_picker(mut e: Editor) {
         let t = e.docs[d].text
         let r = j.sel.lead()
         let line = t.line_of(r.cursor(t))
-        p.add("${e.short_path(e.docs[d].path)}:${line + 1}  ${line_text(t, line)}", Go.Place { path: e.docs[d].path.clone(), doc: j.doc, from: r.from(), to: r.to() })
+        p.add("${e.shown_name(d)}:${line + 1}  ${line_text(t, line)}", Go.Place { path: e.docs[d].path.clone(), doc: j.doc, from: r.from(), to: r.to() })
     }
     e.choose(move p, "")
 }

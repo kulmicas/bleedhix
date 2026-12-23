@@ -163,14 +163,16 @@ priv fn Editor.tidy(mut e: Editor, d: u64) {
         if end < t.len() { edits.push(Edit { from: end, to: t.len(), text: [] }) }
         else if e.opts.final_newline && t.byte(end - 1) != '\n' { edits.push(Edit { from: end, to: end, text: std.bytes.of_str(if e.docs[d].crlf { "\r\n" } else { "\n" }) }) }
     }
-    e.change_doc(d, move edits)
+    let _ = e.change_doc(d, move edits)
     e.checkpoint_doc(d)
 }
 
+/// Write a document to its path, or to `path` from now on. A terminal's text only leaves a copy there.
 pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool needs { std.sys.Fs, Sys } {
     let d = e.doc_at(id) ?? { return true }
     let to = if path.is_empty() { e.docs[d].path.clone() } else { e.full_path(path) }
-    if to.is_empty() { e.fail("Can't save with no path set!"); return false }
+    let copy = !e.docs[d].term.is_empty()
+    if to.is_empty() { e.fail(if copy { "a terminal has no file; :w PATH saves a copy of its text" } else { "Can't save with no path set!" }); return false }
     e.checkpoint_doc(d)
     let now = stamp_of(to)
     let moved = to != e.docs[d].path
@@ -189,7 +191,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
             std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => { e.fail("cannot create $dir: ${io_message(kind)}"); return false } }
         }
     }
-    e.tidy(d)
+    if !copy { e.tidy(d) }
     let bom: Vec<u8> = if e.docs[d].bom { [0xef, 0xbb, 0xbf] } else { [] }
     let backup = e.backup_of(to)
     let done = try {
@@ -206,6 +208,8 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
         if !moved && e.docs[d].stamp == now { e.docs[d].stamp = stamp_of(to) }
         return false
     }
+    let said = "'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B"
+    if copy { e.say(said); return true }
     if moved && e.docs[d].lang.is_empty() { let lang = e.language_of(to, e.docs[d].text); e.set_language(d, lang) }
     if moved { e.close_in_servers(d); e.docs[d].served_as = "" }
     e.docs[d].path = to.clone()
@@ -213,7 +217,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     e.docs[d].saved = e.docs[d].history.at
     e.saved_in_servers(d)
     e.docs[d].base_asked = false
-    e.say("'$to' written, ${e.docs[d].text.line_count()}L ${e.docs[d].text.len() + bom.len()}B")
+    e.say(said)
     true
 }
 
@@ -236,18 +240,19 @@ pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
 
 /// Make a document's text `want`, touching only what lies between the shared start and end.
 pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
-    let edits: Vec<Edit> = []
-    {
-        let have = e.docs[d].text.bytes.view_of()
-        let most = std.num.min(have.len(), want.len())
-        let a: u64 = 0
-        while a < most && have[a] == want[a] { a += 1 }
-        let b: u64 = 0
-        while b < most - a && have[have.len() - 1 - b] == want[want.len() - 1 - b] { b += 1 }
-        if a < have.len() - b || a < want.len() - b { edits.push(Edit { from: a, to: have.len() - b, text: want[a..want.len() - b].to_vec() }) }
-    }
-    e.change_doc(d, move edits)
+    let edits = difference(e.docs[d].text.bytes.view_of(), want)
+    let _ = e.change_doc(d, move edits)
     e.checkpoint_doc(d)
+}
+
+/// The one edit that makes `have` into `want`, or none when they are the same.
+pub fn difference(have: [u8], want: [u8]) -> Vec<Edit> {
+    let most = std.num.min(have.len(), want.len())
+    let a: u64 = 0
+    while a < most && have[a] == want[a] { a += 1 }
+    let b: u64 = 0
+    while b < most - a && have[have.len() - 1 - b] == want[want.len() - 1 - b] { b += 1 }
+    if a < have.len() - b || a < want.len() - b { [Edit { from: a, to: have.len() - b, text: want[a..want.len() - b].to_vec() }] } else { [] }
 }
 
 /// Where the old text of a file goes while the file is written in place.

@@ -138,13 +138,15 @@ priv fn drop_trailing_indent(mut e: Editor) {
     e.change(move edits, .None)
 }
 
-priv fn start_insert(mut e: Editor) { e.mode = Mode.Insert }
+priv fn start_insert(mut e: Editor) { if e.docs[e.here()].term.is_empty() { e.mode = Mode.Insert } }
 
 fn insert_mode(mut e: Editor) {
+    if e.type_again() { return }
     start_insert(mut e)
     e.map_sel { _, r => Range { anchor: r.to(), head: r.from() } }
 }
 fn append_mode(mut e: Editor) {
+    if e.type_again() { return }
     let sel = e.sel()
     let end = e.text().len()
     let last = sel.ranges[sel.ranges.len() - 1]
@@ -159,6 +161,7 @@ fn append_mode(mut e: Editor) {
 
 /// Put cursors at each line's text start or end; an empty line first gets its indentation.
 priv fn insert_at_line(mut e: Editor, end: bool) {
+    if e.type_again() { return }
     start_insert(mut e)
     let edits: Vec<Edit> = []
     e.map_sel { t, r => {

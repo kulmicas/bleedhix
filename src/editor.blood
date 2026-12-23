@@ -7,6 +7,8 @@ pub enum Mode { Normal, Select, Insert }
 pub struct Doc {
     pub id: u64
     pub path: str = ""
+    /// What runs, or ran, in the terminal whose text this is. Such a text is not edited, and is no file's.
+    pub term: str = ""
     pub text: Text
     pub history: History
     /// The revision on disk.
@@ -120,6 +122,7 @@ pub struct Options {
 pub struct Editor {
     pub docs: Vec<Doc>
     pub views: Vec<View>
+    pub terms: Vec<Tty> = []
     pub focus: u64 = 0
     pub next_id: u64 = 10
     pub mode: Mode = .Normal
@@ -274,16 +277,29 @@ pub fn Editor.map_sel(mut e: Editor, f: (Text, Range) -> Range) {
 /// where this view's go.
 pub fn Editor.change(mut e: Editor, move edits: Vec<Edit>, sel: Option<Sel>) {
     let d = e.here()
-    e.change_doc(d, move edits)
+    let took = edits.is_empty() || e.change_doc(d, move edits)
+    if !took { return }
     if sel is .Some(s) { e.set_sel(s) }
 }
 
-/// The one way text changes, undo aside.
-pub fn Editor.change_doc(mut e: Editor, d: u64, move edits: Vec<Edit>) {
-    if edits.is_empty() { return }
+/// The one way text changes, undo aside. Answers whether it did.
+pub fn Editor.change_doc(mut e: Editor, d: u64, move edits: Vec<Edit>) -> bool {
+    if edits.is_empty() { return false }
+    if !e.docs[d].term.is_empty() { e.fail("a terminal's text cannot be edited"); return false }
     let before = e.sel_in(d)
     let back = e.apply(d, edits)
     e.docs[d].history.record(Step { edits: move edits, back: move back }, before)
+    true
+}
+
+/// Make a document's text `want` with nothing to undo, for text that is not the user's.
+pub fn Editor.refresh(mut e: Editor, d: u64, want: [u8]) {
+    let edits = difference(e.docs[d].text.bytes.view_of(), want)
+    if edits.is_empty() { return }
+    let (at, touched) = (e.docs[d].changed_at, e.docs[d].touched)
+    let _ = e.apply(d, edits)
+    e.docs[d].changed_at = at
+    e.docs[d].touched = touched
 }
 
 /// The selections that stand for a document in its history: the focused view's, or any view's.
@@ -373,7 +389,7 @@ pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
     while e.jobs.is_empty() && !e.quit {
         let key = e.todo.pop() catch { NotFound { .. } => return }
         if key.code == MACRO_END { let _ = e.replaying.pop() ?? 0; continue }
-        e.press(key)
+        if e.typing_into() is .Some(i) { e.term_key(i, key) } else { e.press(key) }
     }
 }
 /// Help in a box goes away at the next key; Esc does only that, and C-u and C-d scroll it.
@@ -394,6 +410,7 @@ pub const MACRO_END: u32 = 0x1f0000
 pub fn Editor.press(mut e: Editor, key: Key) needs { Ts } {
     e.info = ""
     e.pressed_ns = e.now_ns
+    if e.mode == Mode.Insert && !e.docs[e.here()].term.is_empty() { e.mode = Mode.Normal }
     if e.popup_key(key) || e.label_key(key) { return }
     if e.mode == Mode.Insert && e.wait == Wait.Nothing && e.prompt.is_none() && e.keys.is_empty() {
         if e.menu_key(key) || e.stop_key(key) { return }

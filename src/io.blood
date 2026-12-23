@@ -113,7 +113,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             if !e.open_file(path, Where.Here, 0, 0) { return .Some(false) }
             let d = e.here()
             let made = edits_in(e.docs[d].text, list, utf16)
-            e.change_doc(d, made)
+            let _ = e.change_doc(d, made)
             e.checkpoint_doc(d)
             if e.doc_at(doc).is_some() && e.docs[d].id != doc { e.show(doc); e.set_sel(sel) }
         }
@@ -262,6 +262,7 @@ const PASTE: str = "if command -v pbpaste >/dev/null; then exec pbpaste; elif [ 
 
 pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool needs { std.sys.Fs, Sys } {
     let d = e.doc_at(id) ?? { return true }
+    if !e.docs[d].term.is_empty() { e.fail("a terminal has no file to move"); return false }
     let from = e.docs[d].path.clone()
     let to = e.full_path(path)
     if Sys.facts(std.bytes.of_str(to)) >= 0 {
