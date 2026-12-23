@@ -124,11 +124,17 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             let _ = e.change_doc(d, made)
             e.checkpoint_doc(d)
         }
-        .FileOp { op, path, to } => {
+        .FileOp { op, path, to, taken } => {
             let done = try {
                 match op {
                     "create" => if !is_there(path) { std.sys.Fs.write(path, [])? }
                     "rename" => {
+                        // The same file under both names is a change of case, on a disk that ignores case.
+                        if taken != Taken.Replace && is_there(to) && stamp_of(to) != stamp_of(path) {
+                            if taken == Taken.Skip { return .Some(true) }
+                            e.fail("not renamed: $to already exists")
+                            return .Some(false)
+                        }
                         std.sys.Fs.rename(path, to)?
                         for d in 0..e.docs.len() { if e.docs[d].path == path { e.set_path(d, to) } }
                     }

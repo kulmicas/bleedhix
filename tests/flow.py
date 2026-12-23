@@ -419,6 +419,47 @@ def a_rename_moves_nobody_into_the_other_files(e):
     assert e.text("b.c") == "int a;\n"
 
 
+def renamer(to="b.c", **options):
+    """A server whose rename moves a.c, and then edits it under its new name."""
+    return lambda w: {"one": server(answers={RENAME: {"documentChanges": [
+        {"kind": "rename", "oldUri": f"file://{w}/a.c", "newUri": f"file://{w}/{to}", "options": options},
+        {"textDocument": {"uri": f"file://{w}/{to}", "version": None}, "edits": [{"range": span(0, 0, 0), "newText": "NEW "}]}]}}, **ALL)}
+
+
+def rename_and_save(e):
+    e.wait(0.3)
+    e.send("llll", " r", "\x15NEW" + RET)
+    e.wait(0.4)
+    shown = e.shown()
+    e.send(":wa" + RET)
+    return {p.name: p.read_text() for p in e.dir.iterdir()}, shown
+
+
+KEPT = {"a.c": "int a;\n", "b.c": "keep\n"}
+
+
+@case(KEPT, ["a.c"], servers=renamer())
+def a_server_overwrites_no_file(e):
+    files, shown = rename_and_save(e)
+    assert files == KEPT and "not renamed" in shown
+
+
+@case(KEPT, ["a.c"], servers=renamer(ignoreIfExists=True))
+def a_server_may_pass_over_a_file_that_exists(e):
+    files, shown = rename_and_save(e)
+    assert files == {"a.c": "int a;\n", "b.c": "NEW keep\n"} and "not renamed" not in shown
+
+
+@case(KEPT, ["a.c"], servers=renamer(overwrite=True, ignoreIfExists=True))
+def a_server_overwrites_a_file_when_it_says_so(e):
+    assert rename_and_save(e)[0] == {"b.c": "NEW int a;\n"}
+
+
+@case({"a.c": "int a;\n"}, ["a.c"], servers=renamer("A.c"))
+def a_server_changes_only_the_case_of_a_name(e):
+    assert rename_and_save(e)[0] == {"A.c": "NEW int a;\n"}
+
+
 # More cases go above this line.
 
 

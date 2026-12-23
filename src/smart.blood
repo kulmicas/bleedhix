@@ -485,8 +485,10 @@ pub fn Editor.apply_workspace_edit(mut e: Editor, w: std.json.Value, utf16: bool
     let jobs: Vec<Job> = []
     if has(w, "documentChanges") {
         for x in items_of(dig(w, "documentChanges")) {
-            if has(x, "kind") { jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")) }) }
-            else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
+            if has(x, "kind") {
+                let taken = if (dig(x, "options.overwrite")).as_bool() == .Some(true) { Taken.Replace } else if (dig(x, "options.ignoreIfExists")).as_bool() == .Some(true) { Taken.Skip } else { Taken.Refuse }
+                jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")), taken })
+            } else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
         }
     } else if dig(w, "changes") is .Object { keys, values } { for i in 0..keys.len() { parts.push((path_of(keys[i]), values[i].clone())) } }
     for (path, list) in parts {

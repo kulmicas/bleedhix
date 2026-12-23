@@ -1,5 +1,9 @@
 namespace bx
 
+/// What becomes of a file that already has the name a server gives another.
+@derive(Copy, Eq)
+pub enum Taken { Refuse, Skip, Replace }
+
 /// Work outside the editor. Jobs run in order, and when one fails the rest of its chain is dropped:
 /// `:wq` is one chain, a save and then a goodbye, and `:wa` is a chain for each file.
 pub enum Job {
@@ -16,7 +20,7 @@ pub enum Job {
     /// Change a file that is not open yet, with edits as a server wrote them.
     EditFile { path: str, edits: str, utf16: bool }
     /// Create, rename or delete a file for a server.
-    FileOp { op: str, path: str, to: str }
+    FileOp { op: str, path: str, to: str, taken: Taken }
     /// Open a file named in the text: next to that text's own file, else from the working directory.
     Find { name: str, how: Where }
     /// Write a document: see `save_file`.
