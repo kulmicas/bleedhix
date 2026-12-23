@@ -121,7 +121,7 @@ def in_bx(name, command, cwd):
     script.write_text(f"exec env {VARS} sh -c '{command.replace(chr(39), chr(39) + chr(92) + chr(39) * 2)}'\n")
     p = Pane("b" + name, H + 2, f"env HOME='{root}/home' TERM=tmux-256color COLORTERM=truecolor '{bx}' -c /dev/null", cwd)
     p.still()
-    p.type([":terminal sh run.sh", "-Enter"])
+    p.type([":terminal! sh run.sh", "-Enter"])
     return p
 
 
@@ -174,7 +174,7 @@ def one(name):
 # bx's own text colours, from a character without any.
 p = Pane("ground", H + 2, f"env HOME='{root}/home' TERM=tmux-256color COLORTERM=truecolor '{bx}' -c /dev/null", root)
 p.still()
-p.type([":terminal printf Q; sleep 9", "-Enter"])
+p.type([":terminal! printf Q; sleep 9", "-Enter"])
 time.sleep(0.6)
 ground = cells(p.shot(), 1)[0, 0][1:3]
 p.run("kill-server")

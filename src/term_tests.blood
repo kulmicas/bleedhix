@@ -4,7 +4,7 @@ namespace bx
 priv fn browsing(said: str) -> Editor needs { Ts } {
     let e = Editor.new()
     e.docs[0].path = "/file"
-    e.open_terminal("")
+    e.open_terminal("", Where.Here)
     e.terms[0].vt.feed(std.bytes.of_str(said))
     e.term_key(0, Press.of(Key { code: '\\', mods: CTRL }))
     e
@@ -67,5 +67,68 @@ test "a terminal that closes gives its view back" {
         r.end_terminal(doc, true, "done")
         assert r.docs.len() == 2 && r.terms.is_empty() && shown(r) == "x\n"
         assert r.type_again() && r.typing_into().is_none() && r.failed
+    }
+}
+
+/// All that has to be as it was: the panes and their sizes, the focus, and each view's text, selections and scroll.
+priv fn drawn(mut e: Editor) -> str {
+    for v in 0..e.views.len() { e.follow_cursor(v) }
+    e.fit_terminals()
+    let out = "keys in ${e.views[e.focus].id}, ${e.docs.len()} documents"
+    for p in e.places() {
+        let v = e.view_at(p.0) ?? { continue }
+        let r = p.1
+        out.push("\n${p.0} at ${r.x},${r.y} ${r.w}x${r.h}: ${e.views[v].doc} from ${e.views[v].top}+${e.views[v].top_row},${e.views[v].left}")
+        for x in e.sel_of(v).ranges { out.push(" ${x.anchor}-${x.head}") }
+    }
+    out
+}
+
+test "opening and ending terminals puts everything back" {
+    provide { Ts, std.sys.Host } {
+        let long = ""
+        for i in 0..300 { long.push("line $i${std.text.repeat(" and more words", i % 13)}\n") }
+        for seed in 0..150 {
+            let r: u64 = seed * 7919 + 1
+            let e = Editor.new()
+            e.opts.soft_wrap = seed % 3 != 0
+            let a = e.add_doc(Text.from_str(long))
+            let b = e.add_doc(Text.from_str(long))
+            for d in 0..e.docs.len() { e.docs[d].path = "/file$d" }
+            e.show(a)
+            for step in 0..12 {
+                r = (r * 1103515245 + 12345) % 2147483648
+                let n = r / 65536
+                match n % 9 {
+                    0 => if e.views.len() < 6 { e.split(false) }
+                    1 => if e.views.len() < 6 { e.split(true) }
+                    2 => if e.views.len() > 1 { let id = e.views[n / 9 % e.views.len()].id; e.close_view(id) }
+                    3 => { let v = n / 9 % e.views.len(); e.focus_view(v) }
+                    4 => e.show(if n / 9 % 2 == 0 { a } else { b })
+                    5 => e.area = Rect { x: 0, y: 0, w: 4 + n / 9 % 150, h: 1 + n / 900 % 50 }
+                    6 => { let id = e.views[e.focus].id; e.panes.turn(id) }
+                    _ => { let at = n * 37 % long.len(); e.set_sel(Sel.one(Range { anchor: at, head: std.num.min(at + n % 40, long.len()) })) }
+                }
+                let was = drawn(mut e)
+                // One terminal, or one opened from another that then ends first or last.
+                let opened: Vec<u64> = []
+                for k in 0..1 + n / 7 % 3 {
+                    e.open_terminal("", match (n / 11 + k) % 5 { 0 | 1 => Where.Right, 2 | 3 => Where.Below, _ => Where.Here })
+                    opened.push(e.views[e.focus].doc)
+                    if e.typing_into() is .Some(i) { e.terms[i].vt.feed(std.bytes.of_str("some\r\noutput")) }
+                    let _ = drawn(mut e)
+                }
+                while !opened.is_empty() {
+                    let k = if n / 13 % 2 == 0 { opened.len() - 1 } else { 0 }
+                    let doc = opened[k]
+                    take_at(mut opened, k)
+                    e.end_terminal(doc, true, "done")
+                    let _ = drawn(mut e)
+                }
+                let now = drawn(mut e)
+                if now != was { std.sys.Stdio.eprintln("seed $seed, step $step, n $n\nwas $was\nnow $now") }
+                assert now == was
+            }
+        }
     }
 }

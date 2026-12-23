@@ -55,8 +55,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
         .Show { path, doc, how, from, to } => {
             if path.is_empty() {
                 if e.doc_at(doc).is_none() { e.fail("that buffer is closed"); return .Some(false) }
-                if how != Where.Here { e.split(how == Where.Below) }
-                e.show(doc)
+                e.show_in(doc, how)
             } else if !e.open_file(path, how, 0, 0) { return .Some(false) }
             let end = e.text().len()
             e.set_sel(Sel.one(Range { anchor: std.num.min(from, end), head: std.num.min(to, end) }))

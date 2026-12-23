@@ -73,8 +73,8 @@ class Bx:
         self.type(text, "-Enter")
 
     def terminal(self, command=""):
-        """Open a terminal, and for a shell wait until it is one, print a mark and note its process."""
-        self.line(":terminal " + command if command else ":terminal")
+        """Open a terminal in this view, and for a shell wait until it is one, print a mark and note its process."""
+        self.line(":terminal! " + command if command else ":terminal!")
         if not command:
             self.line(f"echo $$ > '{self.dir}/pid'; echo MARK$((40+2))")
             self.see("MARK42")

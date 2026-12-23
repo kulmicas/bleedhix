@@ -53,12 +53,12 @@ def run(what, bx, flood):
     if flood == "inside" or what == "in a program":
         os.write(main, b":vsplit\r")
         pump(0.1)
-        os.write(main, b":term sh flood.sh\r")
+        os.write(main, b":term! sh flood.sh\r")
         pump(0.4)
         os.write(main, b"\x1bh")
         pump(0.1)
     if what == "in a program":
-        os.write(main, b":term python3 echo.py\r")
+        os.write(main, b":term! python3 echo.py\r")
         pump(0.4)
     elif bx:
         os.write(main, b"o")

@@ -285,9 +285,9 @@ fn draw_info(mut g: terminal.Grid, s: Skin, area: Rect, title: str, lines: Vec<s
 }
 
 /// The keys that open a menu, and its name.
-const MENUS: [(str, str); 11] = [
+const MENUS: [(str, str); 12] = [
     ("g", "Goto"), ("m", "Match"), ("[", "Left bracket"), ("]", "Right bracket"), ("z", "View"), ("Z", "View"), ("<space>", "Space"),
-    ("<C-w>", "Window"), ("<space>w", "Window"), ("<C-w>n", "New split"), ("<space>wn", "New split"),
+    ("<C-w>", "Window"), ("<space>w", "Window"), ("<space>x", "Terminal"), ("<C-w>n", "New split"), ("<space>wn", "New split"),
 ]
 fn menu_name(keys: [Key]) -> str {
     let shown = show_keys(keys)

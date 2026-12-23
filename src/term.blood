@@ -8,6 +8,8 @@ pub struct Tty {
     /// The command, or empty for the user's shell.
     pub cmd: str
     pub live: bool = true
+    /// Whether a key ever went to it.
+    pub used: bool = false
     /// Bytes for the program, and how many of them it has.
     pub out: std.bytes.Bytes
     pub sent: u64 = 0
@@ -37,16 +39,20 @@ pub fn Editor.typing_into(e: Editor) -> Option<u64> {
     e.live_in(e.focus)
 }
 
-/// Open a terminal in this view. The main loop starts its program.
-pub fn Editor.open_terminal(mut e: Editor, cmd: str) {
+/// Open a terminal, in a view of its own unless `how` is this one. The main loop starts its program.
+pub fn Editor.open_terminal(mut e: Editor, cmd: str, how: Where) {
     let doc = e.add_doc(Text.from_str("\n"))
     let d = e.docs.len() - 1
     e.docs[d].term = if cmd.is_empty() { "shell" } else { cmd.clone() }
-    e.show(doc)
+    e.show_in(doc, how)
     let r = e.rect_of(e.focus)
     e.terms.push(Tty { doc, vt: vt.Terminal.new(std.num.max(r.h, 2) - 1, std.num.max(r.w, 1)), cmd: cmd.clone(), out: std.bytes.Bytes.new() })
     e.mode = Mode.Normal
 }
+/// Open a shell below.
+fn hterminal(mut e: Editor) { e.open_terminal("", Where.Below) }
+/// Open a shell to the right.
+fn vterminal(mut e: Editor) { e.open_terminal("", Where.Right) }
 
 /// Give each terminal the size of its view: of the focused one, when several show it.
 pub fn Editor.fit_terminals(mut e: Editor) {
@@ -65,14 +71,6 @@ priv fn Editor.browse(mut e: Editor, i: u64) {
     e.copy_screen(i)
     e.terms[i].live = false
     e.mode = Mode.Normal
-    let t = e.text()
-    // Rows under the cursor are lines of their own, or nothing.
-    let cur = e.terms[i].vt.cursor()
-    let all = e.terms[i].vt.scrollback_len() + cur.row
-    let line = std.num.min(all, last_line(t))
-    let at = t.line_start(line)
-    e.views[e.focus].top = line - std.num.min(line, cur.row)
-    e.set_sel(Sel.one(Range.at(at)))
 }
 
 /// Go back to typing, when this document is a terminal's. Answers whether it is.
@@ -86,23 +84,31 @@ pub fn Editor.type_again(mut e: Editor) -> bool {
     true
 }
 
-/// Bring a terminal's text into its document, to be searched and copied like any other.
+/// Bring a terminal's text into its document, to be searched and copied like any other. Views that had its
+/// screen show the same part of the text.
 priv fn Editor.copy_screen(mut e: Editor, i: u64) {
     let d = e.doc_at(e.terms[i].doc) ?? { return }
     let text = std.bytes.of_str(e.terms[i].vt.format_plain(e.terms[i].vt.scrollback_len()))
     while !text.is_empty() && (text[text.len() - 1] == '\n' || text[text.len() - 1] == ' ') { let _ = text.pop() ?? 0 }
     text.push('\n')
     e.refresh(d, text)
+    if !e.terms[i].live { return }
+    // Rows under the cursor are lines of their own, or nothing.
+    let cur = e.terms[i].vt.cursor()
+    let line = std.num.min(e.terms[i].vt.scrollback_len() + cur.row, last_line(e.docs[d].text))
+    let at = e.docs[d].text.line_start(line)
+    let focus = e.focus
+    for v in 0..e.views.len() { if e.views[v].doc == e.terms[i].doc { e.focus = v; e.views[v].top = line - std.num.min(line, cur.row); e.views[v].top_row = 0; e.set_sel(Sel.one(Range.at(at))) } }
+    e.focus = focus
 }
 
-/// Its program is gone. The shell's view goes back to what it showed before, unless its text is being
-/// read; a command leaves its output.
+/// Its program is gone. A shell goes with its text, unless that is being read or the shell failed before a
+/// key was typed; a command leaves its output.
 pub fn Editor.end_terminal(mut e: Editor, doc: u64, good: bool, how: str) {
     let i = e.term_of(doc) ?? { return }
-    if e.terms[i].cmd.is_empty() && e.terms[i].live { e.forget(doc); return }
+    if e.terms[i].cmd.is_empty() && e.terms[i].live && (good || e.terms[i].used) { e.forget(doc); return }
     let what = if e.terms[i].cmd.is_empty() { "the shell" } else { e.terms[i].cmd.clone() }
-    let here = e.typing_into() == .Some(i)
-    if here { e.browse(i) } else { e.copy_screen(i) }
+    if e.typing_into() == .Some(i) { e.browse(i) } else { e.copy_screen(i) }
     take_at(mut e.terms, i)
     if good { e.say("$how: $what") } else { e.fail("$how: $what") }
 }
@@ -149,6 +155,7 @@ pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
         return
     }
     e.terms[i].keyed = true
+    e.terms[i].used = true
     let k = vt.Key.Char(p.key)
     for (theirs, ours) in TERM_KEYS { if p.code == theirs { k = ours } }
     if p.code >= terminal.KEY_F1 && p.code < terminal.KEY_F1 + 35 { k = vt.Key.F((p.code - terminal.KEY_F1 + 1).to_u8()) }

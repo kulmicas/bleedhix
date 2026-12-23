@@ -161,9 +161,10 @@ def one(seed):
     plan = r.choice(["noise", "noise", "noise", "raw", "deaf", "stuck", "kill", "kill"])
     try:
         how = {"kill": r.choice(["plain", "raw"]), "noise": "plain"}.get(plan, plan)
-        if plan == "stuck": t.send(":terminal exec python3 -c 'import time,tty; tty.setraw(0); time.sleep(60)'\r")
-        elif r.random() < 0.5: t.send(f":terminal exec python3 noise.py {seed} {how}\r")
-        else: t.send(f":terminal\rpython3 noise.py {seed} {how}\r")
+        opened = r.choice([":terminal!", ":terminal", ":vterminal"])
+        if plan == "stuck": t.send(f"{opened} exec python3 -c 'import time,tty; tty.setraw(0); time.sleep(60)'\r")
+        elif r.random() < 0.5: t.send(f"{opened} exec python3 noise.py {seed} {how}\r")
+        else: t.send(f"{opened}\rpython3 noise.py {seed} {how}\r")
         t.pump(0.15)
         # A program that does not read must not stop bx, however much waits for it.
         if plan == "stuck": t.send("x" * r.choice([1000, 70_000, 300_000]))

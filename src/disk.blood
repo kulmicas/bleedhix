@@ -128,8 +128,7 @@ pub fn Editor.open_file(mut e: Editor, path: str, how: Where, line: u64, col: u6
         let backup = e.backup_of(full)
         if is_there(backup) { e.fail("a save of this file was cut short; the text from before it is in $backup") }
     }
-    match how { .Here => {}, .Below => e.split(true), .Right => e.split(false) }
-    e.show(id)
+    e.show_in(id, how)
     if line > 0 {
         let t = e.text()
         let l = std.num.min(line - 1, last_line(t))

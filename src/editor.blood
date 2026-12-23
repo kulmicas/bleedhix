@@ -66,6 +66,10 @@ pub struct Scrolled { pub doc: u64, pub version: u64, pub cursor: u64, pub w: u6
 pub struct View {
     pub id: u64
     pub doc: u64
+    /// The document it was made to show. A terminal's view closes with its program.
+    pub born: u64
+    /// When keys last went elsewhere, in `Editor.ticks`.
+    pub left_at: u64 = 0
     pub last: Option<Scrolled> = .None
     /// The same for each larger size it had, the largest first, until something but its size changes.
     pub larger: Vec<Scrolled> = []
@@ -235,7 +239,7 @@ pub fn Editor.new() -> Editor {
     let doc = e.add_doc(Text.from_str("\n"))
     let id = e.fresh_id()
     e.panes.view = id
-    e.views.push(View { id, doc, notes: (0, 0), goal_sel: Sel.one(Range.at(0)) })
+    e.views.push(View { id, doc, born: doc, notes: (0, 0), goal_sel: Sel.one(Range.at(0)) })
     e.set_sel(Sel.one(Range { anchor: 0, head: 1 }))
     e
 }

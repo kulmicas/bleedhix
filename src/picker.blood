@@ -134,8 +134,7 @@ pub fn Editor.go(mut e: Editor, to: Option<Go>, how: Where) needs { Ts } {
         .File { path, line, col } => { e.push_jump(); e.jobs.push(Job.Open { path: path.clone(), how, line, col }) }
         .Doc { id } => {
             if e.doc_at(id).is_none() { e.fail("that buffer is closed"); return }
-            if how != Where.Here { e.split(how == Where.Below) }
-            e.show(id)
+            e.show_in(id, how)
         }
         .Place { path, doc, from, to } => { e.push_jump(); e.jobs.push(Job.Show { path: path.clone(), doc, how, from, to }) }
         .Land { path, at } => { e.push_jump(); e.jobs.push(Job.Land { path: path.clone(), how, at }) }
