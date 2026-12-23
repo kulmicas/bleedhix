@@ -247,10 +247,10 @@ fn ex_sort(mut e: Editor, a: Args) {
 }
 priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b)) }
 
-/// :terminal|term ! command... - Open a terminal below, or in this view with !, running your shell or a command.
-fn ex_terminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), if a.force { Where.Here } else { Where.Below }) }
-/// :vterminal|vterm command... - Open a terminal to the right, running your shell or a command.
-fn ex_vterminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), Where.Right) }
+/// :terminal|term|vterminal|vterm ! command... - Open a terminal to the right, or in this view with !, running your shell or a command.
+fn ex_terminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), if a.force { Where.Here } else { Where.Right }) }
+/// :hterminal|hterm command... - Open a terminal below, running your shell or a command.
+fn ex_hterminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), Where.Below) }
 /// :run-shell-command|sh|! command... - Run a shell command and show what it prints.
 fn ex_sh(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Shell { cmd: a.get(0) }) } }
 /// :pipe|| command... - Replace each selection with what a shell command makes of it.

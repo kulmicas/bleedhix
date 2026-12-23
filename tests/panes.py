@@ -128,7 +128,7 @@ NOR = lambda name: (name, "NOR")
 
 @case
 def it_opens_beside_the_file(t):
-    for keys, below in ((RIGHT, 0), (BELOW, 1), ([":vterminal", "-Enter"], 0), ([":terminal", "-Enter"], 1), ([" ", "x", "v"], 0), ([" ", "x", "t"], 1)):
+    for keys, below in ((RIGHT, 0), (BELOW, 1), ([":vterminal", "-Enter"], 0), ([":terminal", "-Enter"], 0), ([":hterminal", "-Enter"], 1), ([" ", "x", "v"], 0), ([" ", "x", "t"], 1)):
         t.shell_with(*keys)
         t.has(A, TERM)
         f, s = t.panes()

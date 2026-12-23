@@ -509,6 +509,7 @@ const TYPED: [(str, str, str, str); 64] = [
     ("goto", "g", "[line]", "Go to a line."),
     ("hsplit", "hs sp", "[path]", "Split below, showing this file or another."),
     ("hsplit-new", "hnew", "", "Split below with a new scratch buffer."),
+    ("hterminal", "hterm", "command...", "Open a terminal below, running your shell or a command."),
     ("indent-style", "", "[style]", "Set or show the indentation: tabs, or 1 to 16 spaces."),
     ("insert-output", "", "command...", "Insert a shell command's output before each selection."),
     ("later", "lat", "[steps]", "Go forward in the undo tree, by steps or by time as in 5m."),
@@ -535,13 +536,12 @@ const TYPED: [(str, str, str, str); 64] = [
     ("set-register", "", "[register] [text]", "Put text in a register."),
     ("show-directory", "pwd", "", "Show the working directory."),
     ("sort", "", "[-r] [--reverse] [-i] [--insensitive]", "Sort the selections; -r reverses, -i ignores case."),
-    ("terminal", "term", "! command...", "Open a terminal below, or in this view with !, running your shell or a command."),
+    ("terminal", "term vterminal vterm", "! command...", "Open a terminal to the right, or in this view with !, running your shell or a command."),
     ("theme", "", "[theme]", "Use another color theme, or show which one is used."),
     ("toggle-option", "toggle", "[option] [value...]", "Switch a setting on or off, or to the next of some values."),
     ("update", "u", "! [--no-format]", "Write the file if it changed."),
     ("vsplit", "vs", "[path]", "Split to the right, showing this file or another."),
     ("vsplit-new", "vnew", "", "Split to the right with a new scratch buffer."),
-    ("vterminal", "vterm", "command...", "Open a terminal to the right, running your shell or a command."),
     ("write", "w", "! [path] [--no-format]", "Write the file."),
     ("write-all", "wa", "! [--no-format]", "Write every file that changed."),
     ("write-buffer-close", "wbc", "! [path] [--no-format]", "Write the file and close the buffer."),
@@ -577,39 +577,39 @@ pub fn run_typed(mut e: Editor, id: u32, a: Args) needs { Ts } {
         21 => ex_goto(mut e, a)
         22 => ex_hsplit(mut e, a)
         23 => ex_hsplit_new(mut e, a)
-        24 => ex_indent_style(mut e, a)
-        25 => ex_insert_output(mut e, a)
-        26 => ex_later(mut e, a)
-        27 => ex_line_ending(mut e, a)
-        28 => ex_lsp_restart(mut e, a)
-        29 => ex_lsp_stop(mut e, a)
-        30 => ex_lsp_command(mut e, a)
-        31 => ex_move(mut e, a)
-        32 => ex_new(mut e, a)
-        33 => ex_open(mut e, a)
-        34 => ex_pipe(mut e, a)
-        35 => ex_pipe_to(mut e, a)
-        36 => ex_quit(mut e, a)
-        37 => ex_quit_all(mut e, a)
-        38 => ex_read(mut e, a)
-        39 => ex_redraw(mut e, a)
-        40 => ex_reflow(mut e, a)
-        41 => ex_reload(mut e, a)
-        42 => ex_reload_all(mut e, a)
-        43 => ex_diffget(mut e, a)
-        44 => ex_sh(mut e, a)
-        45 => ex_language(mut e, a)
-        46 => ex_set(mut e, a)
-        47 => ex_set_register(mut e, a)
-        48 => ex_pwd(mut e, a)
-        49 => ex_sort(mut e, a)
-        50 => ex_terminal(mut e, a)
-        51 => ex_theme(mut e, a)
-        52 => ex_toggle(mut e, a)
-        53 => ex_update(mut e, a)
-        54 => ex_vsplit(mut e, a)
-        55 => ex_vsplit_new(mut e, a)
-        56 => ex_vterminal(mut e, a)
+        24 => ex_hterminal(mut e, a)
+        25 => ex_indent_style(mut e, a)
+        26 => ex_insert_output(mut e, a)
+        27 => ex_later(mut e, a)
+        28 => ex_line_ending(mut e, a)
+        29 => ex_lsp_restart(mut e, a)
+        30 => ex_lsp_stop(mut e, a)
+        31 => ex_lsp_command(mut e, a)
+        32 => ex_move(mut e, a)
+        33 => ex_new(mut e, a)
+        34 => ex_open(mut e, a)
+        35 => ex_pipe(mut e, a)
+        36 => ex_pipe_to(mut e, a)
+        37 => ex_quit(mut e, a)
+        38 => ex_quit_all(mut e, a)
+        39 => ex_read(mut e, a)
+        40 => ex_redraw(mut e, a)
+        41 => ex_reflow(mut e, a)
+        42 => ex_reload(mut e, a)
+        43 => ex_reload_all(mut e, a)
+        44 => ex_diffget(mut e, a)
+        45 => ex_sh(mut e, a)
+        46 => ex_language(mut e, a)
+        47 => ex_set(mut e, a)
+        48 => ex_set_register(mut e, a)
+        49 => ex_pwd(mut e, a)
+        50 => ex_sort(mut e, a)
+        51 => ex_terminal(mut e, a)
+        52 => ex_theme(mut e, a)
+        53 => ex_toggle(mut e, a)
+        54 => ex_update(mut e, a)
+        55 => ex_vsplit(mut e, a)
+        56 => ex_vsplit_new(mut e, a)
         57 => ex_write(mut e, a)
         58 => ex_write_all(mut e, a)
         59 => ex_write_buffer_close(mut e, a)

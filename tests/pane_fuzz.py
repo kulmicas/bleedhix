@@ -60,7 +60,7 @@ class Run(Bx):
         wide, high = (int(x) for x in self.run("display", "-p", "#{pane_width} #{pane_height}").split())
         many = len(self.names() or []) > 4 or wide < 80 or high < 20
         if n < 5 and not many:
-            keys = r.choice([RIGHT, BELOW, RIGHT, BELOW, [":terminal!", "-Enter"], [":vterminal sleep 40", "-Enter"], [":terminal seq 30; sleep 0.2; exit 3", "-Enter"]])
+            keys = r.choice([RIGHT, BELOW, RIGHT, BELOW, [":terminal!", "-Enter"], [":vterminal sleep 40", "-Enter"], [":hterminal seq 30; sleep 0.2; exit 3", "-Enter"]])
             self.did.append("".join(keys))
             self.normal()
             self.type(*keys)
