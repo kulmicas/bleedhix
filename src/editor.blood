@@ -389,7 +389,7 @@ pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
     while e.jobs.is_empty() && !e.quit {
         let key = e.todo.pop() catch { NotFound { .. } => return }
         if key.code == MACRO_END { let _ = e.replaying.pop() ?? 0; continue }
-        if e.typing_into() is .Some(i) { e.term_key(i, key) } else { e.press(key) }
+        if e.typing_into() is .Some(i) { e.term_key(i, Press.of(key)) } else { e.press(key) }
     }
 }
 /// Help in a box goes away at the next key; Esc does only that, and C-u and C-d scroll it.

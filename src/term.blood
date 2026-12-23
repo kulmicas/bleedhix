@@ -25,6 +25,10 @@ pub fn Editor.live_in(e: Editor, v: u64) -> Option<u64> {
     let i = e.term_of(e.views[v].doc) ?? { return .None }
     if e.terms[i].live { .Some(i) } else { .None }
 }
+/// How the outer terminal should report keys, in the kitty protocol's flags. Files need escape codes for the
+/// keys that need them and nothing else, as hx2 asks: with more flags Shift alone arrives as a key, and a
+/// character typed with Shift+Option can look the same as an Alt key. A program gets what it asked for too.
+pub fn Editor.key_flags(e: Editor) -> u8 { 5 | (if e.typing_into() is .Some(i) { e.terms[i].vt.kitty_flags().bits() } else { 0 }) }
 /// The terminal that keys go to.
 pub fn Editor.typing_into(e: Editor) -> Option<u64> {
     if e.prompt.is_some() || e.picker.is_some() || e.wait != Wait.Nothing || !e.keys.is_empty() { return .None }
@@ -101,23 +105,71 @@ pub fn Editor.end_terminal(mut e: Editor, doc: u64, good: bool, how: str) {
     if good { e.say("$how: $what") } else { e.fail("$how: $what") }
 }
 
-/// The keys without a character, as we name them and as the program is told of them.
+/// A key as the outer terminal reported it: what `terminal.Event.Key` holds.
+@derive(Copy)
+pub struct Press { pub code: u32, pub mods: u8, pub kind: u8, pub key: u32, pub us: Option<u32> }
+
+/// One of our keys, as a terminal would report it.
+fn Press.of(k: Key) -> Press {
+    let code = k.code
+    if code > KEY_F0 && code <= KEY_F0 + 35 { code = terminal.KEY_F1 + code - KEY_F0 - 1 }
+    for (theirs, ours) in NAMED_KEYS { if k.code == ours { code = theirs } }
+    let upper = code >= 'A' && code <= 'Z'
+    let mods: u8 = 0
+    if k.mods & SHIFT != 0 || upper { mods |= terminal.MOD_SHIFT }
+    if k.mods & ALT != 0 { mods |= terminal.MOD_ALT }
+    if k.mods & CTRL != 0 { mods |= terminal.MOD_CTRL }
+    Press { code, mods, kind: terminal.KEY_PRESS, key: if upper { code + 32 } else { code }, us: .None }
+}
+
+/// The keys without a character, as the two packages name them.
 const TERM_KEYS: [(u32, vt.Key); 14] = [
-    (KEY_TAB, vt.Key.Tab), (KEY_RET, vt.Key.Enter), (KEY_ESC, vt.Key.Escape), (KEY_BACKSPACE, vt.Key.Backspace),
-    (KEY_INS, vt.Key.Insert), (KEY_DEL, vt.Key.Delete), (KEY_LEFT, vt.Key.Left), (KEY_RIGHT, vt.Key.Right),
-    (KEY_UP, vt.Key.Up), (KEY_DOWN, vt.Key.Down), (KEY_PAGEUP, vt.Key.PageUp), (KEY_PAGEDOWN, vt.Key.PageDown),
-    (KEY_HOME, vt.Key.Home), (KEY_END, vt.Key.End),
+    (terminal.KEY_TAB, vt.Key.Tab), (terminal.KEY_ENTER, vt.Key.Enter), (terminal.KEY_ESCAPE, vt.Key.Escape), (terminal.KEY_BACKSPACE, vt.Key.Backspace),
+    (terminal.KEY_INSERT, vt.Key.Insert), (terminal.KEY_DELETE, vt.Key.Delete), (terminal.KEY_LEFT, vt.Key.Left), (terminal.KEY_RIGHT, vt.Key.Right),
+    (terminal.KEY_UP, vt.Key.Up), (terminal.KEY_DOWN, vt.Key.Down), (terminal.KEY_PAGE_UP, vt.Key.PageUp), (terminal.KEY_PAGE_DOWN, vt.Key.PageDown),
+    (terminal.KEY_HOME, vt.Key.Home), (terminal.KEY_END, vt.Key.End),
+]
+/// The keypad, in the order of its codes from 57399.
+const PAD: [vt.KeypadKey; 29] = [
+    vt.KeypadKey.Digit0, vt.KeypadKey.Digit1, vt.KeypadKey.Digit2, vt.KeypadKey.Digit3, vt.KeypadKey.Digit4, vt.KeypadKey.Digit5, vt.KeypadKey.Digit6,
+    vt.KeypadKey.Digit7, vt.KeypadKey.Digit8, vt.KeypadKey.Digit9, vt.KeypadKey.Decimal, vt.KeypadKey.Divide, vt.KeypadKey.Multiply, vt.KeypadKey.Subtract,
+    vt.KeypadKey.Add, vt.KeypadKey.Enter, vt.KeypadKey.Equal, vt.KeypadKey.Separator, vt.KeypadKey.Left, vt.KeypadKey.Right, vt.KeypadKey.Up, vt.KeypadKey.Down,
+    vt.KeypadKey.PageUp, vt.KeypadKey.PageDown, vt.KeypadKey.Home, vt.KeypadKey.End, vt.KeypadKey.Insert, vt.KeypadKey.Delete, vt.KeypadKey.Begin,
 ]
 
-/// Send a key to the program, or take the one that is ours: `Ctrl-\` stops typing.
-pub fn Editor.term_key(mut e: Editor, i: u64, key: Key) {
-    if key == (Key { code: '\\', mods: CTRL }) { e.browse(i); return }
-    let k = vt.Key.Char(key.code)
-    for (ours, theirs) in TERM_KEYS { if key.code == ours { k = theirs } }
-    if key.code > KEY_F0 && key.code <= KEY_F0 + 35 { k = vt.Key.F((key.code - KEY_F0).to_u8()) }
-    let mods = vt.KeyMods { shift: key.mods & SHIFT != 0, alt: key.mods & ALT != 0, ctrl: key.mods & CTRL != 0 }
-    let text = if k is .Char(_) && !mods.ctrl { std.text.from_scalar(key.code) } else { "" }
-    let out = e.terms[i].vt.encode_key(vt.KeyEvent { key: k, mods, action: .Press, text, shifted_key: .None, base_layout_key: .None }, vt.OptionAsAlt.Both)
+/// Send a key the way the program asked for keys. `Ctrl-\` and `Alt-h/j/k/l` are ours: they stop
+/// typing, and move to another view.
+pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
+    let down = p.kind != terminal.KEY_RELEASE
+    if p.mods == terminal.MOD_CTRL && p.code == '\\' { if down { e.browse(i) }; return }
+    if p.mods == terminal.MOD_ALT && (p.code == 'h' || p.code == 'j' || p.code == 'k' || p.code == 'l') {
+        if down { match p.code { 'h' => jump_view_left(mut e), 'j' => jump_view_down(mut e), 'k' => jump_view_up(mut e), _ => jump_view_right(mut e) } }
+        return
+    }
+    let k = vt.Key.Char(p.key)
+    for (theirs, ours) in TERM_KEYS { if p.code == theirs { k = ours } }
+    if p.code >= terminal.KEY_F1 && p.code < terminal.KEY_F1 + 35 { k = vt.Key.F((p.code - terminal.KEY_F1 + 1).to_u8()) }
+    if p.key >= 57399 && p.key < 57399 + PAD.len().to_u32() { k = vt.Key.Keypad(PAD[(p.key - 57399).to_u64()]) }
+    let mods = vt.KeyMods { shift: p.mods & terminal.MOD_SHIFT != 0, alt: p.mods & terminal.MOD_ALT != 0, ctrl: p.mods & terminal.MOD_CTRL != 0, super_key: p.mods & terminal.MOD_SUPER != 0 }
+    let asked = e.terms[i].vt.kitty_flags().bits()
+    // Lock, volume and modifier keys: `vt` sends them as characters unless every key was asked for
+    // (tests/blood/vt-silent-keys.md). Command has no bytes outside the kitty protocol.
+    let silent = k is .Char(_) && p.code >= 57344 && p.code <= 63743 && p.key == p.code
+    if silent && asked & 8 == 0 || mods.super_key && asked == 0 { return }
+    // Text from an input method, which no key stands for.
+    if p.key == p.code && p.us.is_none() && p.code >= 128 && !silent && p.mods == 0 && k is .Char(_) {
+        if down { e.terms[i].out.push_str(std.text.from_scalar(p.code)) }
+        return
+    }
+    let types = (k is .Char(_) || k is .Keypad(_)) && !mods.ctrl && !mods.super_key && p.code >= 32 && (p.code < 57344 || p.code > 63743 || p.key == 0)
+    // Option that made a character of its own is no Alt.
+    let made = mods.alt && types && p.code != p.key && !mods.shift
+    let out = e.terms[i].vt.encode_key(vt.KeyEvent {
+        key: k, mods, action: if !down { .Release } else if p.kind == terminal.KEY_REPEAT { .Repeat } else { .Press }
+        text: if types { std.text.from_scalar(p.code) } else { "" }
+        shifted_key: if types && mods.shift && p.code != p.key { .Some(p.code) } else { .None }
+        base_layout_key: if p.us == .Some(p.key) { .None } else { p.us }
+    }, if made { vt.OptionAsAlt.None } else { vt.OptionAsAlt.Both })
     e.terms[i].out.push_bytes(out.view_of())
 }
 

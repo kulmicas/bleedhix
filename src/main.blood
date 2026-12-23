@@ -69,9 +69,8 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
-    // Escape codes for the keys that need them and nothing else, as hx2 asks. With more flags Shift alone
-    // arrives as a key, and a character typed with Shift+Option can look the same as an Alt key.
-    if u.modes.kitty != 0 { u.modes.kitty = 5 }
+    let flags = e.key_flags()
+    if u.modes.kitty != 0 { u.modes.kitty = flags }
     let io = Io {}
     let buf: Vec<u8> = Vec.filled(TURN, 0)
     let shells: Vec<Shell> = Vec.new_linear()
@@ -100,6 +99,11 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             typed = false
             drawn = e.now_ns
         }
+        if u.modes.kitty != 0 && flags != e.key_flags() {
+            flags = e.key_flags()
+            // Set, not pushed, so that nothing piles up and leaving takes all of it back.
+            let _ = h.write(std.bytes.of_str("\x1b[=$flags;1u"))
+        }
         let fds = std.os.poll_batch(0, std.os.POLLIN)
         let used: u64 = 1
         // Whether something needs a look though `poll` will not say so.
@@ -124,15 +128,19 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             let ev = u.read_event(buf.view_range(0, n.to_u64()))
             match ev {
                 .None => break
-                .Key { code, mods, kind, .. } => {
+                .Key { code, mods, kind, key: plain, us_key } => {
+                    if e.typing_into() is .Some(i) { if e.todo.is_empty() && e.jobs.is_empty() {
+                        if e.recording.is_some() && kind != terminal.KEY_RELEASE { if key_of(code, mods) is .Some(k) { e.macro.push(k) } }
+                        e.term_key(i, Press { code, mods, kind, key: plain, us: us_key })
+                        // What a key does in a program is drawn when the program answers.
+                        if e.typing_into() != .Some(i) { typed = true }
+                        continue
+                    } }
                     if kind == terminal.KEY_RELEASE { continue }
                     let key = key_of(code, mods) ?? { continue }
                     // While a program holds up the editor, Esc gives up on it and keys wait.
-                    let before = e.typing_into()
                     if key.code == KEY_ESC && (!io.kids.is_empty() || e.format_question > 0) { io.cancel(mut e) } else { e.type_key(key) }
-                    work(mut io, mut e)
-                    // What a key does in a program is drawn when the program answers.
-                    if before.is_none() || e.typing_into().is_none() { typed = true }
+                    typed = true
                 }
                 .Paste { span } => { 
                     let from = span.off.to_u64()

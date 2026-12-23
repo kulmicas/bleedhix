@@ -6,7 +6,7 @@ priv fn browsing(said: str) -> Editor needs { Ts } {
     e.docs[0].path = "/file"
     e.open_terminal("")
     e.terms[0].vt.feed(std.bytes.of_str(said))
-    e.term_key(0, Key { code: '\\', mods: CTRL })
+    e.term_key(0, Press.of(Key { code: '\\', mods: CTRL }))
     e
 }
 priv fn keys_in(keys: str) -> Vec<Key> { parse_keys(keys) catch { BadKey { .. } => [] } }
@@ -47,7 +47,7 @@ test "a terminal's text comes into its document" {
         let _ = e.type_again()
         assert e.typing_into() == .Some(0)
         e.terms[0].vt.feed(std.bytes.of_str("c\r\nd"))
-        e.term_key(0, Key { code: '\\', mods: CTRL })
+        e.term_key(0, Press.of(Key { code: '\\', mods: CTRL }))
         assert shown(e) == "a\nb\n$ c\nd\n"
         // Neither counts as a change to go back to.
         assert e.docs[1].changed_at == 0 && e.docs[1].history.revs.len() < 2
