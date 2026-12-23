@@ -11,6 +11,8 @@ pub struct Tty {
     /// Bytes for the program, and how many of them it has.
     pub out: std.bytes.Bytes
     pub sent: u64 = 0
+    /// A key went to the program, and nothing came back yet.
+    pub keyed: bool = false
 }
 
 /// Replies a program asks for but never reads are dropped beyond this.
@@ -142,10 +144,11 @@ const PAD: [vt.KeypadKey; 29] = [
 pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
     let down = p.kind != terminal.KEY_RELEASE
     if p.mods == terminal.MOD_CTRL && p.code == '\\' { if down { e.browse(i) }; return }
-    if p.mods == terminal.MOD_ALT && (p.code == 'h' || p.code == 'j' || p.code == 'k' || p.code == 'l') {
+    if p.mods == terminal.MOD_ALT && "hjkl".contains(std.text.from_scalar(p.code)) {
         if down { match p.code { 'h' => jump_view_left(mut e), 'j' => jump_view_down(mut e), 'k' => jump_view_up(mut e), _ => jump_view_right(mut e) } }
         return
     }
+    e.terms[i].keyed = true
     let k = vt.Key.Char(p.key)
     for (theirs, ours) in TERM_KEYS { if p.code == theirs { k = ours } }
     if p.code >= terminal.KEY_F1 && p.code < terminal.KEY_F1 + 35 { k = vt.Key.F((p.code - terminal.KEY_F1 + 1).to_u8()) }
@@ -154,14 +157,15 @@ pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
     let asked = e.terms[i].vt.kitty_flags().bits()
     // Lock, volume and modifier keys: `vt` sends them as characters unless every key was asked for
     // (tests/blood/vt-silent-keys.md). Command has no bytes outside the kitty protocol.
-    let silent = k is .Char(_) && p.code >= 57344 && p.code <= 63743 && p.key == p.code
+    let private = p.code >= 57344 && p.code <= 63743
+    let silent = k is .Char(_) && private && p.key == p.code
     if silent && asked & 8 == 0 || mods.super_key && asked == 0 { return }
     // Text from an input method, which no key stands for.
     if p.key == p.code && p.us.is_none() && p.code >= 128 && !silent && p.mods == 0 && k is .Char(_) {
         if down { e.terms[i].out.push_str(std.text.from_scalar(p.code)) }
         return
     }
-    let types = (k is .Char(_) || k is .Keypad(_)) && !mods.ctrl && !mods.super_key && p.code >= 32 && (p.code < 57344 || p.code > 63743 || p.key == 0)
+    let types = (k is .Char(_) || k is .Keypad(_)) && !mods.ctrl && !mods.super_key && p.code >= 32 && !private
     // Option that made a character of its own is no Alt.
     let made = mods.alt && types && p.code != p.key && !mods.shift
     let out = e.terms[i].vt.encode_key(vt.KeyEvent {
@@ -260,7 +264,7 @@ pub fn start_shells(mut shells: Vec<Shell>, mut e: Editor) needs { pty.PtySys, s
 }
 
 /// Move bytes both ways, at most `TURN` from each program. Answers whether anything on screen changed.
-pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>) -> bool needs { pty.PtySys, Sys, std.os.Libc } {
+pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>, mut typed: bool) -> bool needs { pty.PtySys, Sys, std.os.Libc } {
     let moved = false
     let events: Vec<vt.Event> = []
     let k: u64 = 0
@@ -274,6 +278,8 @@ pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>) -> 
                 e.terms[i].vt.drain_events(mut events)
                 for x in events { if x is .Reply(b) { if e.terms[i].out.len() - e.terms[i].sent < MOST_REPLIES { e.terms[i].out.push_bytes(b.view_of()) } } }
                 moved = true
+                // The answer to a key is drawn at once, whatever else prints.
+                if e.terms[i].keyed { e.terms[i].keyed = false; typed = true }
             }
             if n == 0 { shells[k].closed = true }
             e.terms[i].send(shells[k].fd)
