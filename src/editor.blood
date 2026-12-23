@@ -59,9 +59,16 @@ pub struct Stamp { pub size: u64, pub modified_ns: i64, pub inode: u64 }
 
 pub struct Jump { pub doc: u64, pub sel: Sel }
 
+/// How a view was scrolled when a file was last drawn in it, and all that decides that.
+@derive(Copy, Eq)
+pub struct Scrolled { pub doc: u64, pub version: u64, pub cursor: u64, pub w: u64, pub h: u64, pub top: u64, pub row: u64, pub left: u64 }
+
 pub struct View {
     pub id: u64
     pub doc: u64
+    pub last: Option<Scrolled> = .None
+    /// The same for each larger size it had, the largest first, until something but its size changes.
+    pub larger: Vec<Scrolled> = []
     pub jumps: Vec<Jump> = []
     /// Where in `jumps` we are; its length when not jumping around.
     pub jump_at: u64 = 0

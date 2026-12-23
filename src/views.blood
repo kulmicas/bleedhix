@@ -53,7 +53,12 @@ pub fn Editor.forget(mut e: Editor, id: u64) {
         // From a terminal, to where it was opened.
         let n = e.views[v].jumps.len()
         let back = if shell && n > 0 { e.views[v].jumps[n - 1].doc } else { next }
-        if e.views[v].doc == id { e.focus = v; e.views[v].doc = back; let s = e.sel(); e.set_sel(s) }
+        if e.views[v].doc != id { continue }
+        e.focus = v
+        e.views[v].doc = back
+        let s = e.sel()
+        e.set_sel(s)
+        if e.views[v].last is .Some(p) { if p.doc == back { e.scroll_to(v, p) } }
     }
     e.focus = focus
 }

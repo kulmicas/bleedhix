@@ -167,14 +167,40 @@ pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {
     Sel.one(Range.at(0))
 }
 
+priv fn Editor.scrolled(e: Editor, v: u64, d: u64, a: Rect) -> Scrolled {
+    Scrolled { doc: e.docs[d].id, version: e.docs[d].version, cursor: e.sel_of(v).lead().cursor(e.docs[d].text), w: a.w, h: a.h, top: e.views[v].top, row: e.views[v].top_row, left: e.views[v].left }
+}
+
+/// Put a view that was smaller for a while, as beside a terminal, back to where it was then, unless
+/// something but its size changed.
+priv fn Editor.regain(mut e: Editor, v: u64, d: u64, a: Rect) {
+    if !e.docs[d].term.is_empty() { return }
+    let was = e.views[v].last ?? { return }
+    let now = e.scrolled(v, d, a)
+    if (Scrolled { w: a.w, h: a.h, ..was }) != now { e.views[v].larger.clear(); return }
+    if was == now { return }
+    let fit = e.views[v].larger.filter { x => x.w <= a.w && x.h <= a.h }
+    if fit.is_empty() {
+        e.views[v].larger.push(was)
+        if e.views[v].larger.len() > 100 { take_at(mut e.views[v].larger, 0) }
+        return
+    }
+    let rest = e.views[v].larger.filter { x => x.w > a.w || x.h > a.h }
+    e.views[v].larger = rest
+    e.scroll_to(v, fit[0])
+}
+pub fn Editor.scroll_to(mut e: Editor, v: u64, p: Scrolled) { e.views[v].top = p.top; e.views[v].top_row = p.row; e.views[v].left = p.left }
+
 /// Scroll a view as little as it takes to show its cursor; a far jump puts it in the middle.
 pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
+    if e.live_in(v).is_some() { return }
     let r = e.rect_of(v)
     let a = e.text_area(v, r)
     if a.h == 0 { return }
     let w = e.wrap_in(v, a)
     let d = e.doc_at(e.views[v].doc) ?? { return }
     let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
+    e.regain(v, d, a)
     let top = Spot { line: e.views[v].top, row: e.views[v].top_row }
     let left = e.views[v].left
     {
@@ -202,4 +228,5 @@ pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
     e.views[v].top = top.line
     e.views[v].top_row = top.row
     e.views[v].left = left
+    if e.docs[d].term.is_empty() { e.views[v].last = .Some(e.scrolled(v, d, a)) }
 }
