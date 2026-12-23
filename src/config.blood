@@ -129,7 +129,7 @@ fn Editor.read_keys(mut e: Editor, mode: str, before: [Key], t: toml.Value, mut 
         if x.value is .Str { v } { steps.push(v.clone()) }
         if x.value is .Array { items } { for i in items { if i is .Str { v } { steps.push(v.clone()) } } }
         let good = !steps.is_empty()
-        for s in steps { if !s.starts_with(":") && s != "no_op" && find_command(s).is_none() { bad.push(s.clone()); good = false } }
+        for s in steps { if !s.starts_with(":") && s != "no_op" && find_command(s).is_none() && moving(s).is_none() { bad.push(s.clone()); good = false } }
         if !good { continue }
         let cmd = BOUND + e.bound.len().to_u32()
         if steps.len() == 1 { if find_command(steps[0]) is .Some(c) { cmd = c } }
@@ -138,11 +138,29 @@ fn Editor.read_keys(mut e: Editor, mode: str, before: [Key], t: toml.Value, mut 
     }
 }
 
+/// The motion that an `extend_` name of hx2's makes in select mode: `extend_line_down` is `move_line_down` there.
+priv fn moving(name: str) -> Option<u32> {
+    if !name.starts_with("extend_") { return .None }
+    let rest = name[7..name.len()]
+    for start in ["", "move_", "go", "find_"] { if find_command("$start$rest") is .Some(c) { return .Some(c) } }
+    .None
+}
+/// Run a command by name. False when there is none.
+pub fn Editor.run_named(mut e: Editor, name: str) -> bool needs { Ts } {
+    if find_command(name) is .Some(c) { run_command(mut e, c); return true }
+    let c = moving(name) ?? { return false }
+    let before = e.mode
+    e.mode = Mode.Select
+    run_command(mut e, c)
+    if e.mode == Mode.Select { e.mode = before }
+    true
+}
+
 /// Run what a key is bound to.
 pub fn Editor.run_bound(mut e: Editor, cmd: u32) needs { Ts } {
     if cmd < BOUND { run_command(mut e, cmd); return }
     for s in e.bound[(cmd - BOUND).to_u64()].clone() {
-        if s.starts_with(":") { let line = s[1..s.len()].clone(); e.run_line(line) } else if find_command(s) is .Some(c) { run_command(mut e, c) }
+        if s.starts_with(":") { let line = s[1..s.len()].clone(); e.run_line(line) } else { let _ = e.run_named(s) }
     }
 }
 

@@ -12,6 +12,7 @@ bx - a modal text editor
 
 bx [FILE[:LINE[:COLUMN]]]...     edit files
 bx DIR                           pick a file in a directory
+  +LINE                          go to that line of the first file; + alone is the last
   --vsplit, --hsplit             open the files side by side, or stacked
   -w, --working-dir DIR          start in DIR
   -c, --config FILE              use this config file
@@ -26,6 +27,7 @@ pub fn main() -> u8 {
         let split: Option<Where> = .None
         let files: Vec<str> = []
         let config = ""
+        let at: u64 = 0
         let args = std.os.args()
         let i: u64 = 0
         while i < args.len() {
@@ -38,7 +40,8 @@ pub fn main() -> u8 {
                 "--hsplit" => split = .Some(Where.Below)
                 "-c" | "--config" => { if i < args.len() { config = e.full_path(args[i]); i += 1 } }
                 "-w" | "--working-dir" => { if i < args.len() { e.cwd = e.full_path(args[i]); i += 1 } }
-                _ => if a.len() > 1 && a.starts_with("-") && a != "--" { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else if a != "--" { files.push(a) }
+                "+" => at = std.u64.MAX
+                _ => if a.starts_with("+") && number(a[1..a.len()]) is .Some(n) { at = n } else if a.len() > 1 && a.starts_with("-") && a != "--" { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else if a != "--" { files.push(a) }
             }
         }
         e.root = project_of(e.cwd)
@@ -50,6 +53,7 @@ pub fn main() -> u8 {
         }
         for k in 0..files.len() {
             let (path, line, col) = split_place(files[k])
+            if k == 0 && at > 0 { line = at; col = 1 }
             let how = if k == 0 { Where.Here } else { split ?? Where.Here }
             e.jobs.push(Job.Open { path: e.full_path(path), how, line, col })
         }

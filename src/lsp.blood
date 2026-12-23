@@ -39,6 +39,7 @@ pub struct Question {
     /// Requests still open: the server's index and the request's number.
     pub open: Vec<(u64, u64)> = []
     pub got: Vec<(u64, std.json.Value)> = []
+    pub asked: u64
     pub until: u64
     /// Why a server could not answer.
     pub failed: str = ""
@@ -160,7 +161,7 @@ pub fn Editor.sync(mut e: Editor, d: u64) {
 /// Answers how many were asked; `want` runs when their answers are in.
 pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method: str, params: (Editor, bool) -> str) -> u64 {
     e.sync(d)
-    let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, until: e.now_ns + ANSWER_NS }
+    let q = Question { id: e.fresh_id(), want: move want, doc: e.docs[d].id, version: e.docs[d].version, asked: e.now_ns, until: e.now_ns + ANSWER_NS }
     for i in e.servers_of(d) {
         if !e.servers[i].can(can) { continue }
         let p = params(e, e.servers[i].utf16)
@@ -176,7 +177,7 @@ pub fn Editor.question(mut e: Editor, d: u64, move want: Want, can: str, method:
 pub fn Editor.question_one(mut e: Editor, i: u64, move want: Want, doc: u64, method: str, params: str) {
     let n = e.fresh_id()
     let version = if e.doc_at(doc) is .Some(d) { e.docs[d].version } else { 0 }
-    e.questions.push(Question { id: n, want: move want, doc, version, open: [(i, n)], until: e.now_ns + ANSWER_NS * 5 })
+    e.questions.push(Question { id: n, want: move want, doc, version, open: [(i, n)], asked: e.now_ns, until: e.now_ns + ANSWER_NS * 5 })
     e.servers[i].send("{\"jsonrpc\":\"2.0\",\"id\":$n,\"method\":\"$method\",\"params\":$params}")
 }
 const ANSWER_NS: u64 = 2_000_000_000

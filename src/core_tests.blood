@@ -106,3 +106,16 @@ test "a closing bracket steps over the one that was put there" {
         }
     }
 }
+
+test "hx2's extend names select, and leave normal mode as it was" {
+    provide { Ts } {
+        let e = Editor.new()
+        e.change([Edit { from: 0, to: 1, text: std.bytes.of_str("one two\nthree\n") }], .None)
+        e.set_sel(Sel.one(Range.at(0)))
+        assert e.run_named("extend_to_line_end") && e.mode == Mode.Normal
+        assert e.sel().lead() == Range { anchor: 0, head: 7 }
+        assert e.run_named("extend_line_down")
+        assert e.sel().lead().from() == 0 && e.sel().lead().to() > 8
+        assert !e.run_named("extend_nothing")
+    }
+}

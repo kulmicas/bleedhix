@@ -22,7 +22,7 @@ pub fn Editor.run_line(mut e: Editor, line: str) needs { Ts } {
     if force { name = name[0..name.len() - 1].clone() }
     let id = find_typed(name) ?? {
         // Any command a key can run can be typed too.
-        if find_command(name) is .Some(c) { run_command(mut e, c); return }
+        if e.run_named(name) { return }
         e.fail("no such command: '$name'")
         return
     }
