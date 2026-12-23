@@ -82,7 +82,7 @@ All three are too fast to feel. The bytes match because `tui` uses the same
 grid and encoder. `tui` adds 12,000 lines of layout, focus and mouse handling
 for an editor whose layout is a tree of splits and one popup.
 
-## 4. Embedded terminal: libghostty-vt 1.0.2
+## 4. Embedded terminal: Blood's `vt` package
 
 Both emulators ran from Blood on the same recordings: vim, htop 3.5.3 and a
 4.9 MB coloured compiler log, on a 120x40 screen.
@@ -99,19 +99,17 @@ Both emulators ran from Blood on the same recordings: vim, htop 3.5.3 and a
 | Added to the repo per platform | 2.8 MB stripped, about 1 MB in git, plus 0.6 MB of headers | nothing |
 
 tmux sided with neither in 31 of the 60 shrunken cases, and with both in 4.
-Resets, emoji and resizes were left out of that count. `vt` keeps separate tab
-stops for the alternate screen and mishandles a tab at the right edge. It is
-leaner but not at least as correct, so ghostty stays. This is close: `vt` is
-faster and free to carry, so look again once those two bugs are fixed.
+Resets, emoji and resizes were left out of that count.
 
-The binding is C, compiled against ghostty's headers, so the compiler checks
-every constant and struct. hx2 copies them by hand into 934 lines of Rust.
+The first choice was ghostty, because `vt` misplaces two rare tabs
+(`tests/blood/vt-tabs.md`). The user chose `vt` on 2026-12-23: real programs
+look the same in both, it is faster, and there is no library to vendor for
+three platforms, no Zig, and no binding. It also brings key, mouse and paste
+encoding, resize with reflow, search in the scrollback, and marks of which
+rows changed.
 
-- hx2's `Alt-b` bug: `ghostty_key_encoder_set_from_terminal` turns Option-as-Alt
-  off on every call. Setting it afterwards sends `Esc b`.
-- Emoji made of several characters need mode 2027, which ghostty leaves off.
-- Remove debug symbols before vendoring: 12.5 MB becomes 2.8 MB and still links.
-- Open: the Linux libraries must be built with Zig 0.17. Only macOS is ready.
+If `vt` ever fails on a real program, the ghostty prototype and its notes are in
+`.ref/keep/terminal`.
 
 ## 5. Concurrency: one thread, one `poll`
 
@@ -179,6 +177,7 @@ Does not:
   (`tools/needs.py` writes it).
 - A closure called in a loop and then moved breaks the build:
   `tests/blood/closure-then-move.md`. No function values are stored.
+- The `vt` package misplaces two rare tabs: `tests/blood/vt-tabs.md`.
 - Blood's grammar gives one text two trees, depending on the edits before:
   `tests/blood/two-trees.md`. Colours are made equal for both; `A-o` may still
   stop at a different node.

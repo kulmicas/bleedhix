@@ -18,33 +18,36 @@ The user is taking a break. Start the next piece when they come back.
 The user loves this feature. `FEATURES.md` lists what it must do under "Embedded terminal".
 `:build`, `:run`, `:rerun` and the script runner are dropped; do not build them.
 
-Decided and measured already (DESIGN.md, 4 and 5): libghostty-vt 1.0.2 behind a small C file,
-Blood's `pty` package, and the one `poll` loop in `src/main.blood`.
+Use **Blood's own `vt` package**, not libghostty. The user decided this on 2026-12-23, and our
+numbers agree (DESIGN.md, 4): the same screens as tmux for vim, htop and a build log, a 4.9 MB log
+in 5.7 ms against 9, and nothing to vendor. Older notes that say ghostty are out of date.
+The shell runs through Blood's `pty` package, in the one `poll` loop of `src/main.blood`.
 
-`.ref/keep/terminal/live` is a working prototype: a shell in a pty, drawn through ghostty.
+Nothing of it is in Bleedhix yet, only throwaway prototypes in `.ref/keep`:
 
-    cd .ref/keep/terminal/live && ~/.blood/bin/blood build -o live.out && ./live.out
+- `terminal/v`: feeds a recording to `vt` and reads back every cell, colour, style and reply.
+- `terminal/live`: a shell in a pty. It draws through ghostty; take only the pty part.
+- `terminal/rec`, `terminal/py`: recordings of vim, htop and a build log, and the scripts that
+  compare with tmux.
+- `one-loop`: a flooding terminal, a build and a stuck server in one loop, and its timing.
 
-- `ghostty.c` and `gvt.blood` are the whole binding (199 + 27 lines). Start from them.
-- `../rec`, `../py`: recordings of vim, htop and a build log, and the scripts that compare with tmux.
-- `../../one-loop`: a flooding terminal, a build and a stuck server in one loop, and its timing.
+What `vt` gives you, so do not write it: `feed`, `drain_events` (replies for the shell, title,
+folder), `encode_key` with Option-as-Alt, `encode_mouse`, `encode_paste_into`, `resize` with
+reflow, `scroll`, `snapshot_into`, dirty rows, `format_plain` and `find_all` for the scrollback.
+Its `INTERFACE.md` is in the package folder under `terminal/v/.blood/pkgs`.
 
 Order I would take:
 
-1. Vendor the library. The macOS arm64 one is ready: 2.8 MB stripped, about 1 MB in git, plus
-   0.6 MB of headers. Linux x86-64 and arm64 must be built with Zig 0.17, which is not installed;
-   `.ref/hx2/scripts/fetch-libghostty-vt.sh` has the commands and checksums. **Tell the user what
-   it adds to the repo and the binary before committing it.** Include its license and a rebuild
-   script. A normal build must need neither Zig nor a download.
+1. Add `vt` and `pty`. **Tell the user what they add to the binary.** It is 19.86 MB against a
+   target of 20, so expect a miss and report it.
 2. A terminal in a split that takes keys, resizes and closes. `Doc` and `View` are in
    `src/editor.blood`, splits in `src/pane.blood`, drawing in `src/draw.blood`.
-3. `Ctrl-\` menu, scrollback as a normal buffer, `gf` on its output, mouse, OSC 52, Rex.
+3. `Ctrl-\` menu, scrollback as a normal buffer, `gf` on its output, mouse, `space x t` and
+   `space x v`. OSC 52, OSC 9;4 and Rex are messages bx sends out, not ones it reads from the shell.
 4. Prove it in tmux with vim and htop inside bx, and time typing while a terminal floods.
 
-Known traps: ghostty turns Option-as-Alt off on every `key_encoder_set_from_terminal`, so set it
-after (hx2 has this bug). Emoji of several characters need mode 2027.
-
-The binary is 19.86 MB against a target of 20, so the library will pass it. Report that as a miss.
+`Alt-b` must send `Esc b`; hx2 gets this wrong on macOS. `vt` misplaces two rare tabs
+(`tests/blood/vt-tabs.md`).
 
 Smaller things left: `SIGUSR1` reload, the Omarchy theme hook, an installer, the clangd tip.
 
