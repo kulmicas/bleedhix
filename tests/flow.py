@@ -405,6 +405,20 @@ def a_server_moves_an_open_file_and_edits_it(e):
     assert e.copies() == {"one": {"b.c": "int NEW;\nint b;\n"}}
 
 
+@case(AB, ["a.c"], servers=lambda w: {"one": smart(w, ["a.c", "b.c"])})
+def a_rename_moves_nobody_into_the_other_files(e):
+    e.wait(0.3)
+    e.send("llll", " r", "\x15NEW" + RET)
+    e.wait(0.5)
+    e.send("\x0f", "iZ", ESC, ":w" + RET)
+    assert "Z" in e.text("a.c") and e.text("b.c") == "int a;\n"
+    # The other file is open and unsaved, and its edit can be undone.
+    e.send(":w" + RET, ":wa" + RET)
+    assert e.text("b.c") == "int NEW;\n"
+    e.send(":o b.c" + RET, "u", ":w" + RET)
+    assert e.text("b.c") == "int a;\n"
+
+
 # More cases go above this line.
 
 

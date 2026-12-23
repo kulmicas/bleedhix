@@ -117,16 +117,12 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             e.choose(move p, "")
         }
         .EditFile { path, edits, utf16 } => {
-            let v = e.focus
-            let (doc, sel) = (e.views[v].doc, e.sel())
             let list = std.json.Value.parse(edits) catch { std.json.Bad { .. } => return .Some(false) }
-            // Opened and left unsaved, so that it can be looked over and undone.
-            if !e.open_file(path, Where.Here, 0, 0) { return .Some(false) }
-            let d = e.here()
+            // Left unsaved, so that it can be looked over and undone.
+            let d = e.load_file(path) ?? { return .Some(false) }
             let made = edits_in(e.docs[d].text, list, utf16)
             let _ = e.change_doc(d, made)
             e.checkpoint_doc(d)
-            if e.doc_at(doc).is_some() && e.docs[d].id != doc { e.show(doc); e.set_sel(sel) }
         }
         .FileOp { op, path, to } => {
             let done = try {
