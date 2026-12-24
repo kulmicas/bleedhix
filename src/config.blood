@@ -3,6 +3,8 @@ namespace bx
 /// Command numbers from here on are `Editor.bound`'s: what a config file bound to a key.
 pub const BOUND: u32 = 0x10000
 
+/// The theme when the config names none, or one that cannot be read.
+const DEFAULT_THEME: str = "blood"
 /// The built-in themes, in `runtime/themes`.
 pub const THEMES: [str; 12] = [
     "aura-dark", "blood", "blood-light", "catppuccin-latte", "catppuccin-mocha", "flexoki-dark", "flexoki-light",
@@ -48,8 +50,8 @@ pub fn Editor.load_config(mut e: Editor) needs { Ts, std.sys.Fs } {
             }
         }
     }
-    let theme = main.get_str("theme") ?? "aura-dark"
-    if !e.load_theme(theme) { bad.push("theme $theme"); let _ = e.load_theme("aura-dark") }
+    let theme = main.get_str("theme") ?? DEFAULT_THEME
+    if !e.load_theme(theme) { bad.push("theme $theme"); let _ = e.load_theme(DEFAULT_THEME) }
     // Languages are known by number, and the numbers may have moved.
     e.syntaxes.grammars = []
     for d in 0..e.docs.len() { let name = e.docs[d].lang.clone(); if !name.is_empty() { e.set_language(d, name) } }
