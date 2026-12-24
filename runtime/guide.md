@@ -137,8 +137,9 @@ $$
 f'(x) = \lim_{h \to 0} \frac{f(x+h) - f(x)}{h}
 $$
 
-A formula shows its source while the cursor is in it. As you type, the
-result is drawn below. A second `$` is added when you type the first.
+A formula shows its source while the cursor is in it. Once you change
+it, the result is drawn below until you leave. Commands complete after a
+`\`, and what is wrong is underlined. `]d` goes to the next mistake.
 
 The selection keys work on the parts of a formula.
 

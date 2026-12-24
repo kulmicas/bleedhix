@@ -94,21 +94,26 @@ fn Editor.cursor_cell(e: Editor) -> (u64, u64) {
     (x, std.num.min(y, a.y + a.h - std.num.min(a.h, 1)))
 }
 
-/// The formula being typed, as it will look: below its source, or above it where there is no room.
-pub fn draw_typed(mut g: terminal.Grid, mut e: Editor, s: Skin) {
+/// The formula being worked on, as it will look: below its source, or above it where there is no room. Answers
+/// whether it is below.
+pub fn draw_typed(mut g: terminal.Grid, mut e: Editor, s: Skin) -> bool {
     let d = e.here()
-    let typed = e.docs[d].folds.filter { f => f.typed }
-    if typed.is_empty() { return }
+    let typed = e.docs[d].folds.filter { f => f.typed && !f.bare }
+    if typed.is_empty() { return false }
     let f = typed[0]
     let a = e.text_area(e.focus, e.rect_of(e.focus))
-    let (_, last) = e.cell_of(f.to - 1) ?? { return }
+    let (_, last) = e.cell_of(f.to - 1) ?? { return false }
     let first = e.cell_of(f.from)
     let shown = e.pictures(d, typed, f.from, f.to)
-    if shown.is_empty() || shown[0].fold.cols == 0 { return }
+    if shown.is_empty() { return false }
     let m = shown[0]
     let h = m.fold.above + 1 + m.fold.below
     let y = last + 1
-    if y + h > a.y + a.h { y = if first is .Some(c) { if c.1 >= a.y + h { c.1 - h } else { return } } else { return } }
+    // Past what is said about the cursor's line.
+    let (from, rows) = e.views[e.focus].notes
+    if a.y + from <= y { y += rows }
+    let under = y + h <= a.y + a.h
+    if !under { y = if first is .Some(c) { if c.1 >= a.y + h { c.1 - h } else { return false } } else { return false } }
     let x = if first is .Some(c) { c.0 } else { a.x }
     if f.block { x += BLOCK_INDENT }
     let w = std.num.min(m.fold.cols + 2, a.w)
@@ -116,21 +121,25 @@ pub fn draw_typed(mut g: terminal.Grid, mut e: Editor, s: Skin) {
     let st = s.popup.over(s.text)
     terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
     for k in 0..h { put_picture(mut g, r, k, 1, 0, m, k.to_u32(), st.bg) }
+    under
 }
 
-pub fn draw_menu(mut g: terminal.Grid, mut e: Editor, s: Skin, m: Menu) needs { Ts } {
+/// `above` is whether what is below the cursor should stay in sight.
+pub fn draw_menu(mut g: terminal.Grid, mut e: Editor, s: Skin, m: Menu, above: bool) needs { Ts } {
     let (x, y) = e.cursor_cell()
     let back = if m.pick.is_some() { m.shown } else { characters(Text.from_str(m.word), 0, m.word.len()) }
     let n = m.hits.len()
     let shown = std.num.min(n, 10)
+    // A shorter menu above is better than one over the picture.
+    if above && y - e.area.y >= 3 { shown = std.num.min(shown, y - e.area.y) }
     let pick = m.pick ?? 0
     let first = if pick < shown { 0 } else { pick - shown + 1 }
     let names: u64 = 0
     let kinds: u64 = 0
     // Wide enough for all, so that it does not jump about.
-    for h in m.hits { names = std.num.max(names, cells(m.choices[h.0].label)); kinds = std.num.max(kinds, m.choices[h.0].kind.len()) }
+    for h in m.hits { names = std.num.max(names, cells(m.choices[h.0].label)); kinds = std.num.max(kinds, cells(m.choices[h.0].kind)) }
     names = std.num.min(names, 50)
-    let r = box_at(e.area, x - std.num.min(x, back + 1), y, names + kinds + (if n > shown { 4 } else { 3 }), shown, false)
+    let r = box_at(e.area, x - std.num.min(x, back + 1), y, names + kinds + (if n > shown { 4 } else { 3 }), shown, above)
     let st = s.menu.over(s.text)
     terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
     for i in 0..r.h {

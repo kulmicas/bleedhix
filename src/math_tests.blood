@@ -169,3 +169,71 @@ test "a block has every line of its source and every row of its picture once" {
         }
     }
 }
+
+/// A page as it is shown, without a terminal. Answers false if this machine has no font for math.
+priv fn typeset(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let d = e.here()
+    e.docs[d].lang = "markdown"
+    e.docs[d].path = "/tmp/bx-math-test.md"
+    e.docs[d].folds = []
+    e.opts.math = true
+    e.maths.able = true
+    e.maths.cell = .Some(tex.Cell.guess(16, 34))
+    e.prepare_math()
+    !e.maths.font.is_empty()
+}
+/// The mistakes told, each as the source it is about and what is said.
+priv fn said(e: Editor) -> Vec<str> { e.docs[e.here()].diags.map { x => "${std.sys.decode_utf8_lossy(e.text().bytes.view_range(x.from, x.to).to_vec())}: ${x.text}" } }
+priv fn worked(e: Editor) -> Vec<u64> { e.docs[e.here()].folds.filter({ f => f.typed }).map { f => f.from } }
+
+test "a formula that is wrong or not finished says so, but not while it is typed" {
+    provide { Ts, std.sys.Host } {
+        let e = math_page("a $$\\frac{a}{b$$ b $$\\sqrt{x}$$ c $$\\alhpa$$ d $$x+\\al$$\n", true, false)
+        if !typeset(mut e) { return }
+        assert said(e) == ["{: This { is never closed. Add a } where it should end.", "\\alhpa: There is no command \\alhpa. Did you mean \\alpha?", "\\al: There is no command \\al."]
+        assert e.docs[e.here()].folds.map({ f => f.bare }) == [true, false, true, true]
+        // In insert mode the one at the cursor is let be.
+        e.set_sel(Sel.one(Range.at(5)))
+        insert_mode(mut e)
+        e.prepare_math()
+        assert said(e).len() == 2 && worked(e) == [2]
+        normal_mode(mut e)
+        e.prepare_math()
+        assert said(e).len() == 3
+        // Mended, nothing is said, and without the setting neither.
+        e.change([Edit { from: 13, to: 13, text: b"}".to_vec() }], .None)
+        e.prepare_math()
+        assert said(e).len() == 2
+        e.opts.math = false
+        e.prepare_math()
+        assert said(e).is_empty() && e.reports.is_empty()
+    }
+}
+
+test "a formula that was changed shows its picture until the cursor leaves" {
+    provide { Ts, std.sys.Host } {
+        let e = math_page("ab $$\\frac{1}{2}$$ c $$y$$\n", true, false)
+        if !typeset(mut e) { return }
+        let tall = e.docs[e.here()].folds[0]
+        assert tall.above + tall.below > 0
+        // Passing through is no work, nor is a change beside it.
+        e.set_sel(Sel.one(Range.at(10)))
+        e.prepare_math()
+        assert worked(e).is_empty()
+        e.change([Edit { from: 0, to: 1, text: [] }], .None)
+        e.prepare_math()
+        assert worked(e).is_empty()
+        // A change in it is, and it keeps its rows.
+        e.change([Edit { from: 9, to: 10, text: b"7".to_vec() }], .None)
+        e.prepare_math()
+        assert worked(e) == [2]
+        let f = e.docs[e.here()].folds[0]
+        assert f.above == tall.above && f.below == tall.below
+        e.set_sel(Sel.one(Range.at(4)))
+        e.prepare_math()
+        assert worked(e) == [2]
+        e.set_sel(Sel.one(Range.at(0)))
+        e.prepare_math()
+        assert worked(e).is_empty() && !e.docs[e.here()].folds[0].bare
+    }
+}

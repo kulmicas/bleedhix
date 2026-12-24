@@ -15,9 +15,11 @@ pub struct Fold {
     pub marks: u64 = 1
     /// The cells it was made to fit in, or 0 if it does anyway.
     pub room: u32 = 0
-    /// Whether it is being typed in. Then it shows its source, right or wrong, and keeps the rows it had, so that
+    /// Whether it is being worked on. Then it shows its source, right or wrong, and keeps the rows it had, so that
     /// the page stays still.
     pub typed: bool = false
+    /// Whether it has no picture: it is wrong, or shows nothing, or goes over lines.
+    pub bare: bool = false
 }
 
 /// What one line shows of a block: `rows` rows, with `first` of the block's above them.
@@ -49,7 +51,32 @@ pub fn Part.row(p: Part, i: u64) -> Option<u32> {
 pub struct Picture { pub fold: Fold, pub id: u32 }
 
 /// The pictures of one document, and what they were made for.
-pub struct Sheet { pub doc: u64, pub shelf: tex.Shelf, pub version: u64, pub ink: (u32, u32), pub cell: tex.Cell, pub room: u64, pub typed: Option<u64>, pub held: (u64, u64) }
+pub struct Sheet {
+    pub doc: u64
+    pub shelf: tex.Shelf
+    pub version: u64
+    pub ink: (u32, u32)
+    pub cell: tex.Cell
+    pub room: u64
+    /// Where the formula being worked on starts, and the rows it had above and below.
+    pub typed: Option<u64> = .None
+    pub held: (u64, u64)
+    /// The one whose mistakes are not told yet, because it is being typed.
+    pub quiet: Option<u64> = .None
+    /// The one at the cursor when nothing had changed yet.
+    pub near: Option<Fold> = .None
+    /// The file its mistakes were told for.
+    pub path: str = ""
+    /// What is wrong with each source seen, and how many macros that was with.
+    pub slips: Map<str, Vec<Slip>>
+    pub macros: u64 = 0
+}
+/// Something wrong with a formula, from `from` to `to` in its source.
+pub struct Slip { pub from: u64, pub to: u64, pub text: str }
+/// The server that mistakes in formulas are said to come from.
+const MATH_SERVER: u64 = 0xffff_fffe
+/// So many sources are remembered.
+const MOST_SLIPS: u64 = 4096
 
 /// What it takes to show formulas. Without the setting, or without math on screen, none of it is used.
 pub struct Maths {
@@ -125,6 +152,7 @@ pub fn Editor.prepare_math(mut e: Editor) needs { std.sys.Fs } {
     while i < e.maths.sheets.len() {
         if cell.is_some() { if e.doc_at(e.maths.sheets[i].doc) is .Some(d) { if e.docs[d].may_fold() { i += 1; continue } } }
         e.maths.sheets[i].shelf.clear(mut e.maths.wire)
+        e.tell_slips(i, "", [])
         take_at(mut e.maths.sheets, i)
     }
     let size = cell ?? {
@@ -150,10 +178,10 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     // Blocks fit the narrowest view of the text.
     let room = std.u64.MAX
     for v in 0..e.views.len() { if e.views[v].doc == id { room = std.num.min(room, std.num.max(e.text_area(v, e.rect_of(v)).w, 2) - 1) } }
-    let typed: Option<u64> = .None
-    if e.mode == Mode.Insert && d == e.here() { let at = e.sel().lead().cursor(e.text()); if math_at(e.docs[d].text.bytes.view_of(), at) is .Some(x) { if at >= x.from && at <= x.to { typed = .Some(x.at) } } }
+    let typed = e.worked_on(d, k)
+    let quiet: Option<u64> = if e.mode == Mode.Insert { typed } else { .None }
     if k < e.maths.sheets.len() {
-        let s = e.maths.sheets[k].typed == typed && e.maths.sheets[k].version == version && e.maths.sheets[k].ink == ink && e.maths.sheets[k].cell == cell && e.maths.sheets[k].room == room
+        let s = e.maths.sheets[k].typed == typed && e.maths.sheets[k].quiet == quiet && e.maths.sheets[k].version == version && e.maths.sheets[k].ink == ink && e.maths.sheets[k].cell == cell && e.maths.sheets[k].room == room
         if s { return }
     } else {
         // No font is read for a text without math.
@@ -163,21 +191,28 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
             if !e.maths.told { e.maths.told = true; e.fail("math: no font for math was found") }
             return
         }
-        e.maths.sheets.push(Sheet { doc: id, shelf: tex.Shelf.new(e.maths.next), version, ink, cell, room, typed: .None, held: (0, 0) })
+        e.maths.sheets.push(Sheet { doc: id, shelf: tex.Shelf.new(e.maths.next), version, ink, cell, room, held: (0, 0), slips: Map.new() })
         e.maths.next = (e.maths.next + SHEET_IDS) % tex.MAX_ID
     }
     if e.maths.sheets[k].typed != typed {
         e.maths.sheets[k].typed = typed
         e.maths.sheets[k].held = (0, 0)
+        // A change took its picture away, but not the memory of it.
+        if e.maths.sheets[k].near is .Some(f) { if typed == .Some(f.from) { e.maths.sheets[k].held = (f.above, f.below) } }
         for f in e.docs[d].folds { if typed == .Some(f.from) { e.maths.sheets[k].held = (f.above, f.below) } }
     }
+    e.maths.sheets[k].quiet = quiet
     e.maths.sheets[k].version = version
     e.maths.sheets[k].ink = ink
     e.maths.sheets[k].cell = cell
     e.maths.sheets[k].room = room
     let text = e.docs[d].text.bytes.view_of()
-    e.maths.sheets[k].shelf.set_macros(tex.Macros.read_page(text), mut e.maths.wire)
+    let macros = tex.Macros.read_page(text)
+    if macros.len() > 0 || e.maths.sheets[k].macros > 0 || e.maths.sheets[k].slips.len() > MOST_SLIPS { e.maths.sheets[k].slips = Map.new() }
+    e.maths.sheets[k].macros = macros.len()
+    e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
     let folds: Vec<Fold> = []
+    let wrong: Vec<Diag> = []
     let at: u64 = 0
     while folds.len() < MOST_FOLDS {
         let x = tex.find_math(text, at) ?? { break }
@@ -185,17 +220,17 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
         let t = e.docs[d].text
         let line = t.line_of(x.at)
         let block = x.display && text_start(t, line) == x.at && only_blanks(text, x.end, t.line_end(t.line_of(x.end)))
-        if !block && std.bytes.find_byte(text, x.at, x.end, '\n') < x.end { continue }
-        let f = Fold { from: x.at, to: x.end, cols: 0, block, marks: x.from - x.at }
+        let slips = e.maths.sheets[k].slips_of(macros, text[x.from..x.to], x.display)
+        if quiet != .Some(x.at) { for m in slips { wrong.push(slip_at(t, x.from + m.from, x.from + m.to, m.text)) } }
+        let f = Fold { from: x.at, to: x.end, cols: 0, block, marks: x.from - x.at, typed: typed == .Some(x.at) }
+        if !f.typed && (!slips.is_empty() || !block && std.bytes.find_byte(text, x.at, x.end, '\n') < x.end) { f.bare = true; folds.push(f); continue }
         let p = e.maths.sheets[k].shelf.measure(mut e.maths.font[0], text[x.from..x.to], e.maths.sheets[k].ask(text, f))
         let taken = if block { column_of(t, x.at, e.docs[d].tab_width) + BLOCK_INDENT } else { 0 }
         if block && taken + p.cols.to_u64() > room && room > taken {
             f.room = (room - taken).to_u32()
             p = e.maths.sheets[k].shelf.measure(mut e.maths.font[0], text[x.from..x.to], e.maths.sheets[k].ask(text, f))
         }
-        // What is wrong is shown as it is written.
-        f.typed = typed == .Some(x.at)
-        if !f.typed && (p.wrong || p.cols == 0) { continue }
+        f.bare = p.cols == 0
         f.cols = p.cols.to_u64()
         let tall = if f.typed { e.maths.sheets[k].held } else { (p.above.to_u64(), p.below.to_u64()) }
         f.above = tall.0
@@ -203,6 +238,62 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
         folds.push(f)
     }
     e.docs[d].folds = move folds
+    let path = e.docs[d].path.clone()
+    e.tell_slips(k, path, move wrong)
+}
+
+/// Where the formula being worked on starts. That is the one typed in, or one that was changed in any other way,
+/// until the cursor leaves it.
+priv fn Editor.worked_on(mut e: Editor, d: u64, k: u64) -> Option<u64> {
+    if d != e.here() { return .None }
+    let at = e.sel().lead().cursor(e.text())
+    let known = k < e.maths.sheets.len()
+    let fresh = known && e.maths.sheets[k].version == e.docs[d].version
+    let here: Option<Fold> = .None
+    if fresh { for f in e.docs[d].folds { if f.from <= at && at < f.to { here = .Some(f) } } }
+    else if math_at(e.docs[d].text.bytes.view_of(), at) is .Some(x) { here = .Some(Fold { from: x.at, to: x.end, cols: 0, marks: x.from - x.at }) }
+    let f = here ?? { if known { e.maths.sheets[k].near = .None }; return .None }
+    if e.mode == Mode.Insert && at >= f.from + f.marks && at + f.marks <= f.to { return .Some(f.from) }
+    if !known { return .None }
+    if e.maths.sheets[k].typed == .Some(f.from) { return .Some(f.from) }
+    if fresh { e.maths.sheets[k].near = .Some(f); return .None }
+    // The folds an edit did not touch are still there.
+    for x in e.docs[d].folds { if x.from == f.from && x.to == f.to { e.maths.sheets[k].near = .Some(x); return .None } }
+    .Some(f.from)
+}
+
+/// What is wrong with a formula. Half a formula is wrong too, once nobody is typing it.
+priv fn Sheet.slips_of(mut s: Sheet, macros: tex.Macros, source: [u8], display: bool) -> Vec<Slip> {
+    let key = "${if display { "2" } else { "1" }}${std.sys.decode_utf8_lossy(source.to_vec())}"
+    if s.slips.lookup(key) is .Some(v) { return v }
+    let out: Vec<Slip> = []
+    for n in tex.parse_with(macros, source.to_vec(), display).notes {
+        let (from, to) = (n.at.to_u64(), n.end.to_u64())
+        // What is missing is missing after the last thing there.
+        if from == to {
+            while to > 0 && (is_blank(source[to - 1]) || source[to - 1] == '\n' || source[to - 1] == '\r') { to -= 1 }
+            from = to
+            while from > 0 { from -= 1; if source[from] & 0xc0 != 0x80 { break } }
+        }
+        // Said of a command that could still grow.
+        let text = if n.unfinished && n.text.starts_with("A command is starting") { "There is no command ${std.sys.decode_utf8_lossy(source[from..to].to_vec())}." } else { n.text.clone() }
+        out.push(Slip { from, to, text })
+    }
+    s.slips.insert(key, out.clone())
+    out
+}
+
+priv fn slip_at(t: Text, from: u64, to: u64, text: str) -> Diag {
+    let (a, b) = (t.line_of(from), t.line_of(to))
+    Diag { severity: 1, text: text.clone(), source: "math", at: Stretch { line: a, col: from - t.line_start(a), end_line: b, end_col: to - t.line_start(b), utf16: false } }
+}
+
+/// Report the mistakes of sheet `k` as those of the file at `path`, in place of what was said before.
+priv fn Editor.tell_slips(mut e: Editor, k: u64, path: str, move wrong: Vec<Diag>) {
+    let was = std.mem.replace(mut e.maths.sheets[k].path, path.clone())
+    if !was.is_empty() && was != path { e.set_report(was, MATH_SERVER, []) }
+    if path.is_empty() || wrong.is_empty() && !e.reports.any({ r => r.server == MATH_SERVER && r.path == path }) { return }
+    e.set_report(path, MATH_SERVER, move wrong)
 }
 
 priv fn only_blanks(text: [u8], from: u64, to: u64) -> bool {
@@ -240,6 +331,7 @@ pub fn Editor.folds_in(e: Editor, v: u64, d: u64, width: u64) -> (Vec<Fold>, Vec
     let k: u64 = 0
     for f in e.docs[d].folds {
         if f.typed { open.push(f); continue }
+        if f.bare { continue }
         // A block is one with its lines.
         let from = if f.block { t.line_start(t.line_of(f.from)) } else { f.from }
         let to = if f.block { t.line_end(t.line_of(f.to)) + 1 } else { f.to }

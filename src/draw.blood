@@ -562,8 +562,8 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
             let what = e.busy_with()
             if !what.is_empty() { let _ = put(mut g, 0, y, cols, what, s.number.over(s.text)) }
         }
-        draw_typed(mut g, mut e, s)
-        if std.mem.take(mut e.menu) is .Some(m) { draw_menu(mut g, mut e, s, m); e.menu = .Some(move m) }
+        let under = draw_typed(mut g, mut e, s)
+        if std.mem.take(mut e.menu) is .Some(m) { draw_menu(mut g, mut e, s, m, under); e.menu = .Some(move m) }
         draw_popup(mut g, mut e, s)
         if !e.info.is_empty() { draw_info(mut g, s, e.area, "", e.info.lines()) }
         else if waits is .Some(x) { draw_info(mut g, s, e.area, x.1, x.2) }

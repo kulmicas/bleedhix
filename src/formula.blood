@@ -318,3 +318,58 @@ pub fn Editor.tab_out(e: Editor, at: u64) -> Option<u64> {
     while end > x.from && (is_blank(s[end - 1]) || s[end - 1] == '\n' || s[end - 1] == '\r') { end -= 1 }
     .Some(if at < end { end } else { x.end })
 }
+
+/// Commands offered first, the likeliest of each letter before the others.
+const COMMON: str = "alpha aleph approx angle bar begin beta binom boxed cap cdot cdots chi circ cos cup delta Delta det dim div dots end epsilon equiv eta exists exp forall frac gamma Gamma ge geq gcd hat hline iff implies in infty int iint iota kappa ker lambda Lambda langle ldots le left leq lim limsup liminf ln log mapsto mathbb mathbf mathcal mathrm max mid min mp mu nabla ne neq neg not notin nu omega Omega operatorname oplus otimes overline overset partial perp phi Phi pi Pi pm prime prod propto psi Psi qquad quad rangle rho right rightarrow Rightarrow setminus sigma Sigma sim sin sqrt subset subseteq sum supset supseteq tan tau text theta Theta tilde times to underbrace underline underset uparrow varepsilon varphi vdots vec vee wedge xi Xi xrightarrow zeta"
+
+/// Whether text typed at `at` is LaTeX.
+pub fn Editor.in_formula(e: Editor, at: u64) -> bool {
+    if e.formula_around(at, at) is .Some(x) { at >= x.from && at <= x.to } else { false }
+}
+
+/// The command that ends at the main cursor, in a formula, without its backslash.
+pub fn Editor.command_before(e: Editor) -> Option<str> {
+    let at = e.sel().lead().cursor(e.text())
+    let s = e.text().bytes.view_of()
+    let from = at
+    while from > 0 && is_letter_byte(s[from - 1]) { from -= 1 }
+    let bars: u64 = 0
+    while bars < from && s[from - 1 - bars] == '\\' { bars += 1 }
+    // Two make a new row.
+    if from == at || bars % 2 == 0 || !e.in_formula(at) { return .None }
+    .Some(std.sys.decode_utf8_lossy(s[from..at].to_vec()))
+}
+priv fn is_letter_byte(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// What could complete the command `word`: those the page uses or makes, then the common ones, then the rest.
+pub fn Editor.math_choices(e: Editor, word: str) -> Vec<Choice> {
+    let s = e.text().bytes.view_of()
+    let at = e.sel().lead().cursor(e.text())
+    let known: Set<str> = Set.new()
+    let names = tex.commands("")
+    for n in names { let _ = known.insert(n.clone()) }
+    let used: Set<str> = Set.new()
+    // Whether the next command is one being made.
+    let made = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] != '\\' { i += 1; continue }
+        let from = i + 1
+        i = from
+        while i < s.len() && is_letter_byte(s[i]) { i += 1 }
+        if i == from { i += 1; continue }
+        let n = std.sys.decode_utf8_lossy(s[from..i].to_vec())
+        if made && known.insert(n.clone()) { names.push(n.clone()) }
+        made = n is "newcommand" | "renewcommand" | "providecommand" | "def" | "gdef" | "let" | "DeclareMathOperator"
+        if i != at { let _ = used.insert(n) }
+    }
+    let common = COMMON.split(" ")
+    let out: Vec<Choice> = []
+    for n in names {
+        let place = common.len()
+        for k in 0..common.len() { if common[k] == n { place = k; break } }
+        let rank = (if used.contains(n) { 1000 } else { 2000 }) + place
+        out.push(Choice { label: "\\$n", kind: if tex.symbol(n) is .Some(x) { std.text.from_scalar(x.0) } else { "" }, filter: n.clone(), order: "$rank$n", text: n.clone(), before: word.len() })
+    }
+    out
+}

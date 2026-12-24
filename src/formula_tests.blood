@@ -137,3 +137,46 @@ test "any formula can be cut up" {
         }
     }
 }
+
+/// The first choices for what is typed, as their labels.
+priv fn offered(text: str, keys: str) -> str needs { Ts } {
+    let e = on_math(text, 0)
+    insert_mode(mut e)
+    write(mut e, keys)
+    e.ask_items(false)
+    let .Some(m) = e.menu else { return "" }
+    let out: Vec<str> = []
+    for h in m.hits[0..std.num.min(m.hits.len(), 3)] { out.push("${m.choices[h.0].label}${m.choices[h.0].kind}") }
+    std.text.join(out, " ")
+}
+
+test "commands of a formula complete, the used and the common first" {
+    provide { Ts } {
+        assert offered("\n", "$$\\al") == "\\alphaα \\alephℵ \\alefℵ"
+        assert offered("\n", "$$\\a").starts_with("\\alphaα \\alephℵ \\approx≈")
+        // What the page has comes before the rest, and so does what it makes.
+        assert offered("\n$$\\aleph$$\n", "$$\\al").starts_with("\\alephℵ \\alpha")
+        assert offered("\n$$\\newcommand{\\myop}{x}$$\n", "$$\\my") == "\\myop"
+        // Letters out of order still find it.
+        assert offered("\n", "$$\\rarrow").contains("\\rightarrow")
+        for keys in ["\\al", "$$al", "$$\\\\al", "$$x$$ \\al", "$$\\alpha"] { assert offered("\n", keys) == "" }
+    }
+}
+
+test "Tab takes a command, and leaves the braces after a whole one" {
+    provide { Ts } {
+        let tab = Key { code: KEY_TAB }
+        let e = on_math("\n", 0)
+        insert_mode(mut e)
+        write(mut e, "$$\\frac{\\alp")
+        e.ask_items(false)
+        // The only one is taken by the first Tab, and the second goes on.
+        assert e.menu_key(tab) && !e.menu_key(tab) && e.menu.is_none()
+        write(mut e, "\t{\\pi")
+        e.ask_items(false)
+        assert e.menu.is_some() && !e.menu_key(tab)
+        write(mut e, "\t")
+        assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()).trim() == "$$\\frac{\\alpha}{\\pi}$$"
+        assert e.sel().lead().cursor(e.text()) == 19
+    }
+}

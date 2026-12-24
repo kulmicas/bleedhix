@@ -39,6 +39,8 @@ pub struct Menu {
     pub under: Vec<Vec<u8>> = []
     /// Servers that want to be asked again as the word grows.
     pub partial: Vec<u64> = []
+    /// Whether the choices are commands of a formula. Those that begin with the word come first, in their own order.
+    pub math: bool = false
 }
 
 const KINDS: [str; 26] = ["", "text", "method", "function", "constructor", "field", "variable", "class", "interface", "module", "property", "unit", "value", "enum", "keyword", "snippet", "color", "file", "reference", "folder", "enum-member", "constant", "struct", "event", "operator", "type-param"]
@@ -85,7 +87,7 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
     }
     let d = e.here()
     if typed && e.menu.is_none() && e.opts.auto_complete {
-        let trigger = key.code == '/'
+        let trigger = key.code == '/' || e.command_before().is_some()
         for i in e.servers_of(d) { if ends_with_any(e, e.servers[i].offers("completionProvider.triggerCharacters")).is_some() { trigger = true } }
         let waiting = e.questions.any { q => q.want is .Items { .. } || q.want is .Names { .. } }
         if trigger { e.menu_at = e.now_ns + 5_000_000; e.drop_items() }
@@ -138,6 +140,7 @@ priv fn Editor.own_choices(mut e: Editor, asked: bool) -> Vec<Choice> {
     let out: Vec<Choice> = []
     let t = e.text()
     let at = e.sel().lead().cursor(t)
+    if e.in_formula(at) { return if e.command_before() is .Some(w) { e.math_choices(w) } else { out } }
     let from = at
     let line = t.line_start(t.line_of(at))
     while from > line && !" \t\"'`<>()[]{},;=|".contains(std.text.from_scalar(t.byte(from - 1).to_u32())) { from -= 1 }
@@ -233,7 +236,7 @@ pub fn Editor.take_names(mut e: Editor, d: u64, word: str, g: Answer) {
 priv fn Editor.offer(mut e: Editor, asked: str, choices: Vec<Choice>, from: u64, partial: bool) {
     let word = word_before(e)
     let id = e.docs[e.here()].id
-    let m = std.mem.take(mut e.menu) ?? Menu { doc: id, asked: asked.clone(), word: word.clone() }
+    let m = std.mem.take(mut e.menu) ?? Menu { doc: id, asked: asked.clone(), word: word.clone(), math: from == NO_SERVER && e.command_before().is_some() }
     // Not while one is being looked at.
     if m.pick.is_some() { e.menu = .Some(move m); return }
     // A word is there only until something says more about it.
@@ -261,7 +264,12 @@ priv fn Menu.narrow(mut m: Menu) {
     m.pick = .None
     m.shown = 0
     let hits: Vec<(u64, i64)> = []
-    if m.word.is_empty() { for i in 0..m.choices.len() { hits.push((i, 0)) } } else {
+    if m.math {
+        // A whole command needs no menu, only a look at longer ones.
+        for i in 0..m.choices.len() { if m.choices[i].filter.starts_with(m.word) && m.choices[i].filter != m.word { hits.push((i, 0)) } }
+        if hits.is_empty() && m.choices.any({ c => c.filter == m.word }) { m.hits = []; return }
+    }
+    if !hits.is_empty() {} else if m.word.is_empty() { for i in 0..m.choices.len() { hits.push((i, 0)) } } else {
         let texts = m.choices.map { c => c.filter.clone() }
         let f = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
         for g in f.rank_lines(m.word, texts, 0, fuzzy.QueryMode.Fuzzy) {
@@ -282,6 +290,11 @@ pub fn Editor.menu_key(mut e: Editor, key: Key) -> bool {
     let ctrl = key.mods == CTRL
     let down = c == KEY_DOWN || c == KEY_TAB && key.mods == 0 || ctrl && c == 'n'
     let up = c == KEY_UP || c == KEY_TAB && key.mods == SHIFT || ctrl && c == 'p'
+    // Where there is nothing to choose, Tab goes on in the formula.
+    if m.math && c == KEY_TAB && key.mods == 0 {
+        if m.pick is .Some(i) { if n == 1 { e.take_choice(m, i); return false } }
+        else if m.choices.any({ x => x.filter == m.word }) { return false }
+    }
     if down || up {
         let at = if m.pick is .Some(i) { if down { (i + 1) % n } else { (i + n - 1) % n } } else if down { 0 } else { n - 1 }
         // Undo goes back to what was typed.
