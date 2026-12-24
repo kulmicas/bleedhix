@@ -75,3 +75,27 @@ test "positions follow a change" {
     assert follow(e, 5) == 3
     assert follow(e, 6) == 7
 }
+
+test "steps and plain runs agree with the slow way" {
+    let r: u64 = 11
+    for _ in 0..400 {
+        let raw = std.bytes.Bytes.new()
+        for _ in 0..pick(mut r, 5) {
+            for _ in 0..pick(mut r, 150) { raw.push_byte((32 + pick(mut r, 95)).to_u8()) }
+            raw.push_bytes(random_text(mut r, 3))
+        }
+        let t = Text.from_bytes(std.bytes.Bytes.into_vec(move raw))
+        // Where characters start, by the slow way.
+        let starts: Vec<u64> = [0]
+        let at: u64 = 0
+        while at < t.len() { at = std.text.next_grapheme_bytes(t.bytes.view_of(), at); starts.push(at) }
+        for i in 1..starts.len() { assert t.next(starts[i - 1]) == starts[i]; assert t.prev(starts[i]) == starts[i - 1] }
+        for _ in 0..20 {
+            let from = starts[pick(mut r, starts.len())]
+            let end = std.num.min(from + pick(mut r, 300), t.len())
+            let to = t.plain(from, end)
+            assert from <= to && to <= std.num.max(end, from)
+            for p in from..to { assert t.byte(p) >= 32 && t.byte(p) < 127 && t.next(p) == p + 1 }
+        }
+    }
+}

@@ -6,15 +6,22 @@ pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool, pub hints: Vec<(u6
 
 /// Cells of hints in front of the character at `p`.
 pub fn Wrap.before(w: Wrap, p: u64) -> u64 {
+    let i = w.hint_from(p)
+    if i < w.hints.len() && w.hints[i].0 == p { w.hints[i].1 } else { 0 }
+}
+/// The first hint at or after `p`, in `hints`.
+priv fn Wrap.hint_from(w: Wrap, p: u64) -> u64 {
     let lo: u64 = 0
     let hi = w.hints.len()
     while lo < hi { let mid = (lo + hi) / 2; if w.hints[mid].0 < p { lo = mid + 1 } else { hi = mid } }
-    if lo < w.hints.len() && w.hints[lo].0 == p { w.hints[lo].1 } else { 0 }
+    lo
 }
+priv fn Wrap.next_hint(w: Wrap, p: u64) -> u64 { let i = w.hint_from(p); if i < w.hints.len() { w.hints[i].0 } else { std.u64.MAX } }
 /// Cells of hints in front of the characters in `from..to`.
 pub fn Wrap.within(w: Wrap, from: u64, to: u64) -> u64 {
     let n: u64 = 0
-    for h in w.hints { if h.0 >= from && h.0 < to { n += h.1 } }
+    let i = w.hint_from(from)
+    while i < w.hints.len() && w.hints[i].0 < to { n += w.hints[i].1; i += 1 }
     n
 }
 /// The column in a row, its padding included, of the character at `at`.
@@ -53,6 +60,17 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
     let hinted: u64 = 0
     let p = from
     while p < end {
+        // Plain characters that fit in the row and have no hint before them, all at once.
+        let used = row.pad + col + hinted - row.col
+        if used < w.width {
+            let q = t.plain(p, std.num.min(std.num.min(end, p + w.width - used), w.next_hint(p)))
+            col += q - p
+            // A word is looked for no further back than one may be long.
+            let k = q
+            while k > p && q - k <= LONGEST_WORD { if t.byte(k - 1) == ' ' { word = k; word_col = col - (q - k); break }; k -= 1 }
+            p = q
+            if p == end { break }
+        }
         let next = t.next(p)
         let cells = width_between(t, p, next, col, w.tab)
         hinted += w.before(p)
@@ -72,9 +90,10 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
 }
 
 pub fn row_with(rows: Vec<Row>, at: u64) -> u64 {
-    let i = rows.len() - 1
-    while i > 0 && rows[i].from > at { i -= 1 }
-    i
+    let lo: u64 = 0
+    let hi = rows.len()
+    while lo + 1 < hi { let mid = (lo + hi) / 2; if rows[mid].from <= at { lo = mid } else { hi = mid } }
+    lo
 }
 
 pub fn spot_of(t: Text, at: u64, w: Wrap) -> Spot {
@@ -125,6 +144,7 @@ pub fn at_cell(t: Text, r: Row, last: bool, col: u64, w: Wrap) -> u64 {
     let hinted: u64 = 0
     let p = r.from
     while p < r.to {
+        if c + hinted < col { let q = t.plain(p, std.num.min(std.num.min(r.to, p + col - c - hinted), w.next_hint(p))); c += q - p; p = q; if p == r.to { break } }
         let next = t.next(p)
         c += width_between(t, p, next, r.col + c - r.pad, w.tab)
         hinted += w.before(p)

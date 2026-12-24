@@ -63,7 +63,13 @@ pub fn place_of(t: Text, at: u64) -> Place {
     let line = t.line_of(at)
     let from = t.line_start(line)
     let unit: u64 = 0
-    for p in from..at { let b = t.byte(p); if b & 0xc0 != 0x80 { unit += if b >= 0xf0 { 2 } else { 1 } } }
+    let p = from
+    while p < at {
+        let q = t.plain(p, at)
+        unit += q - p
+        p = q
+        if p < at { let b = t.byte(p); if b & 0xc0 != 0x80 { unit += if b >= 0xf0 { 2 } else { 1 } }; p += 1 }
+    }
     Place { line, byte: at - from, unit }
 }
 /// Where a server's line and column are. Past the end counts as the end.

@@ -78,7 +78,8 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
         let to = e.docs[d].text.line_start(e.views[v].top + a.h)
         if at >= from && at < to && is_bracket(e.docs[d].text.byte(at)) {
             if e.docs[d].syntax.tree != 0 && e.syntaxes.parsing.is_none() { if e.pair_around(at, at + 1, 1) is .Some(p) { if p.0 == at { mate = .Some(p.1) } else if p.1 == at { mate = .Some(p.0) } } }
-            else { mate = mate_of(e.docs[d].text, at, from, to) }
+            // In a line of a megabyte, not further than a screen can hold.
+            else { mate = mate_of(e.docs[d].text, at, std.num.max(from, at - std.num.min(at, 50_000)), std.num.min(to, at + 50_000)) }
         }
     }
     let t = e.docs[d].text
@@ -140,6 +141,8 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
             let p = row.from
             // Cells of hints so far in this row.
             let extra: u64 = 0
+            // Start where the row comes into view, a little before for characters wider than a cell.
+            if left > 8 && !w.on && hints.is_empty() { p = at_column(t, line, left - 8, w.tab); col = width_between(t, row.from, p, 0, w.tab) }
             loop {
                 while hint < hints.len() && hints[hint].at < p { hint += 1 }
                 while hint < hints.len() && hints[hint].at == p && (p < row.to || i + 1 == rows.len()) {
@@ -252,7 +255,7 @@ fn draw_status(mut g: terminal.Grid, e: Editor, s: Skin, v: u64, d: u64, r: Rect
 pub fn characters(t: Text, from: u64, to: u64) -> u64 {
     let n: u64 = 0
     let p = from
-    while p < to { p = t.next(p); n += 1 }
+    while p < to { let q = t.plain(p, to); n += q - p; p = q; if p < to { p = t.next(p); n += 1 } }
     n
 }
 
@@ -376,6 +379,31 @@ fn put_line(mut g: terminal.Grid, s: Skin, p: Prompt, x: u64, y: u64, w: u64) {
     if p.at == line.len() && col < w { terminal.put_char(mut g, x + col, y, std.text.Char(32), s.cursor.over(s.text)) }
 }
 
+/// The stretches of text a view shows. Most often one; the ends of long lines that are off screen are left
+/// out, so that a file that is one line costs no more than its part on screen.
+priv fn Editor.in_view(e: Editor, v: u64, d: u64, r: Rect) -> Vec<Bit> {
+    let t = e.docs[d].text
+    let from = t.line_start(e.views[v].top)
+    let last = std.num.min(e.views[v].top + r.h, t.line_count())
+    let all = Bit { from: from.to_u32(), to: t.line_start(last).to_u32() }
+    if t.line_start(last) - from <= 32_768 { return [all] }
+    let out: Vec<Bit> = []
+    let w = e.wrap_in(v, e.text_area(v, r))
+    let left = e.views[v].left
+    let skip = e.views[v].top_row
+    for l in e.views[v].top..last {
+        let (a, b) = (t.line_start(l), t.line_start(l + 1))
+        if b - a > 4096 {
+            if w.on { let rows = wrap_line(t, l, w); a = rows[std.num.min(skip, rows.len() - 1)].from; b = std.num.min(b, rows[std.num.min(skip + r.h, rows.len()) - 1].to) }
+            else { a = at_column(t, l, left, w.tab); b = std.num.max(a, std.num.min(b, at_column(t, l, left + r.w, w.tab) + 1)) }
+        }
+        skip = 0
+        let n = out.len()
+        if n > 0 && out[n - 1].to.to_u64() + 256 >= a { out[n - 1].to = b.to_u32() } else { out.push(Bit { from: a.to_u32(), to: b.to_u32() }) }
+    }
+    out
+}
+
 /// Paint everything. Cells that did not change send nothing.
 pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows: u64) needs { Ts } {
     e.area = Rect { x: 0, y: 0, w: cols, h: rows - std.num.min(rows, 1) }
@@ -387,9 +415,8 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
     for p in e.places() {
         let v = e.view_at(p.0) ?? { continue }
         if e.doc_at(e.views[v].doc) is .Some(d) {
-            let from = e.docs[d].text.line_start(e.views[v].top)
-            let to = e.docs[d].text.line_start(std.num.min(e.views[v].top + p.1.h, e.docs[d].text.line_count()))
-            e.colour(v, Bit { from: from.to_u32(), to: std.num.min(to, from + 200_000).to_u32() })
+            let seen = e.in_view(v, d, p.1)
+            e.colour(v, seen)
         }
         draw_view(mut g, mut e, s, v, p.1)
         if p.1.x > 0 { terminal.vline(mut g, p.1.x - 1, p.1.y, p.1.h, terminal.Border.Single, s.window.over(s.text)) }
@@ -406,7 +433,7 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
             let what = e.busy_with()
             if !what.is_empty() { let _ = put(mut g, 0, y, cols, what, s.number.over(s.text)) }
         }
-        if e.menu.clone() is .Some(m) { draw_menu(mut g, mut e, s, m) }
+        if std.mem.take(mut e.menu) is .Some(m) { draw_menu(mut g, mut e, s, m); e.menu = .Some(move m) }
         draw_popup(mut g, mut e, s)
         if !e.info.is_empty() { draw_info(mut g, s, e.area, "", e.info.lines()) }
         else if !e.keys.is_empty() { draw_info(mut g, s, e.area, menu_name(e.keys), next_keys(e)) }

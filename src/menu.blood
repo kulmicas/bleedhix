@@ -72,17 +72,16 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
     let back = key.code == KEY_BACKSPACE
     if e.mode != Mode.Insert { e.end_typing_help(); return }
     let word = word_before(e)
-    if e.menu is .Some(m) {
-        if (typed || back) && !word.is_empty() || back && m.asked.is_empty() {
-            let q = m.clone()
+    if std.mem.take(mut e.menu) is .Some(q) {
+        if (typed || back) && !word.is_empty() || back && q.asked.is_empty() {
             q.word = word.clone()
             q.narrow()
-            if q.hits.is_empty() { e.menu = .None } else {
+            if !q.hits.is_empty() {
                 let again = q.partial.clone()
                 e.menu = .Some(move q)
                 for id in again { if e.server_at(id) is .Some(i) { e.ask_server(i, false) } }
             }
-        } else { e.menu = .None }
+        }
     }
     let d = e.here()
     if typed && e.menu.is_none() && e.opts.auto_complete {
@@ -237,13 +236,18 @@ priv fn Editor.offer(mut e: Editor, asked: str, choices: Vec<Choice>, from: u64,
     let m = std.mem.take(mut e.menu) ?? Menu { doc: id, asked: asked.clone(), word: word.clone() }
     // Not while one is being looked at.
     if m.pick.is_some() { e.menu = .Some(move m); return }
-    m.choices.retain { c => c.server != from && !(c.kind == "word" && choices.any({ o => o.label == c.label })) }
+    // A word is there only until something says more about it.
+    let named: Set<str> = Set.new()
+    for c in choices { let _ = named.insert(c.label.clone()) }
+    m.choices.retain { c => c.server != from && !(c.kind == "word" && named.contains(c.label)) }
+    named.clear()
+    for c in m.choices { let _ = named.insert(c.label.clone()) }
     m.partial.retain { i => i != from }
     if partial { m.partial.push(from) }
     for c in choices {
         let y = c.clone()
         // Counted from where the menu was first asked for.
-        if c.kind == "word" && m.choices.any({ o => o.label == c.label }) { continue }
+        if c.kind == "word" && named.contains(c.label) { continue }
         y.before = y.before + m.asked.len() - std.num.min(asked.len(), y.before + m.asked.len())
         m.choices.push(move y)
     }

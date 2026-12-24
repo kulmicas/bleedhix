@@ -46,7 +46,8 @@ pub fn type_at_cursors(mut e: Editor, f: (Editor, u64, u64) -> Typed) {
         if to > from || !one.text.is_empty() { edits.push(Edit { from, to, text: one.text.clone() }) }
     }
     let anchors: Vec<u64> = []
-    for r in sel.ranges { anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { follow(edits, r.anchor) }) }
+    let moved = ranges_moved(sel.ranges, edits)
+    for i in 0..moved.len() { let r = sel.ranges[i]; anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { moved[i].anchor }) }
     if !edits.is_empty() { e.change(move edits, .None) }
     // A selection that reaches the cursor needs a character under it, even at the very end.
     let end = e.text().len()

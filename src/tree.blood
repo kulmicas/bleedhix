@@ -10,11 +10,12 @@ pub fn Editor.layers_at(mut e: Editor, from: u64, to: u64) -> Vec<Layer> needs {
     let s = e.docs[d].syntax
     let out: Vec<Layer> = [Layer { lang: s.lang, tree: s.tree, depth: 0 }]
     let at = Bit { from: from.to_u32(), to: std.num.max(to, from + 1).to_u32() }
-    let all = find_layers(mut e.syntaxes, e.langs, s.lang, s.tree, e.docs[d].text.bytes.view_of(), at, true)
+    let kept: Vec<Kept> = []
+    let all = find_layers(mut e.syntaxes, e.langs, s.lang, s.tree, e.docs[d].text.bytes.view_of(), at, true, mut kept, 0)
     for l in all { out.push(l.clone()) }
     out
 }
-pub fn Editor.release(mut e: Editor, layers: [Layer]) { for l in layers { if l.depth > 0 { e.dead_trees.push(l.tree) } } }
+pub fn Editor.release(mut e: Editor, layers: [Layer]) { for l in layers { if l.depth > 0 && !e.dead_trees.contains(l.tree) { e.dead_trees.push(l.tree) } } }
 
 const EXPAND: i32 = 0
 const FIRST_CHILD: i32 = 1

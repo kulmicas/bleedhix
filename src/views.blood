@@ -47,7 +47,7 @@ pub fn Editor.forget(mut e: Editor, id: u64) {
     let d = e.doc_at(id) ?? { return }
     let shell = !e.docs[d].term.is_empty()
     if shell { for v in e.views.filter({ v => v.doc == id && v.born == id }).map({ v => v.id }) { if e.views.len() > 1 { e.close_view(v) } } }
-    if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
+    e.dead_trees.append_copy(e.docs[d].syntax.trees())
     e.close_in_servers(d)
     e.terms.retain { t => t.doc != id }
     take_at(mut e.docs, d)
