@@ -29,6 +29,9 @@ pub struct Doc {
     pub version: u64 = 0
     /// The file as we last read or wrote it, to notice when another program changes it.
     pub stamp: Option<Stamp> = .None
+    /// What another program made of it, and whether that was dealt with.
+    pub other: Option<Stamp> = .None
+    pub noticed: bool = false
     /// Whether the file starts with a byte order mark, which is kept but not shown.
     pub bom: bool = false
     /// When it was last shown and last changed, in `Editor.ticks`.
@@ -213,6 +216,8 @@ pub struct Editor {
     pub themes: Vec<str> = []
     /// When to ask for completions, for help on the choice shown and on the call being typed; 0 is never.
     pub menu_at: u64 = 0
+    /// When to see again whether other programs changed the files in view.
+    pub look_ns: u64 = 0
     pub resolve_at: u64 = 0
     pub signature_at: u64 = 0
     /// When a key was last pressed, and what hints were last asked for.

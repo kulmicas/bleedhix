@@ -115,6 +115,8 @@ pub fn guess_indent(t: Text) -> Option<str> {
 pub fn Editor.load_file(mut e: Editor, path: str) -> Option<u64> needs { std.sys.Fs } {
     let full = e.full_path(path)
     if e.doc_of_path(full) is .Some(d) { return .Some(d) }
+    // From before reading: if the file changes meanwhile, that shows.
+    let stamp = stamp_of(full)
     let bytes: Option<Vec<u8>> = try { Option.Some { value: std.sys.Fs.read(full)? } } catch { std.sys.IoError { kind, .. } => {
         if !(kind is .NotFound) { e.fail("cannot open $path: ${io_message(kind)}"); return .None }
         .None
@@ -124,7 +126,7 @@ pub fn Editor.load_file(mut e: Editor, path: str) -> Option<u64> needs { std.sys
     e.docs[d].path = full.clone()
     let lang = e.language_of(full, e.docs[d].text)
     e.set_language(d, lang)
-    if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp_of(full) }
+    if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp }
     let backup = e.backup_of(full)
     if is_there(backup) { e.fail("a save of this file was cut short; the text from before it is in $backup") }
     .Some(d)
@@ -239,6 +241,7 @@ pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
     let d = e.doc_at(id) ?? { return true }
     let path = e.docs[d].path.clone()
     if path.is_empty() { e.fail("this buffer has no file"); return false }
+    let stamp = stamp_of(path)
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => { e.fail("cannot read $path: ${io_message(kind)}"); return false } }
     e.checkpoint_doc(d)
     let fresh = Doc { id: 0, base: Text.from_str(""), text: Text.from_str(""), history: History.new() }
@@ -246,16 +249,62 @@ pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
     e.docs[d].bom = fresh.bom
     e.docs[d].crlf = fresh.crlf
     e.replace_text(d, fresh.text.bytes.view_of())
-    e.docs[d].stamp = stamp_of(path)
+    e.docs[d].stamp = stamp
     e.docs[d].saved = e.docs[d].history.at
     true
 }
 
-/// Make a document's text `want`, touching only what lies between the shared start and end.
+const LOOK_NS: u64 = 1_000_000_000
+/// A file that changed is read once it stayed the same for this long.
+const SETTLE_NS: u64 = 150_000_000
+/// Files larger than this are not read again unasked.
+const MOST_REREAD: u64 = 16_000_000
+
+/// See whether other programs changed the files in view. One without unsaved edits is read again, which undo
+/// takes back; for the others the user is told, once for each change. Answers whether anything was done.
+pub fn Editor.look_at_files(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if e.now_ns < e.look_ns { return false }
+    e.look_ns = e.now_ns + LOOK_NS
+    if e.mode == Mode.Insert || e.prompt.is_some() || e.picker.is_some() || !e.jobs.is_empty() || !e.todo.is_empty() || !e.keys.is_empty() || e.wait != Wait.Nothing { return false }
+    let did = false
+    for d in 0..e.docs.len() {
+        let id = e.docs[d].id
+        if e.docs[d].path.is_empty() || !e.views.any({ v => v.doc == id }) { continue }
+        let now = stamp_of(e.docs[d].path)
+        if now.is_none() || now == e.docs[d].stamp { e.docs[d].other = .None; continue }
+        if now != e.docs[d].other { e.docs[d].other = now; e.docs[d].noticed = false; e.look_ns = e.now_ns + SETTLE_NS; continue }
+        if e.docs[d].noticed { continue }
+        e.docs[d].noticed = true
+        did = true
+        let name = std.path.file_name(e.docs[d].path) ?? ""
+        if e.docs[d].is_changed() { e.say("$name changed on disk; :reload takes that text, :w! keeps yours"); continue }
+        if (now ?? { continue }).size > MOST_REREAD { e.say("$name changed on disk; :reload shows it"); continue }
+        if e.reload_file(id) { e.docs[d].base_asked = false; e.say("$name changed on disk, and was read again") }
+    }
+    did
+}
+
+/// Make a document's text `want`, touching only the lines that differ, so that cursors and views stay.
 pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
-    let edits = difference(e.docs[d].text.bytes.view_of(), want)
+    let edits = line_changes(e.docs[d].text, Text.from_bytes(want.to_vec()))
+    if edits.is_empty() { return }
+    let v = e.focus
+    let top = if e.here() == d { follow(edits, e.docs[d].text.line_start(e.views[v].top)) } else { 0 }
     let _ = e.change_doc(d, move edits)
+    if e.here() == d { e.views[v].top = e.docs[d].text.line_of(top) }
     e.checkpoint_doc(d)
+}
+
+/// The edits that make `have` into `want`, one for each stretch of lines that differ.
+fn line_changes(have: Text, want: Text) -> Vec<Edit> {
+    let out: Vec<Edit> = []
+    for c in changes_between(have, want) {
+        let from = have.line_start(c.old_from)
+        for x in difference(have.bytes.view_range(from, have.line_start(c.old_to)), want.bytes.view_range(want.line_start(c.from), want.line_start(c.to))) {
+            out.push(Edit { from: from + x.from, to: from + x.to, text: x.text.clone() })
+        }
+    }
+    out
 }
 
 /// The one edit that makes `have` into `want`, or none when they are the same.

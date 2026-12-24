@@ -386,6 +386,82 @@ def wide_text_stays_inside_its_view(t):
         if len(rows) < 20 or len(at) != 1: raise Bad(f"at width {w} the views' bar is in columns {at} on {len(rows)} rows")
 
 
+@case
+def a_paste_goes_to_the_program(t):
+    """As one paste where the program asks for that."""
+    t.terminal()
+    t.run("set-buffer", "echo PAS$((1+1))TED")
+    t.run("paste-buffer", "-p")
+    t.type("-Enter")
+    t.see("PAS2TED")
+    (t.work / "paste.py").write_text("""import sys,termios,tty
+o=termios.tcgetattr(0); tty.setraw(0); sys.stdout.write('\\x1b[?2004hREADY'); sys.stdout.flush()
+b=b''
+while not b.endswith(b'~~'): b+=sys.stdin.buffer.raw.read(100)
+termios.tcsetattr(0,termios.TCSANOW,o); print('\\r\\nGOT', b)
+""")
+    t.line("clear; python3 paste.py")
+    t.see("READY")
+    t.run("set-buffer", "ab\ncé~")
+    t.run("paste-buffer", "-p", "-r")
+    t.type("~")
+    t.see("GOT")
+    if "\\x1b[200~ab\\nc\\xc3\\xa9~\\x1b[201~~" not in (got := t.screen().replace("\n", "")):
+        raise Bad(got)
+    (t.work / "paste.py").unlink()
+
+
+@case
+def the_wheel_goes_back_through_the_output(t):
+    """And typing goes on at the prompt."""
+    t.terminal()
+    t.line("seq 1 200; echo LAST")
+    t.see("LAST")
+    wheel = lambda up, n: [t.type(f"\x1b[<{64 if up else 65};10;5M") for _ in range(n)]
+    wheel(True, 10)
+    t.gone("LAST")
+    if not re.search(r"^ *\d* *165$", t.screen(), re.M): raise Bad(t.screen())
+    t.line("echo BACK$((1+1))")
+    t.see("BACK2")
+    wheel(True, 5)
+    t.gone("BACK2")
+    wheel(False, 6)
+    t.see("BACK2")
+    t.line("echo MORE$((1+1))")
+    t.see("MORE2")
+    t.same()
+
+
+@case
+def the_wheel_goes_to_a_program_that_wants_it(t):
+    (t.work / "wheel.py").write_text("""import sys,termios,tty
+o=termios.tcgetattr(0); tty.setraw(0); sys.stdout.write('\\x1b[?1000h\\x1b[?1006hREADY'); sys.stdout.flush()
+b=b''
+while b.count(b'M')<2: b+=sys.stdin.buffer.raw.read(100)
+termios.tcsetattr(0,termios.TCSANOW,o); print('\\x1b[?1000l\\r\\nGOT', b)
+""")
+    t.terminal()
+    t.line("python3 wheel.py")
+    t.see("READY")
+    t.type("\x1b[<64;10;5M", "\x1b[<65;12;6M")
+    t.see("GOT")
+    if "\\x1b[<64;10;5M\\x1b[<65;12;6M" not in t.screen(): raise Bad(t.screen())
+    (t.work / "wheel.py").unlink()
+
+
+@case
+def alt_h_goes_to_the_neighbour_used_last(t):
+    """a.txt over b.txt on the left, a tall c.txt on the right."""
+    t.line(":vsplit deep/c.txt")
+    t.type("-M-h")
+    t.line(":hsplit b.txt")
+    where = lambda: re.search(r" NOR +(\S+)", t.screen())[1]
+    for keys, want in [(["-M-l"], "deep/c.txt"), (["-M-h"], "b.txt"), (["-M-k"], "a.txt"), (["-M-l"], "deep/c.txt"), (["-M-h"], "a.txt"), (["-M-j", "-M-l", "-M-h"], "b.txt")]:
+        t.type(*keys)
+        time.sleep(0.1)
+        if where() != want: raise Bad(f"after {keys} in {where()}, not {want}\n{t.screen()}")
+
+
 def one(f):
     begun = time.time()
     t = None

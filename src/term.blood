@@ -8,6 +8,8 @@ pub struct Tty {
     /// The command, or empty for the user's shell.
     pub cmd: str
     pub live: bool = true
+    /// The wheel went back through its output, so its text shows until a key is typed.
+    pub wheeled: bool = false
     /// Whether a key ever went to it.
     pub used: bool = false
     /// Bytes for the program, and how many of them it has.
@@ -73,12 +75,41 @@ priv fn Editor.browse(mut e: Editor, i: u64) {
     e.mode = Mode.Normal
 }
 
+/// The wheel over a terminal at a cell of its screen. It goes to a program that wants it, and otherwise back
+/// through the output. Answers whether the view is to be scrolled.
+pub fn Editor.term_wheel(mut e: Editor, i: u64, x: u64, y: u64, down: bool) -> bool {
+    let modes = e.terms[i].vt.modes()
+    if !(modes.mouse_tracking is .None) || e.terms[i].vt.is_alt_screen() {
+        if y < e.terms[i].vt.rows() && x < e.terms[i].vt.cols() { vt.encode_mouse_into(vt.MouseEvent { button: if down { .WheelDown } else { .WheelUp }, col: x, row: y }, modes, mut e.terms[i].out) }
+        return false
+    }
+    if down || e.terms[i].vt.scrollback_len() == 0 { return false }
+    e.copy_screen(i)
+    e.terms[i].live = false
+    e.terms[i].wheeled = true
+    true
+}
+/// The terminal of the focused view if only the wheel left it, so that what is typed goes to it again.
+pub fn Editor.end_wheel(mut e: Editor) {
+    if e.prompt.is_some() || e.picker.is_some() { return }
+    let i = e.term_of(e.docs[e.here()].id) ?? { return }
+    if e.terms[i].wheeled { e.terms[i].wheeled = false; e.terms[i].live = true; e.mode = Mode.Normal }
+}
+
+/// Send pasted text to the program. What could act as a key or end the paste early becomes spaces.
+pub fn Editor.term_paste(mut e: Editor, i: u64, bytes: [u8]) {
+    let bracketed = e.terms[i].vt.modes().bracketed_paste
+    vt.encode_paste_into(std.sys.decode_utf8_lossy(bytes.to_vec()), bracketed, mut e.terms[i].out)
+    e.terms[i].keyed = true
+    e.terms[i].used = true
+}
+
 /// Go back to typing, when this document is a terminal's. Answers whether it is.
 pub fn Editor.type_again(mut e: Editor) -> bool {
     let d = e.here()
     if e.docs[d].term.is_empty() { return false }
     match e.term_of(e.docs[d].id) {
-        .Some(i) => { e.terms[i].live = true; e.mode = Mode.Normal; e.say("") }
+        .Some(i) => { e.terms[i].live = true; e.terms[i].wheeled = false; e.mode = Mode.Normal; e.say("") }
         .None => e.fail("the program has ended")
     }
     true
@@ -106,7 +137,7 @@ priv fn Editor.copy_screen(mut e: Editor, i: u64) {
 /// key was typed; a command leaves its output.
 pub fn Editor.end_terminal(mut e: Editor, doc: u64, good: bool, how: str) {
     let i = e.term_of(doc) ?? { return }
-    if e.terms[i].cmd.is_empty() && e.terms[i].live && (good || e.terms[i].used) { e.forget(doc); return }
+    if e.terms[i].cmd.is_empty() && (e.terms[i].live || e.terms[i].wheeled) && (good || e.terms[i].used) { e.forget(doc); return }
     let what = if e.terms[i].cmd.is_empty() { "the shell" } else { e.terms[i].cmd.clone() }
     if e.typing_into() == .Some(i) { e.browse(i) } else { e.copy_screen(i) }
     take_at(mut e.terms, i)

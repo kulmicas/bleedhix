@@ -99,3 +99,28 @@ test "steps and plain runs agree with the slow way" {
         }
     }
 }
+
+test "replacing a text changes only the lines that differ" {
+    provide { Ts } {
+        let r: u64 = 3
+        for _ in 0..200 {
+            let old = std.bytes.Bytes.new()
+            let new = std.bytes.Bytes.new()
+            for _ in 0..pick(mut r, 40) {
+                let line = random_text(mut r, 3)
+                line.push('\n')
+                let how = pick(mut r, 6)
+                if how != 0 { old.push_bytes(line) }
+                if how != 1 { new.push_bytes(line) }
+                if how == 2 { new.push_bytes(b"more\n") }
+            }
+            let e = Editor.new()
+            e.replace_text(0, old)
+            let was = e.docs[0].text.bytes.view_of().to_vec()
+            assert was.view_of() == old.view_of()
+            e.replace_text(0, new)
+            assert e.docs[0].text.bytes.view_of() == new.view_of()
+            if old.view_of() != new.view_of() { run_command(mut e, find_command("undo") ?? 0); assert e.docs[0].text.bytes.view_of() == old.view_of() }
+        }
+    }
+}

@@ -129,6 +129,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             match ev {
                 .None => break
                 .Key { code, mods, kind, key: plain, us_key } => {
+                    if kind != terminal.KEY_RELEASE && !(mods == terminal.MOD_CTRL && code == '\\') { e.end_wheel() }
                     if e.typing_into() is .Some(i) { if e.todo.is_empty() && e.jobs.is_empty() {
                         if e.recording.is_some() && kind != terminal.KEY_RELEASE { if key_of(code, mods) is .Some(k) { e.macro.push(k) } }
                         e.term_key(i, Press { code, mods, kind, key: plain, us: us_key })
@@ -145,7 +146,8 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
                 .Paste { span } => { 
                     let from = span.off.to_u64()
                     let bytes = u.rx.view_range(from, from + span.len.to_u64()).to_vec()
-                    if e.typing_into().is_some() { e.fail("pasting into a terminal is not built yet") } else if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
+                    e.end_wheel()
+                    if e.typing_into() is .Some(i) { e.term_paste(i, bytes) } else if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
                     typed = true
                  }
                 .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
@@ -160,6 +162,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         e.now_ns = std.perf.now_ns()
         if serve_shells(mut shells, mut e, mut output, mut typed) { dirty = true }
         if e.serve() { dirty = true }
+        if e.look_at_files() { dirty = true }
         if io.read_bases(mut e) { dirty = true }
         let busy = io.feed(mut e)
         if busy || gathering { dirty = true }

@@ -463,6 +463,59 @@ def a_server_changes_only_the_case_of_a_name(e):
 # More cases go above this line.
 
 
+LINES = {"a.txt": "".join(f"line {i}\n" for i in range(1, 101))}
+
+
+@case(LINES, ["a.txt"])
+def a_file_that_changed_is_read_again(e):
+    """The cursor stays on its line though lines come before it and after it, and undo brings the old text back."""
+    e.send("50gg")
+    (e.dir / "a.txt").write_text("new\nnew\n" + LINES["a.txt"].replace("line 90\n", ""))
+    e.until(lambda: b"read again" in e.out)
+    e.send("iX", ESC, ":w" + RET)
+    now = "new\nnew\n" + LINES["a.txt"].replace("line 90\n", "").replace("line 50\n", "Xline 50\n")
+    assert e.text("a.txt") == now
+    e.send("uu", ":w" + RET)
+    assert e.text("a.txt") == LINES["a.txt"]
+
+
+@case(LINES, ["a.txt"])
+def unsaved_edits_outlive_a_change_on_disk(e):
+    e.send("iX", ESC)
+    (e.dir / "a.txt").write_text("theirs\n")
+    e.until(lambda: b"changed on disk" in e.out)
+    e.wait(1.5)
+    # Said once.
+    assert e.shown().count("changed on disk") == 1
+    e.send(":w" + RET)
+    assert e.text("a.txt") == "theirs\n"
+    e.send(":w!" + RET)
+    assert e.text("a.txt") == "X" + LINES["a.txt"]
+
+
+@case(LINES, ["a.txt"])
+def a_file_that_goes_away_keeps_its_text(e):
+    (e.dir / "a.txt").unlink()
+    e.wait(1.5)
+    assert "read again" not in e.shown()
+    e.send(":w" + RET)
+    assert e.text("a.txt") == LINES["a.txt"]
+
+
+@case(LINES, ["a.txt"])
+def a_file_is_not_read_while_it_is_being_written(e):
+    with open(e.dir / "a.txt", "w") as f:
+        for i in range(30):
+            f.write(f"part {i}\n")
+            f.flush()
+            e.wait(0.05)
+    e.until(lambda: b"read again" in e.out)
+    e.wait(1.5)
+    assert e.shown().count("read again") == 1
+    e.send("ge", "iX", ESC, ":w" + RET)
+    assert e.text("a.txt") == "".join(f"part {i}\n" for i in range(29)) + "Xpart 29\n"
+
+
 def run(name):
     f, args, how = CASES[name]
     e = Editor(*args, **how)

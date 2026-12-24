@@ -332,7 +332,7 @@ priv fn Editor.ask_when_due(mut e: Editor) {
 pub fn Editor.due_in(e: Editor, most: u64) -> u64 {
     let left = most
     let hints = if e.opts.inlay_hints && e.pressed_ns > 0 && e.now_ns < e.pressed_ns + e.opts.idle_ms * 1_000_000 { e.pressed_ns + e.opts.idle_ms * 1_000_000 } else { 0 }
-    for at in [e.menu_at, e.resolve_at, e.signature_at, hints] { if at > 0 { left = std.num.min(left, at - std.num.min(at, e.now_ns)) } }
+    for at in [e.menu_at, e.resolve_at, e.signature_at, e.look_ns, hints] { if at > 0 { left = std.num.min(left, at - std.num.min(at, e.now_ns)) } }
     for q in e.questions { left = std.num.min(left, q.due() - std.num.min(q.due(), e.now_ns)) }
     left
 }

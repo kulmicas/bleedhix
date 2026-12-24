@@ -61,19 +61,20 @@ pub fn Pane.place(p: Pane, area: Rect, mut out: Vec<(u64, Rect)>) {
     }
 }
 
-/// The view next to `view` on one side, the one nearest its top left corner.
-pub fn beside(places: Vec<(u64, Rect)>, view: u64, side: Side) -> Option<u64> {
+/// The views next to `view` on one side, first the one nearest its top left corner.
+pub fn beside(places: Vec<(u64, Rect)>, view: u64, side: Side) -> Vec<u64> {
     let r = Rect { x: 0, y: 0, w: 0, h: 0 }
     for p in places { if p.0 == view { r = p.1 } }
+    let out: Vec<u64> = []
     for p in places {
         let o = p.1
         let touches = match side {
-            .Left => o.x + o.w + 1 == r.x && o.y <= r.y && r.y < o.y + o.h
-            .Right => r.x + r.w + 1 == o.x && o.y <= r.y && r.y < o.y + o.h
-            .Up => o.y + o.h == r.y && o.x <= r.x && r.x < o.x + o.w + 1
-            .Down => r.y + r.h == o.y && o.x <= r.x && r.x < o.x + o.w + 1
+            .Left => o.x + o.w + 1 == r.x && o.y < r.y + r.h && r.y < o.y + o.h
+            .Right => r.x + r.w + 1 == o.x && o.y < r.y + r.h && r.y < o.y + o.h
+            .Up => o.y + o.h == r.y && o.x < r.x + r.w && r.x < o.x + o.w + 1
+            .Down => r.y + r.h == o.y && o.x < r.x + r.w && r.x < o.x + o.w + 1
         }
-        if touches { return .Some(p.0) }
+        if touches { out.push(p.0) }
     }
-    .None
+    out
 }

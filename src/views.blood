@@ -138,7 +138,12 @@ pub fn Editor.places(e: Editor) -> Vec<(u64, Rect)> {
 
 priv fn step_view(mut e: Editor, side: Side, swap: bool) {
     let id = e.views[e.focus].id
-    let to = beside(e.places(), id, side) ?? { return }
+    // Of several, the one used last.
+    let near = beside(e.places(), id, side)
+    if near.is_empty() { return }
+    let to = near[0]
+    let when: u64 = 0
+    for v in e.views { if v.left_at > when && near.contains(v.id) { to = v.id; when = v.left_at } }
     if swap { e.panes.swap(id, to); return }
     if e.mode == Mode.Insert { normal_mode(mut e) }
     let v = e.view_at(to) ?? e.focus
