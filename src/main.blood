@@ -91,6 +91,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         if themed != e.syntaxes.themes { skin = Skin.of(e.syntaxes.theme.clone()); themed = e.syntaxes.themes }
         e.now_ns = std.perf.now_ns()
         if e.suspend { e.suspend = false; e.maths.forget(); let _ = h.write(e.maths.wire); e.maths.wire.clear(); Sys.pause(); e.redraw = true }
+        if e.maths.rest_at > 0 && e.now_ns >= e.maths.rest_at { dirty = true }
         if e.redraw { e.redraw = false; dirty = true; terminal.redraw(mut u.grid, mut u.enc) }
         if dirty && (typed || e.now_ns - drawn >= FRAME_NS) {
             if e.maths.asked_ns == 0 && e.wants_math() {

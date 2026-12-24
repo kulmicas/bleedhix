@@ -166,6 +166,7 @@ pub fn Editor.has_math(e: Editor) -> bool { e.opts.math && e.docs[e.here()].may_
 /// The formula around `from..to`.
 pub fn Editor.formula_around(e: Editor, from: u64, to: u64) -> Option<tex.Found> {
     if !e.has_math() { return .None }
+    if e.held(e.here()) is .Some(x) { if x.at <= from && from < x.end && to <= x.end { return .Some(x) } }
     let x = math_at(e.text().bytes.view_of(), from) ?? { return .None }
     if to <= x.end { .Some(x) } else { .None }
 }

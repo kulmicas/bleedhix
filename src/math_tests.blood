@@ -210,12 +210,14 @@ test "a formula that is wrong or not finished says so, but not while it is typed
     }
 }
 
-test "a formula that was changed shows its picture until the cursor leaves" {
+test "a formula that was changed or rested in shows its picture until the cursor leaves" {
     provide { Ts, std.sys.Host } {
         let e = math_page("ab $$\\frac{1}{2}$$ c $$y$$\n", true, false)
         if !typeset(mut e) { return }
         let tall = e.docs[e.here()].folds[0]
         assert tall.above + tall.below > 0
+        e.now_ns = 5_000_000_000
+        e.pressed_ns = e.now_ns
         // Passing through is no work, nor is a change beside it.
         e.set_sel(Sel.one(Range.at(10)))
         e.prepare_math()
@@ -234,6 +236,61 @@ test "a formula that was changed shows its picture until the cursor leaves" {
         assert worked(e) == [2]
         e.set_sel(Sel.one(Range.at(0)))
         e.prepare_math()
-        assert worked(e).is_empty() && !e.docs[e.here()].folds[0].bare
+        assert worked(e).is_empty() && !e.docs[e.here()].folds[0].bare && e.maths.rest_at == 0
+        // Staying in one shows it too, and moving about in it does not take that away.
+        e.set_sel(Sel.one(Range.at(4)))
+        e.prepare_math()
+        assert worked(e).is_empty() && e.maths.rest_at > e.now_ns
+        e.now_ns = e.maths.rest_at
+        e.prepare_math()
+        assert worked(e) == [2] && e.maths.rest_at == 0
+        e.pressed_ns = e.now_ns
+        e.set_sel(Sel.one(Range.at(6)))
+        e.prepare_math()
+        assert worked(e) == [2]
+    }
+}
+
+test "a formula being typed stays one until the cursor leaves it" {
+    provide { Ts, std.sys.Host } {
+        // What is typed at `|`, and what the formula is then. A space, a backslash or an empty line there ends it for Markdown.
+        for (text, keys, want) in [
+            ("a $$x|$$ b $$y$$\n", " ", "$$x $$"), ("a $$x|$$ b $$y$$\n", "\\", "$$x\\$$"), ("a $$x|$$ b $$y$$\n", " \\in  ", "$$x \\in  $$"),
+            ("a $$x|$$ b $$y$$\n", "<", "$$$$"), ("a $$x|$$ b $$y$$\n", "< z", "$$ z$$"),
+            ("$$$$\nx|\n$$$$\n\n$$$$\ny\n$$$$\n", "\n", "$$$$\nx\n\n$$$$"), ("$$$$\nx|\n$$$$\n\n$$$$\ny\n$$$$\n", "\n\n\n", "$$$$\nx\n\n\n\n$$$$"),
+        ] {
+            let at = text.find("|") catch { std.NotFound => 0 }
+            let e = math_page(text.replace("|", ""), true, false)
+            e.set_sel(Sel.one(Range.at(at)))
+            insert_mode(mut e)
+            if !typeset(mut e) { return }
+            for c in keys.chars() {
+                if c == '\n' { insert_newline(mut e) } else if c == '<' { delete_char_backward(mut e) } else { insert_char(mut e, c) }
+                e.prepare_math()
+                // At every key, and the one after it is still found.
+                assert worked(e).len() == 1 && e.docs[e.here()].folds.len() == 2
+            }
+            let f = e.docs[e.here()].folds[0]
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_range(f.from, f.to).to_vec()) == want
+            // Esc and moving about in it are not leaving.
+            normal_mode(mut e)
+            e.prepare_math()
+            assert worked(e) == [f.from]
+            e.set_sel(Sel.one(Range.at(f.from)))
+            e.prepare_math()
+            assert worked(e) == [f.from]
+            e.set_sel(Sel.one(Range.at(e.text().len())))
+            e.prepare_math()
+            assert worked(e).is_empty()
+        }
+        // Tab leaves it, past the space.
+        let e = math_page("$$x$$ b\n", true, false)
+        e.set_sel(Sel.one(Range.at(2)))
+        insert_mode(mut e)
+        if !typeset(mut e) { return }
+        insert_char(mut e, ' ')
+        e.prepare_math()
+        smart_tab(mut e)
+        assert e.sel().lead().cursor(e.text()) == 4
     }
 }

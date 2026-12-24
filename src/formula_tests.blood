@@ -112,6 +112,19 @@ test "dollars pair up and Tab goes on to the next place" {
             write(mut e, keys)
             assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()).trim() == want
         }
+        // At `|`: dollars in code stay as typed, and so do prices. One that ends a formula is not half of a pair.
+        for (text, keys, want) in [
+            ("```bash\n|\n```\n", "echo $$HOME $$(ls) $$", "```bash\necho $$HOME $$(ls) $$\n```"), ("~~~\n|\n", "$$$$ $$", "~~~\n$$$$ $$"), ("a `|` b\n", "$$HOME", "a `$$HOME` b"),
+            ("```\n$$|$$\n```\n", "$$", "```\n$$$$$$\n```"), ("```\n$$|$$\n```\n", "<", "```\n$$\n```"), ("```\nx\n```\n|\n", "$$x", "```\nx\n```\n$$x$$"), ("a ` |\n", "$$x", "a ` $$x$$"),
+            ("|\n", "It costs $$5 now, or $$10.", "It costs $$5 now, or $$10."), ("|\n", "$$2x$$ a", "$$2x$$ a"), ("|\n", "$$2(x)$$ a", "$$2(x)$$ a"), ("|\n", "$$$$5$$$$", "$$$$5$$$$"),
+            ("a $$|$$ b\n", "5", "a $$5$$ b"), ("a $$x|$$ b\n", "<5", "a $$5$$ b"), ("$$x|$$$$y$$\n", "$$5", "$$x$$5$$y$$"),
+        ] {
+            let at = text.find("|") catch { std.NotFound => 0 }
+            let e = on_math(text.replace("|", ""), at)
+            insert_mode(mut e)
+            write(mut e, keys)
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()).trim() == want
+        }
         let e = on_math("a $$\\frac{}{}$$\n", 9)
         insert_mode(mut e)
         write(mut e, "x\ty\t!")

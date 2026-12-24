@@ -160,6 +160,8 @@ pub struct Editor {
     pub append: bool = false
     /// Whether the last key gave a new line indentation that nothing was typed after.
     pub fresh_indent: bool = false
+    /// The version of the text that the last key made by typing a pair of dollars.
+    pub dollars_at: Option<u64> = .None
     pub status: str = ""
     pub failed: bool = false
     pub quit: bool = false

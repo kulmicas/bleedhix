@@ -94,6 +94,8 @@ pub struct Maths {
     pub wire: std.bytes.Bytes
     /// Where the next sheet's picture numbers start. They are colors too, so there are 24 bits of them.
     pub next: u32 = 1
+    /// When the cursor will have rested in a formula, or 0.
+    pub rest_at: u64 = 0
 }
 
 /// A little bolder than the font is, to match the terminal's.
@@ -101,6 +103,8 @@ const WEIGHT: f32 = 0.02
 /// Larger texts, and formulas after so many, stay as they are written.
 const LARGEST_PAGE: u64 = 1_000_000
 const MOST_FOLDS: u64 = 1000
+/// A cursor that stays in a formula so long is not just passing.
+const REST_NS: u64 = 300_000_000
 /// Room between the numbers of two sheets.
 const SHEET_IDS: u32 = 0x10_0000
 
@@ -147,6 +151,7 @@ pub fn Editor.wants_math(e: Editor) -> bool { e.opts.math && e.views.any { v => 
 
 /// Find the formulas in what is shown and how many cells each takes. Before every frame.
 pub fn Editor.prepare_math(mut e: Editor) needs { std.sys.Fs } {
+    e.maths.rest_at = 0
     let cell = if e.opts.math && e.maths.able { e.maths.cell } else { Option<tex.Cell>.None }
     let i: u64 = 0
     while i < e.maths.sheets.len() {
@@ -179,6 +184,7 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     let room = std.u64.MAX
     for v in 0..e.views.len() { if e.views[v].doc == id { room = std.num.min(room, std.num.max(e.text_area(v, e.rect_of(v)).w, 2) - 1) } }
     let typed = e.worked_on(d, k)
+    let held = e.held(d)
     let quiet: Option<u64> = if e.mode == Mode.Insert { typed } else { .None }
     if k < e.maths.sheets.len() {
         let s = e.maths.sheets[k].typed == typed && e.maths.sheets[k].quiet == quiet && e.maths.sheets[k].version == version && e.maths.sheets[k].ink == ink && e.maths.sheets[k].cell == cell && e.maths.sheets[k].room == room
@@ -215,7 +221,9 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     let wrong: Vec<Diag> = []
     let at: u64 = 0
     while folds.len() < MOST_FOLDS {
-        let x = tex.find_math(text, at) ?? { break }
+        let x = tex.find_math(text, at)
+        if held is .Some(h) { if typed == .Some(h.at) && h.at >= at && (if x is .Some(y) { y.end > h.at } else { true }) { x = .Some(h) } }
+        let x = x ?? { break }
         at = x.end
         let t = e.docs[d].text
         let line = t.line_of(x.at)
@@ -242,11 +250,31 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     e.tell_slips(k, path, move wrong)
 }
 
-/// Where the formula being worked on starts. That is the one typed in, or one that was changed in any other way,
-/// until the cursor leaves it.
+/// The formula that was being worked on in the last frame, where it is now. It stays one until the cursor leaves it,
+/// also with a space or a backslash before its last dollar or an empty line in it, which would end it for Markdown.
+pub fn Editor.held(e: Editor, d: u64) -> Option<tex.Found> {
+    let s = e.docs[d].text.bytes.view_of()
+    for f in e.docs[d].folds {
+        if !f.typed { continue }
+        if f.to > s.len() || f.from + 2 * f.marks > f.to { return .None }
+        let (from, to) = (f.from + f.marks, f.to - f.marks)
+        for i in 0..f.marks { if s[f.from + i] != '$' || s[to + i] != '$' { return .None } }
+        let i = from
+        while i < to {
+            if s[i] == '$' && (f.marks == 1 || i + 1 < to && s[i + 1] == '$') { return .None }
+            i += if s[i] == '\\' { 2 } else { 1 }
+        }
+        return .Some(tex.Found { at: f.from, end: f.to, from, to, display: f.marks == 2 })
+    }
+    .None
+}
+
+/// Where the formula being worked on starts. That is the one typed in, or one that was changed in any other way or
+/// that the cursor rested in, until the cursor leaves it.
 priv fn Editor.worked_on(mut e: Editor, d: u64, k: u64) -> Option<u64> {
     if d != e.here() { return .None }
     let at = e.sel().lead().cursor(e.text())
+    if e.held(d) is .Some(x) { if x.at <= at && at < x.end { return .Some(x.at) } }
     let known = k < e.maths.sheets.len()
     let fresh = known && e.maths.sheets[k].version == e.docs[d].version
     let here: Option<Fold> = .None
@@ -254,9 +282,18 @@ priv fn Editor.worked_on(mut e: Editor, d: u64, k: u64) -> Option<u64> {
     else if math_at(e.docs[d].text.bytes.view_of(), at) is .Some(x) { here = .Some(Fold { from: x.at, to: x.end, cols: 0, marks: x.from - x.at }) }
     let f = here ?? { if known { e.maths.sheets[k].near = .None }; return .None }
     if e.mode == Mode.Insert && at >= f.from + f.marks && at + f.marks <= f.to { return .Some(f.from) }
-    if !known { return .None }
-    if e.maths.sheets[k].typed == .Some(f.from) { return .Some(f.from) }
-    if fresh { e.maths.sheets[k].near = .Some(f); return .None }
+    let rested = e.pressed_ns + REST_NS
+    if !known {
+        // It is known in the next frame, unless there is no font.
+        if !e.maths.looked || !e.maths.font.is_empty() { e.maths.rest_at = std.num.max(rested, e.now_ns + 1) }
+        return .None
+    }
+    if fresh {
+        e.maths.sheets[k].near = .Some(f)
+        if e.now_ns >= rested { return .Some(f.from) }
+        e.maths.rest_at = rested
+        return .None
+    }
     // The folds an edit did not touch are still there.
     for x in e.docs[d].folds { if x.from == f.from && x.to == f.to { e.maths.sheets[k].near = .Some(x); return .None } }
     .Some(f.from)
@@ -343,14 +380,18 @@ pub fn Editor.folds_in(e: Editor, v: u64, d: u64, width: u64) -> (Vec<Fold>, Vec
     (shut, open)
 }
 
-/// Folds after an edit: those it touched are gone until the next frame.
+/// Folds after an edit: those it touched are gone until the next frame, except the one being worked on.
 pub fn move_folds(folds: Vec<Fold>, edits: [Edit]) -> Vec<Fold> {
     let out: Vec<Fold> = []
     for f in folds {
         let hit = false
-        for x in edits { if x.from < f.to && x.to > f.from { hit = true } }
-        if hit { continue }
+        let out_of_it = false
+        for x in edits { if x.from < f.to && x.to > f.from { hit = true; if x.from < f.from + f.marks || x.to + f.marks > f.to { out_of_it = true } } }
         let from = follow(edits, f.from)
+        if hit {
+            if f.typed && !out_of_it { out.push(Fold { from, to: follow(edits, f.to - f.marks) + f.marks, ..f }) }
+            continue
+        }
         out.push(Fold { from, to: from + f.to - f.from, ..f })
     }
     out
