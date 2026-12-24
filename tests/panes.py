@@ -53,14 +53,14 @@ class Bx(term.Bx):
 
     def look(self):
         """Every cell on screen with its colours, so cursors and selections too, but for the line of messages. The
-        colour of a blank's text is left out: nobody sees it."""
+        colour of a blank's text and whether it is bold are left out: nobody sees them."""
         self.still()
         rows, style = [], {}
         for row in self.run("capture-pane", "-p", "-e").removesuffix("\n").split("\n")[:-1]:
             cells = []
             for sgr, c in re.findall(r"\x1b\[([\d;:]*)m|(.)", row):
                 if c:
-                    cells.append((c, *(v for k, v in sorted(style.items()) if c != " " or k != "3")))
+                    cells.append((c, *(v for k, v in sorted(style.items()) if c != " " or k not in ("3", "on1"))))
                     continue
                 for a in re.findall(r"[34]8;2;\d+;\d+;\d+|[34]8;5;\d+|\d+", sgr or "0"):
                     if a == "0":
