@@ -89,11 +89,12 @@ pub fn Editor.term_wheel(mut e: Editor, i: u64, x: u64, y: u64, down: bool) -> b
     e.terms[i].wheeled = true
     true
 }
-/// The terminal of the focused view if only the wheel left it, so that what is typed goes to it again.
-pub fn Editor.end_wheel(mut e: Editor) {
+/// A key was pressed in a terminal that only the wheel left. What is `typed` goes to the program again; Ctrl-\
+/// is not, and stays in the text.
+pub fn Editor.end_wheel(mut e: Editor, typed: bool) {
     if e.prompt.is_some() || e.picker.is_some() { return }
     let i = e.term_of(e.docs[e.here()].id) ?? { return }
-    if e.terms[i].wheeled { e.terms[i].wheeled = false; e.terms[i].live = true; e.mode = Mode.Normal }
+    if e.terms[i].wheeled { e.terms[i].wheeled = false; e.terms[i].live = typed; if typed { e.mode = Mode.Normal } }
 }
 
 /// Send pasted text to the program. What could act as a key or end the paste early becomes spaces.

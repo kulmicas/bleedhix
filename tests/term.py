@@ -433,6 +433,24 @@ def the_wheel_goes_back_through_the_output(t):
 
 
 @case
+def after_the_wheel_ctrl_backslash_stays_in_the_text(t):
+    """What is typed then is for bx, not for the shell."""
+    t.terminal()
+    t.line("seq 1 200; echo LAST")
+    t.see("LAST")
+    t.type(*["\x1b[<64;10;5M"] * 5)
+    t.gone("LAST")
+    t.type("-C-\\")
+    t.line("/^77$")
+    t.see(" NOR ")
+    if not re.search(r"^ *\d+ +77$", t.screen(), re.M): raise Bad(t.screen())
+    t.type("i")
+    t.line("echo BACK$((1+1))")
+    t.see("BACK2")
+    t.same()
+
+
+@case
 def the_wheel_goes_to_a_program_that_wants_it(t):
     (t.work / "wheel.py").write_text("""import sys,termios,tty
 o=termios.tcgetattr(0); tty.setraw(0); sys.stdout.write('\\x1b[?1000h\\x1b[?1006hREADY'); sys.stdout.flush()
