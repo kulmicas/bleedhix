@@ -3,6 +3,12 @@ namespace bx
 /// Command numbers from here on are `Editor.bound`'s: what a config file bound to a key.
 pub const BOUND: u32 = 0x10000
 
+/// The built-in themes, in `runtime/themes`.
+pub const THEMES: [str; 12] = [
+    "aura-dark", "blood", "blood-light", "catppuccin-latte", "catppuccin-mocha", "flexoki-dark", "flexoki-light",
+    "gruvbox-dark", "gruvbox-light", "heisenberg", "rose-pine", "rose-pine-dawn",
+]
+
 /// Where the config lives.
 fn Editor.config_dir(e: Editor) -> str { "${e.home}/.config/bleedhix" }
 /// Whether `load_config` reads this file.
@@ -20,7 +26,7 @@ pub fn Editor.load_config(mut e: Editor) needs { Ts, std.sys.Fs } {
     let main = read_toml(e.config_path.clone(), mut broken)
     let own_langs = read_toml("$dir/languages.toml", mut broken)
     if !broken.is_empty() && !e.themes.is_empty() { e.fail("$broken; nothing in the config was changed"); return }
-    e.themes = ["aura-dark", "heisenberg"]
+    e.themes = THEMES.to_vec()
     let more: Vec<std.sys.DirEntry> = std.sys.Fs.list("$dir/themes") catch { std.sys.IoError { .. } => [] }
     for f in more { if f.name.ends_with(".toml") { let n = f.name[0..f.name.len() - 5].clone(); if !e.themes.contains(n) { e.themes.push(n) } } }
     let bad: Vec<str> = []
@@ -180,23 +186,29 @@ pub fn Editor.run_steps(mut e: Editor, steps: Vec<str>) needs { Ts } {
 
 /// Use a theme from the config folder's `themes`, or a built-in one.
 pub fn Editor.load_theme(mut e: Editor, name: str) -> bool needs { Ts, std.sys.Fs } {
-    let t = e.read_theme(name, 0) ?? { return false }
+    let t = e.read_theme(name) ?? { return false }
     e.syntaxes.theme = move t
     e.syntaxes.themes += 1
     e.syntaxes.looks = [Look {}]
     true
 }
 
-fn Editor.read_theme(e: Editor, name: str, depth: u64) -> Option<Theme> needs { Ts, std.sys.Fs } {
-    if depth > 5 { return .None }
-    let own = "${e.config_dir()}/themes/$name.toml"
-    let text = ""
-    if is_there(own) { text = std.sys.Fs.read_text(own) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None } }
-    else { text = asset("themes/$name.toml") ?? { return .None } }
-    let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
-    let base = Theme { looks: Map.new() }
-    if doc.get_str("inherits") is .Some(b) { base = e.read_theme(b, depth + 1) ?? { return .None } }
-    .Some(Theme.parse(name, doc, move base))
+fn Editor.read_theme(e: Editor, name: str) -> Option<Theme> needs { Ts, std.sys.Fs } {
+    let docs: Vec<toml.Value> = []
+    let next = name.clone()
+    loop {
+        // So many can only be themes that inherit from each other.
+        if docs.len() > 5 { return .None }
+        let own = "${e.config_dir()}/themes/$next.toml"
+        let text = ""
+        if is_there(own) { text = std.sys.Fs.read_text(own) catch { std.sys.IoError { .. } => return .None, std.Malformed { .. } => return .None } }
+        else { text = asset("themes/$next.toml") ?? { return .None } }
+        let doc = toml.parse(text) catch { toml.Error { .. } => return .None }
+        let from = doc.get_str("inherits")
+        docs.push(move doc)
+        next = from ?? { break }
+    }
+    .Some(Theme.parse(name, docs))
 }
 
 fn is_there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => false } }

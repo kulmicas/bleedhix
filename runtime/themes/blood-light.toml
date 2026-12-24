@@ -1,0 +1,18 @@
+# Blood on paper.
+
+inherits = "blood"
+
+[palette]
+ground = "#f4f2ee"
+raised = "#e6e3dc"
+line = "#aaa69d"
+quiet = "#7a766e"
+type = "#676052"
+text = "#262422"
+bright = "#000000"
+value = "#805f10"
+blood = "#cc1833"
+fresh = "#e0193a"
+dim = "#8c887f"
+clot = "#f3dcd9"
+wound = "#eec4c2"

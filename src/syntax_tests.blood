@@ -142,3 +142,22 @@ test "random edits: kept layers give the colours of fresh ones" {
         assert layers > 1000
     }
 }
+
+test "every built-in theme loads, and one that inherits shows its own colors" {
+    provide { std.sys.Host, Ts } {
+        let e = Editor.new()
+        for name in THEMES {
+            assert e.load_theme(name)
+            let t = e.syntaxes.theme.clone()
+            for scope in ["ui.background", "ui.cursor", "ui.selection", "ui.statusline", "ui.menu.selected"] { assert t.look(scope) != Look {} }
+            // A color that is misspelt is missing.
+            for scope in ["keyword", "string", "comment", "function", "type", "error"] { assert t.look(scope).fg.is_some() }
+            assert t.look("ui.background").bg.is_some()
+        }
+        assert e.load_theme("blood")
+        let dark = e.syntaxes.theme.look("keyword")
+        assert dark.fg == .Some(terminal.hex_color(0xDC1F3A))
+        assert e.load_theme("blood-light")
+        assert e.syntaxes.theme.look("keyword").fg == .Some(terminal.hex_color(0xCC1833))
+    }
+}

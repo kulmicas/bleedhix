@@ -1,4 +1,4 @@
-// Written by tools/assets.py; do not edit. c3bfae0a4ab0ed90
+// Written by tools/assets.py; do not edit. 082933ee45d9a306
 #include <stdint.h>
 #include <string.h>
 
@@ -79,8 +79,20 @@ FILE_DATA(61, "queries/yaml/highlights.scm")
 FILE_DATA(62, "queries/yaml/injections.scm")
 FILE_DATA(63, "queries/yaml/textobjects.scm")
 FILE_DATA(64, "themes/aura-dark.toml")
-FILE_DATA(65, "themes/heisenberg.toml")
-FILE_DATA(66, "themes/licenses/aura.LICENSE")
+FILE_DATA(65, "themes/blood-light.toml")
+FILE_DATA(66, "themes/blood.toml")
+FILE_DATA(67, "themes/catppuccin-latte.toml")
+FILE_DATA(68, "themes/catppuccin-mocha.toml")
+FILE_DATA(69, "themes/flexoki-dark.toml")
+FILE_DATA(70, "themes/flexoki-light.toml")
+FILE_DATA(71, "themes/gruvbox-dark.toml")
+FILE_DATA(72, "themes/gruvbox-light.toml")
+FILE_DATA(73, "themes/heisenberg.toml")
+FILE_DATA(74, "themes/licenses/aura.LICENSE")
+FILE_DATA(75, "themes/licenses/catppuccin.LICENSE")
+FILE_DATA(76, "themes/licenses/rose-pine.LICENSE")
+FILE_DATA(77, "themes/rose-pine-dawn.toml")
+FILE_DATA(78, "themes/rose-pine.toml")
 
 static const struct { const char *name; const uint8_t *from, *to; } files[] = {
   {"languages.toml", bx_a0, bx_z0},
@@ -148,8 +160,20 @@ static const struct { const char *name; const uint8_t *from, *to; } files[] = {
   {"queries/yaml/injections.scm", bx_a62, bx_z62},
   {"queries/yaml/textobjects.scm", bx_a63, bx_z63},
   {"themes/aura-dark.toml", bx_a64, bx_z64},
-  {"themes/heisenberg.toml", bx_a65, bx_z65},
-  {"themes/licenses/aura.LICENSE", bx_a66, bx_z66},
+  {"themes/blood-light.toml", bx_a65, bx_z65},
+  {"themes/blood.toml", bx_a66, bx_z66},
+  {"themes/catppuccin-latte.toml", bx_a67, bx_z67},
+  {"themes/catppuccin-mocha.toml", bx_a68, bx_z68},
+  {"themes/flexoki-dark.toml", bx_a69, bx_z69},
+  {"themes/flexoki-light.toml", bx_a70, bx_z70},
+  {"themes/gruvbox-dark.toml", bx_a71, bx_z71},
+  {"themes/gruvbox-light.toml", bx_a72, bx_z72},
+  {"themes/heisenberg.toml", bx_a73, bx_z73},
+  {"themes/licenses/aura.LICENSE", bx_a74, bx_z74},
+  {"themes/licenses/catppuccin.LICENSE", bx_a75, bx_z75},
+  {"themes/licenses/rose-pine.LICENSE", bx_a76, bx_z76},
+  {"themes/rose-pine-dawn.toml", bx_a77, bx_z77},
+  {"themes/rose-pine.toml", bx_a78, bx_z78},
 };
 
 // The size of a built-in file, or -1. Copies it when it fits in `into`.

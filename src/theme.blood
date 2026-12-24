@@ -41,8 +41,9 @@ priv fn hex(s: str) -> Option<u32> {
     .Some(n)
 }
 
-priv fn color(name: str, palette: Option<toml.Value>) -> Option<terminal.Color> {
-    if palette is .Some(p) { if p.get_str(name) is .Some(s) { if hex(s) is .Some(n) { return .Some(terminal.hex_color(n)) }; if s != name { return color(s, .None) } } }
+/// A color by its name in the first of the palettes that has it, or by itself.
+priv fn color(name: str, palettes: [toml.Value]) -> Option<terminal.Color> {
+    for p in palettes { if p.get_str(name) is .Some(s) { return color(s, []) } }
     if hex(name) is .Some(n) { return .Some(terminal.hex_color(n)) }
     if name == "default" { return .Some(terminal.Color.Default) }
     for n in NAMED { if n.0 == name { return .Some(terminal.ansi(n.1)) } }
@@ -58,26 +59,29 @@ priv fn modifier(name: str) -> u16 {
     }
 }
 
-/// Read a theme over `base`, the one it inherits from.
-pub fn Theme.parse(name: str, doc: toml.Value, move base: Theme) -> Theme {
-    let t = base
-    t.name = name.clone()
-    let palette = doc.get_table("palette")
-    let .Table { entries } = doc else { return t }
-    for x in entries {
-        if x.key == "palette" || x.key == "inherits" { continue }
-        let l = Look {}
-        match x.value {
-            .Str { v } => l.fg = color(v, palette)
-            .Table { .. } => {
-                if x.value.get_str("fg") is .Some(v) { l.fg = color(v, palette) }
-                if x.value.get_str("bg") is .Some(v) { l.bg = color(v, palette) }
-                for m in x.value.get_array("modifiers") ?? [] { if m is .Str { v } { l.on |= modifier(v) } }
-                if x.value.get_table("underline") is .Some(u) { l.on |= if (u.get_str("style") ?? "") == "curl" { ui.tokens.ATTR_UNDERCURL } else { ui.tokens.ATTR_UNDERLINE } }
+/// Read a theme from its file and those it inherits from, itself first. A palette counts for all of them, so a
+/// theme can be another one in different colors.
+pub fn Theme.parse(name: str, docs: [toml.Value]) -> Theme {
+    let t = Theme { name: name.clone(), looks: Map.new() }
+    let palettes: Vec<toml.Value> = []
+    for d in docs { if d.get_table("palette") is .Some(p) { palettes.push(p) } }
+    for i in 0..docs.len() {
+        let .Table { entries } = docs[docs.len() - 1 - i] else { continue }
+        for x in entries {
+            if x.key == "palette" || x.key == "inherits" { continue }
+            let l = Look {}
+            match x.value {
+                .Str { v } => l.fg = color(v, palettes)
+                .Table { .. } => {
+                    if x.value.get_str("fg") is .Some(v) { l.fg = color(v, palettes) }
+                    if x.value.get_str("bg") is .Some(v) { l.bg = color(v, palettes) }
+                    for m in x.value.get_array("modifiers") ?? [] { if m is .Str { v } { l.on |= modifier(v) } }
+                    if x.value.get_table("underline") is .Some(u) { l.on |= if (u.get_str("style") ?? "") == "curl" { ui.tokens.ATTR_UNDERCURL } else { ui.tokens.ATTR_UNDERLINE } }
+                }
+                _ => {}
             }
-            _ => {}
+            t.looks.insert(x.key.clone(), l)
         }
-        t.looks.insert(x.key.clone(), l)
     }
     t
 }

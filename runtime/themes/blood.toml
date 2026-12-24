@@ -1,0 +1,98 @@
+# Blood, in the colors of the code on https://blood-lang.org.
+
+"ui.background" = { fg = "text", bg = "ground" }
+"ui.text" = "text"
+"ui.text.focus" = { fg = "ink", bg = "blood", modifiers = ["bold"] }
+"ui.linenr" = "line"
+"ui.linenr.selected" = "bright"
+"ui.window" = "line"
+
+"ui.statusline" = { fg = "type", bg = "raised" }
+"ui.statusline.inactive" = { fg = "quiet", bg = "raised" }
+"ui.statusline.normal" = { fg = "ink", bg = "blood", modifiers = ["bold"] }
+"ui.statusline.insert" = { fg = "ground", bg = "text", modifiers = ["bold"] }
+"ui.statusline.select" = { fg = "ground", bg = "value", modifiers = ["bold"] }
+
+"ui.cursor" = { fg = "ink", bg = "dim" }
+"ui.cursor.primary" = { fg = "ink", bg = "blood" }
+"ui.cursor.match" = { fg = "bright", modifiers = ["bold", "underlined"] }
+"ui.selection" = { bg = "clot" }
+"ui.selection.primary" = { bg = "wound" }
+
+"ui.menu" = { fg = "type", bg = "raised" }
+"ui.menu.selected" = { fg = "ink", bg = "blood", modifiers = ["bold"] }
+"ui.popup" = { fg = "type", bg = "raised" }
+"ui.text.info" = "text"
+"ui.help" = { fg = "type", bg = "raised" }
+
+"ui.virtual" = "line"
+"ui.virtual.inlay-hint" = { fg = "quiet", modifiers = ["italic"] }
+"ui.virtual.jump-label" = { fg = "ink", bg = "blood", modifiers = ["bold"] }
+
+error = { fg = "fresh", modifiers = ["bold"] }
+warning = "value"
+info = "type"
+hint = "quiet"
+"diagnostic.error" = { underline = { color = "fresh", style = "curl" } }
+"diagnostic.warning" = { underline = { color = "value", style = "curl" } }
+"diagnostic.info" = { underline = { color = "type", style = "curl" } }
+"diagnostic.hint" = { underline = { color = "quiet", style = "curl" } }
+"diagnostic.unnecessary" = { modifiers = ["dim"] }
+"diagnostic.deprecated" = { modifiers = ["crossed_out"] }
+
+"diff.plus" = "bright"
+"diff.delta" = "value"
+"diff.minus" = "blood"
+
+special = { fg = "fresh", modifiers = ["bold"] }
+keyword = "blood"
+"constant.builtin.boolean" = "blood"
+tag = "blood"
+function = "bright"
+attribute = "bright"
+type = "type"
+constructor = "type"
+constant = "type"
+"constant.numeric" = "value"
+"constant.character" = "value"
+string = "value"
+label = "fresh"
+comment = { fg = "quiet", modifiers = ["italic"] }
+operator = "quiet"
+punctuation = "quiet"
+variable = "text"
+namespace = "text"
+
+# What the Blood grammar calls some of these.
+number = "value"
+boolean = "blood"
+variant = "type"
+property = "text"
+
+"markup.heading" = { fg = "bright", modifiers = ["bold"] }
+"markup.heading.marker" = "blood"
+"markup.list" = "blood"
+"markup.bold" = { fg = "bright", modifiers = ["bold"] }
+"markup.italic" = { modifiers = ["italic"] }
+"markup.strikethrough" = { modifiers = ["crossed_out"] }
+"markup.link.url" = { fg = "quiet", modifiers = ["underlined"] }
+"markup.link.text" = "bright"
+"markup.link.label" = "type"
+"markup.quote" = { fg = "type", modifiers = ["italic"] }
+"markup.raw" = "value"
+
+[palette]
+ground = "#0a0a0a"
+raised = "#191919"
+line = "#505050"
+quiet = "#686868"
+type = "#a8a195"
+text = "#e3e1dd"
+bright = "#ffffff"
+value = "#d1bc8c"
+blood = "#dc1f3a"
+fresh = "#ff4258"
+ink = "#ffffff"
+dim = "#5c5c5c"
+clot = "#2c1118"
+wound = "#471823"
