@@ -34,8 +34,8 @@ pub struct Diag {
     pub source: str = ""
     pub code: str = ""
     pub at: Stretch
-    /// Who said so.
-    pub by: str = ""
+    /// The id of the server that said so.
+    pub by: u64 = 0
     /// The server's own words, for asking it what to do about this.
     pub raw: str = ""
 }
@@ -44,7 +44,7 @@ pub struct Diag {
 pub struct Stretch { pub line: u64, pub col: u64, pub end_line: u64, pub end_col: u64, pub utf16: bool }
 
 /// What one server last said about one file.
-pub struct Report { pub path: str, pub server: str, pub diags: Vec<Diag> }
+pub struct Report { pub path: str, pub server: u64, pub diags: Vec<Diag> }
 
 pub struct Popup { pub text: str, pub top: u64 = 0, pub above: bool = false }
 
@@ -59,9 +59,9 @@ pub fn Stretch.to(s: Stretch, t: Text) -> u64 { at_place(t, s.end_line, s.end_co
 
 // Diagnostics.
 
-pub fn Editor.report(mut e: Editor, path: str, server: str, i: u64, list: std.json.Value) {
+pub fn Editor.report(mut e: Editor, path: str, i: u64, list: std.json.Value) {
     let diags: Vec<Diag> = []
-    let utf16 = e.servers[i].utf16
+    let (server, utf16) = (e.servers[i].id, e.servers[i].utf16())
     for x in items_of(list) {
         let code = dig(x, "code")
         diags.push(Diag {
@@ -74,21 +74,21 @@ pub fn Editor.report(mut e: Editor, path: str, server: str, i: u64, list: std.js
 }
 
 /// Replace what `server` said about a file.
-pub fn Editor.set_report(mut e: Editor, path: str, server: str, move diags: Vec<Diag>) {
+pub fn Editor.set_report(mut e: Editor, path: str, server: u64, move diags: Vec<Diag>) {
     e.reports.retain { r => r.path != path || r.server != server }
-    if !diags.is_empty() { e.reports.push(Report { path: path.clone(), server: server.clone(), diags: move diags }) }
+    if !diags.is_empty() { e.reports.push(Report { path: path.clone(), server, diags: move diags }) }
     for d in 0..e.docs.len() { if e.docs[d].path == path { e.place_report(d, server) } }
 }
 
 /// Work out where problems are in a document's text, all of them or what one server said. Those
 /// already there have moved with the text, which the report has not.
-pub fn Editor.place_reports(mut e: Editor, d: u64) { e.docs[d].diags = []; for r in e.reports.map({ r => (r.path.clone(), r.server.clone()) }) { if r.0 == e.docs[d].path { e.place_report(d, r.1) } } }
-priv fn Editor.place_report(mut e: Editor, d: u64, server: str) {
+pub fn Editor.place_reports(mut e: Editor, d: u64) { e.docs[d].diags = []; for r in e.reports.map({ r => (r.path.clone(), r.server) }) { if r.0 == e.docs[d].path { e.place_report(d, r.1) } } }
+priv fn Editor.place_report(mut e: Editor, d: u64, server: u64) {
     let out = std.mem.take(mut e.docs[d].diags)
     out.retain { x => x.by != server }
     for r in e.reports {
         if r.path != e.docs[d].path || r.server != server { continue }
-        for x in r.diags { let y = x.clone(); y.from = x.at.from(e.docs[d].text); y.to = std.num.max(x.at.to(e.docs[d].text), y.from); y.by = server.clone(); out.push(move y) }
+        for x in r.diags { let y = x.clone(); y.from = x.at.from(e.docs[d].text); y.to = std.num.max(x.at.to(e.docs[d].text), y.from); y.by = server; out.push(move y) }
     }
     out.sort_by { a, b => if a.from != b.from { a.from.cmp(b.from) } else { a.severity.cmp(b.severity) } }
     e.docs[d].diags = move out
@@ -153,7 +153,7 @@ priv fn ask_here(mut e: Editor, move want: Want, can: str, method: str, what: st
 }
 pub fn Editor.no_server(mut e: Editor, what: str) {
     let d = e.here()
-    for i in e.servers_of(d) { if !e.servers[i].ready { let n = e.servers[i].name.clone(); e.fail("$n is still starting"); return } }
+    for i in e.servers_of(d) { if !e.servers[i].is_ready() { let n = e.servers[i].name.clone(); e.fail("$n is still starting"); return } }
     e.fail("no language server here offers $what")
 }
 
@@ -289,14 +289,15 @@ pub fn Editor.ask_hints(mut e: Editor) {
 // Answers.
 
 /// Places in an answer: one, a list, or links.
-priv fn places_in(got: [(u64, std.json.Value)], servers: [Lsp]) -> Vec<(str, Stretch)> {
+priv fn places_in(got: [Answer]) -> Vec<(str, Stretch)> {
     let out: Vec<(str, Stretch)> = []
-    for (i, v) in got {
+    for g in got {
+        let v = g.value
         let list: Vec<std.json.Value> = if v.is_array() { items_of(v) } else if v.is_null() { [] } else { [v.clone()] }
         for x in list {
             let link = has(x, "targetUri")
             let path = path_of(str_at(x, if link { "targetUri" } else { "uri" }))
-            let at = stretch_of(dig(x, if link { "targetSelectionRange" } else { "range" }), servers[i].utf16)
+            let at = stretch_of(dig(x, if link { "targetSelectionRange" } else { "range" }), g.utf16)
             let known = false
             for o in out { known = known || o.0 == path && o.1.line == at.line && o.1.col == at.col }
             if !known && !path.is_empty() { out.push((path, at)) }
@@ -304,6 +305,9 @@ priv fn places_in(got: [(u64, std.json.Value)], servers: [Lsp]) -> Vec<(str, Str
     }
     out
 }
+
+/// Say that there is nothing to show, or why a server did not answer.
+priv fn Editor.nothing(mut e: Editor, q: Question, words: str) { e.fail(if q.failed.is_empty() { words } else { q.failed }) }
 
 pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
     // Whoever pressed another key meanwhile has moved on, and a list or a jump would get in the way.
@@ -315,47 +319,47 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
     match q.want {
         .Goto { what } => {
             if e.here() != d { return }
-            let places = places_in(q.got, e.servers)
-            if places.is_empty() { if q.failed.is_empty() { e.fail("No $what found.") }; return }
-            if places.len() == 1 { e.push_jump(); e.jobs.push(Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }); return }
-            e.jobs.push(Job.List { title: "${what}s", places })
+            let places = places_in(q.got)
+            if places.is_empty() { e.nothing(q, "No $what found."); return }
+            if places.len() == 1 { e.push_jump(); e.jobs.push([Job.Land { path: places[0].0.clone(), how: Where.Here, at: places[0].1 }]); return }
+            e.jobs.push([Job.List { title: "${what}s", places }])
         }
         .Hover => {
             let parts: Vec<str> = []
-            for g in q.got { let s = help_text(dig(g.1, "contents")); if !s.trim().is_empty() { parts.push(s) } }
-            if parts.is_empty() { e.fail("No hover results available."); return }
+            for g in q.got { let s = help_text(dig(g.value, "contents")); if !s.trim().is_empty() { parts.push(s) } }
+            if parts.is_empty() { e.nothing(q, "No hover results available."); return }
             e.popup = .Some(Popup { text: std.text.join(parts, "\n\n---\n\n") })
         }
         .Signature => { if current || e.mode == Mode.Insert { e.show_signature(q.got) } }
         .RenameFrom => {
             let text = ""
             for g in q.got {
-                if g.1.is_null() { continue }
-                text = str_at(g.1, "placeholder")
-                let s = if has(g.1, "range") { dig(g.1, "range") } else { g.1.clone() }
-                if text.is_empty() && has(s, "start") { let at = stretch_of(s, e.servers[g.0].utf16); let t = e.docs[d].text; text = std.sys.decode_utf8_lossy(t.bytes.view_range(at.from(t), at.to(t)).to_vec()) }
+                if g.value.is_null() { continue }
+                text = str_at(g.value, "placeholder")
+                let s = if has(g.value, "range") { dig(g.value, "range") } else { g.value.clone() }
+                if text.is_empty() && has(s, "start") { let at = stretch_of(s, g.utf16); let t = e.docs[d].text; text = std.sys.decode_utf8_lossy(t.bytes.view_range(at.from(t), at.to(t)).to_vec()) }
             }
             if text.is_empty() { let t = e.text(); let w = word_at(t, e.sel().lead().cursor(t)); text = std.sys.decode_utf8_lossy(t.bytes.view_range(w.0, w.1).to_vec()) }
             if q.got.is_empty() { return }
             e.ask(Ask.Rename, text)
         }
-        .Rename { .. } => if !current { e.fail("the text changed while the server worked out the new name; nothing was renamed") } else { for g in q.got { if !g.1.is_null() { let _ = e.apply_workspace_edit(g.1, e.servers[g.0].utf16) } } }
+        .Rename { .. } => if e.docs.any({ x => x.changed_at > q.tick }) { e.fail("the text changed while the server worked out the new name; nothing was renamed") } else { for g in q.got { if !g.value.is_null() { let _ = e.apply_workspace_edit(g.value, g.utf16) } } }
         .Actions => {
-            let list: Vec<(u64, std.json.Value)> = []
-            for g in q.got { for x in items_of(g.1) { if !has(x, "disabled") { list.push((g.0, x.clone())) } } }
-            if list.is_empty() { e.fail("No code actions available"); return }
+            let list: Vec<Answer> = []
+            for g in q.got { for x in items_of(g.value) { if !has(x, "disabled") { list.push(Answer { server: g.server, utf16: g.utf16, value: x.clone() }) } } }
+            if list.is_empty() { e.nothing(q, "No code actions available"); return }
             // Fixes first, and among them the ones the server prefers.
-            list.sort_by { a, b => action_rank(a.1).cmp(action_rank(b.1)) }
+            list.sort_by { a, b => action_rank(a.value).cmp(action_rank(b.value)) }
             let p = Picker.new("actions")
             p.show_file = false
-            for i in 0..list.len() { p.add(str_at(list[i].1, "title"), Go.Act { i }) }
+            for i in 0..list.len() { p.add(str_at(list[i].value, "title"), Go.Act { i }) }
             e.actions = move list
             e.choose(move p, "")
         }
-        .Action => for g in q.got { e.act(g.0, g.1) }
+        .Action => for g in q.got { e.act(g) }
         .Symbols => {
             let p = Picker.new("symbols")
-            for g in q.got { for x in items_of(g.1) { add_symbol(mut p, x, e.docs[d].path, e.servers[g.0].utf16, "") } }
+            for g in q.got { for x in items_of(g.value) { add_symbol(mut p, x, e.docs[d].path, g.utf16, "") } }
             if p.texts.is_empty() { syntax_symbol_picker(mut e) } else { e.choose(move p, "") }
         }
         .AllSymbols => {
@@ -364,9 +368,9 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
             let p = old.clone()
             p.texts = []
             p.goes = []
-            for g in q.got { for x in items_of(g.1) {
+            for g in q.got { for x in items_of(g.value) {
                 let path = path_of(str_at(x, "location.uri"))
-                p.add("${str_at(x, "name")}  ${SYMBOLS[std.num.min(num_at(x, "kind"), 26)]}  ${e.short_path(path)}", Go.Land { path, at: stretch_of(dig(x, "location.range"), e.servers[g.0].utf16) })
+                p.add("${str_at(x, "name")}  ${SYMBOLS[std.num.min(num_at(x, "kind"), 26)]}  ${e.short_path(path)}", Go.Land { path, at: stretch_of(dig(x, "location.range"), g.utf16) })
             } }
             p.hits = []
             p.seen = 0
@@ -375,15 +379,15 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
         }
         .Format => {
             if !current { return }
-            for g in q.got { let edits = edits_in(e.docs[d].text, g.1, e.servers[g.0].utf16); e.change_doc(d, edits); e.checkpoint_doc(d); break }
+            for g in q.got { let edits = edits_in(e.docs[d].text, g.value, g.utf16); e.change_doc(d, edits); e.checkpoint_doc(d); break }
         }
         .Hints => {
             if !current { e.hinted = (0, 0, 0); return }
             let out: Vec<Hint> = []
-            for g in q.got { for x in items_of(g.1) {
+            for g in q.got { for x in items_of(g.value) {
                 let label = dig(x, "label")
                 let text = if label.is_str() { label.as_str() ?? "" } else { let all = ""; for part in items_of(label) { all.push(str_at(part, "value")) }; all }
-                let at = at_place(e.docs[d].text, num_at(x, "position.line"), num_at(x, "position.character"), e.servers[g.0].utf16)
+                let at = at_place(e.docs[d].text, num_at(x, "position.line"), num_at(x, "position.character"), g.utf16)
                 let left = if (dig(x, "paddingLeft")).as_bool() == .Some(true) { " " } else { "" }
                 let right = if (dig(x, "paddingRight")).as_bool() == .Some(true) { " " } else { "" }
                 out.push(Hint { at, text: "$left${text.replace("\n", " ")}$right" })
@@ -396,17 +400,17 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
             let out: Vec<Range> = []
             let at = e.sel().lead().cursor(e.text())
             let primary: u64 = 0
-            for g in q.got { for x in items_of(g.1) {
-                let s = stretch_of(dig(x, "range"), e.servers[g.0].utf16)
+            for g in q.got { for x in items_of(g.value) {
+                let s = stretch_of(dig(x, "range"), g.utf16)
                 let r = Range { anchor: s.from(e.text()), head: s.to(e.text()) }
                 if r.from() <= at && at < r.to() { primary = out.len() }
                 out.push(r)
             } }
             if !out.is_empty() { e.set_sel(Sel.of(move out, primary)) }
         }
-        .Items { word } => for g in q.got { e.take_items(d, word, g.0, g.1) }
-        .Names { word } => for g in q.got { e.take_names(d, word, g.0, g.1) }
-        .Item { label, line } => for g in q.got { e.take_item(label, line, g.0, g.1) }
+        .Items { word } => for g in q.got { e.take_items(d, word, g) }
+        .Names { word } => for g in q.got { e.take_names(d, word, g) }
+        .Item { label, line } => for g in q.got { e.take_item(label, line, g) }
         .Ignore => {}
     }
 }
@@ -429,17 +433,21 @@ priv fn action_rank(x: std.json.Value) -> u64 {
 
 /// Carry out a code action, asking for its edit first when it came without one.
 pub fn Editor.run_action(mut e: Editor, i: u64) {
-    let (s, x) = e.actions[i].clone()
+    let a = e.actions[i].clone()
+    let s = e.server_at(a.server) ?? { e.fail("the language server that offered this is gone"); return }
+    let x = a.value
     if !has(x, "edit") && !(dig(x, "command")).is_str() && e.servers[s].can("codeActionProvider.resolveProvider") {
         let id = e.docs[e.here()].id
         e.question_one(s, Want.Action, id, "codeAction/resolve", x.encode())
-    } else { e.act(s, x) }
+    } else { e.act(a) }
 }
-priv fn Editor.act(mut e: Editor, s: u64, x: std.json.Value) {
-    if has(x, "edit") { let wide = e.servers[s].utf16; let _ = e.apply_workspace_edit(dig(x, "edit"), wide) }
+priv fn Editor.act(mut e: Editor, a: Answer) {
+    let x = a.value
+    if has(x, "edit") { let _ = e.apply_workspace_edit(dig(x, "edit"), a.utf16) }
     // Either the action is a command, or it has one.
     let c = if (dig(x, "command")).is_str() { x.clone() } else { dig(x, "command") }
     if has(c, "command") {
+        let s = e.server_at(a.server) ?? { return }
         let args = dig(c, "arguments")
         let id = e.docs[e.here()].id
         e.question_one(s, Want.Ignore, id, "workspace/executeCommand", "{\"command\":${quote(str_at(c, "command"))},\"arguments\":${if args.is_null() { "[]" } else { args.encode() }}}")
@@ -474,18 +482,22 @@ pub fn edits_in(t: Text, list: std.json.Value, utf16: bool) -> Vec<Edit> {
 /// Change files as a server asks: open ones at once, and others after opening them.
 pub fn Editor.apply_workspace_edit(mut e: Editor, w: std.json.Value, utf16: bool) -> bool {
     let parts: Vec<(str, std.json.Value)> = []
+    let jobs: Vec<Job> = []
     if has(w, "documentChanges") {
         for x in items_of(dig(w, "documentChanges")) {
-            if has(x, "kind") { e.jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")) }) }
-            else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
+            if has(x, "kind") {
+                let taken = if (dig(x, "options.overwrite")).as_bool() == .Some(true) { Taken.Replace } else if (dig(x, "options.ignoreIfExists")).as_bool() == .Some(true) { Taken.Skip } else { Taken.Refuse }
+                jobs.push(Job.FileOp { op: str_at(x, "kind"), path: path_of(str_at(x, if has(x, "oldUri") { "oldUri" } else { "uri" })), to: path_of(str_at(x, "newUri")), taken })
+            } else { parts.push((path_of(str_at(x, "textDocument.uri")), dig(x, "edits"))) }
         }
     } else if dig(w, "changes") is .Object { keys, values } { for i in 0..keys.len() { parts.push((path_of(keys[i]), values[i].clone())) } }
     for (path, list) in parts {
         let done = false
         // A file made or moved a moment ago is not there yet.
-        if e.jobs.is_empty() { for d in 0..e.docs.len() { if e.docs[d].path == path { let edits = edits_in(e.docs[d].text, list, utf16); e.change_doc(d, edits); e.checkpoint_doc(d); done = true } } }
-        if !done { e.jobs.push(Job.EditFile { path: path.clone(), edits: list.encode(), utf16 }) }
+        if e.jobs.is_empty() && jobs.is_empty() { for d in 0..e.docs.len() { if e.docs[d].path == path { let edits = edits_in(e.docs[d].text, list, utf16); e.change_doc(d, edits); e.checkpoint_doc(d); done = true } } }
+        if !done { jobs.push(Job.EditFile { path: path.clone(), edits: list.encode(), utf16 }) }
     }
+    if !jobs.is_empty() { e.jobs.push(move jobs) }
     true
 }
 
@@ -499,8 +511,9 @@ pub fn help_text(v: std.json.Value) -> str {
     }
 }
 
-pub fn Editor.show_signature(mut e: Editor, got: [(u64, std.json.Value)]) {
-    for (_, v) in got {
+pub fn Editor.show_signature(mut e: Editor, got: [Answer]) {
+    for g in got {
+        let v = g.value
         let all = items_of(dig(v, "signatures"))
         if all.is_empty() { continue }
         let s = all[std.num.min(num_at(v, "activeSignature"), all.len() - 1)].clone()

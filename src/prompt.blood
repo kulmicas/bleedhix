@@ -188,7 +188,7 @@ priv fn Editor.answer(mut e: Editor, move p: Prompt) needs { Ts } {
         .Command => if !text.is_empty() { e.run_line(text) }
         .Search { back } => { e.push_jump(); let _ = e.search(text, back, p.extend, p.count) }
         .Rename => if !text.is_empty() { e.rename_to(text) }
-        .Pipe { how } => if !text.is_empty() { e.jobs.push(Job.Pipe { cmd: text, how }) }
+        .Pipe { how } => if !text.is_empty() { e.jobs.push([Job.Pipe { cmd: text, how }]) }
         _ => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
     }
     e.finish_command()

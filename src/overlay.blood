@@ -100,7 +100,7 @@ pub fn draw_menu(mut g: terminal.Grid, mut e: Editor, s: Skin, m: Menu) needs { 
     // Wide enough for all, so that it does not jump about.
     for h in m.hits { names = std.num.max(names, cells(m.choices[h.0].label)); kinds = std.num.max(kinds, m.choices[h.0].kind.len()) }
     names = std.num.min(names, 50)
-    let r = box_at(e.area, x - std.num.min(x, back + 1), y, names + kinds + 3, shown, false)
+    let r = box_at(e.area, x - std.num.min(x, back + 1), y, names + kinds + (if n > shown { 4 } else { 3 }), shown, false)
     let st = s.menu.over(s.text)
     terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
     for i in 0..r.h {
@@ -110,6 +110,7 @@ pub fn draw_menu(mut g: terminal.Grid, mut e: Editor, s: Skin, m: Menu) needs { 
         let _ = put(mut g, r.x + 1, r.y + i, std.num.min(names, r.w - std.num.min(r.w, 2)), c.label, row)
         if r.w > names + 2 { let _ = put(mut g, r.x + names + 2, r.y + i, r.w - names - 2, c.kind, row) }
     }
+    draw_scroll(mut g, r, first, n, s.window.over(st))
     // What the one looked at does, beside the menu or else below it.
     let i = m.pick ?? { return }
     let c = m.choices[m.hits[i].0]
@@ -128,8 +129,9 @@ pub fn draw_popup(mut g: terminal.Grid, mut e: Editor, s: Skin) needs { Ts } {
     let w: u64 = 0
     for l in page.lines { w = std.num.max(w, cells(l)) }
     let most = if p.above { std.num.min(page.lines.len(), 8) } else { page.lines.len() }
-    let r = box_at(e.area, x, y, w + 2, std.num.min(most, e.area.h / 2 + 2), p.above)
-    if page.lines.len() > r.h && p.top + r.h > page.lines.len() { p.top = page.lines.len() - r.h; e.popup = .Some(p.clone()) } else if page.lines.len() <= r.h { p.top = 0 }
+    let r = box_at(e.area, x, y, w + 2, std.num.min(most, e.area.h / 2 + 2) + 2, p.above)
+    let rows = r.h - std.num.min(r.h, 2)
+    if page.lines.len() > rows && p.top + rows > page.lines.len() { p.top = page.lines.len() - rows; e.popup = .Some(p.clone()) } else if page.lines.len() <= rows { p.top = 0 }
     draw_page(mut g, s, page, p.top, r)
 }
 
@@ -219,12 +221,15 @@ fn draw_help(mut g: terminal.Grid, mut e: Editor, s: Skin, p: Popup, room: Rect)
     let page = help_page(mut e, p.text, room.w - 2)
     let w: u64 = 0
     for l in page.lines { w = std.num.max(w, cells(l)) }
-    draw_page(mut g, s, page, 0, Rect { x: room.x, y: room.y, w: std.num.min(w + 2, room.w), h: std.num.min(page.lines.len(), std.num.min(room.h, 20)) })
+    draw_page(mut g, s, page, 0, Rect { x: room.x, y: room.y, w: std.num.min(w + 2, room.w), h: std.num.min(page.lines.len() + 2, std.num.min(room.h, 22)) })
 }
 
-priv fn draw_page(mut g: terminal.Grid, s: Skin, page: Page, top: u64, r: Rect) {
+/// A page of help with an empty row above and below it.
+priv fn draw_page(mut g: terminal.Grid, s: Skin, page: Page, top: u64, whole: Rect) {
     let st = s.popup.over(s.text)
-    terminal.clear_rect(mut g, terminal.rect(r.x, r.y, r.w, r.h), st)
+    terminal.clear_rect(mut g, terminal.rect(whole.x, whole.y, whole.w, whole.h), st)
+    if whole.h < 3 { return }
+    let r = Rect { x: whole.x, y: whole.y + 1, w: whole.w, h: whole.h - 2 }
     for i in 0..r.h {
         let row = top + i
         if row >= page.lines.len() { break }
@@ -242,10 +247,13 @@ priv fn draw_page(mut g: terminal.Grid, s: Skin, page: Page, top: u64, r: Rect) 
             p = n
         }
     }
-    // How far down this is, when it does not all fit.
-    if page.lines.len() > r.h && r.h > 0 && r.w > 1 {
-        let y = top * r.h / page.lines.len()
-        let h = std.num.max(r.h * r.h / page.lines.len(), 1)
-        for i in y..std.num.min(y + h, r.h) { put(mut g, r.x + r.w - 1, r.y + i, 1, "▐", s.window.over(st)) }
-    }
+    draw_scroll(mut g, r, top, page.lines.len(), s.window.over(st))
+}
+
+/// How far down a list of `n` rows this is, at the right of a box that does not hold them all.
+priv fn draw_scroll(mut g: terminal.Grid, r: Rect, top: u64, n: u64, st: terminal.Style) {
+    if n <= r.h || r.h == 0 || r.w < 2 { return }
+    let h = std.num.max(r.h * r.h / n, 1)
+    let y = top * (r.h - h) / (n - r.h)
+    for i in y..y + h { put(mut g, r.x + r.w - 1, r.y + i, 1, "▐", st) }
 }

@@ -32,12 +32,13 @@ pub fn back_by(t: Text, at: u64, n: u64) -> u64 {
 pub fn width_between(t: Text, from: u64, to: u64, col: u64, tab: u64) -> u64 {
     let c = col
     let p = from
-    while p < to {
-        let b = t.byte(p)
+    loop {
+        let q = t.plain(p, to)
+        c += q - p
+        p = q
+        if p >= to { break }
         let next = t.next(p)
-        if b == '\t' { c += tab - c % tab }
-        else if b >= 32 && b < 127 && next == p + 1 { c += 1 }
-        else { c += std.text.grapheme_width(std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec())) }
+        if t.byte(p) == '\t' { c += tab - c % tab } else { c += std.text.grapheme_width(std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec())) }
         p = next
     }
     c - col
@@ -51,6 +52,10 @@ pub fn at_column(t: Text, line: u64, col: u64, tab: u64) -> u64 {
     let end = t.line_end(line)
     let c: u64 = 0
     while p < end {
+        let q = t.plain(p, std.num.min(end, p + col - c))
+        c += q - p
+        p = q
+        if p == end { break }
         let next = t.next(p)
         c += width_between(t, p, next, c, tab)
         if c > col { return p }

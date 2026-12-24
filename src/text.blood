@@ -58,11 +58,34 @@ pub fn Text.line_end(t: Text, line: u64) -> u64 {
 
 /// The next character boundary as a reader sees characters; stops at the end.
 pub fn Text.next(t: Text, at: u64) -> u64 {
-    if at >= t.len() { t.len() } else { std.text.next_grapheme_bytes(t.bytes.view_of(), at) }
+    let d = t.bytes.view_of()
+    if at + 1 >= d.len() { return d.len() }
+    // Between two ASCII characters there is always a boundary, but for the one in `\r\n`.
+    if d[at] < 128 && d[at + 1] < 128 && d[at] != '\r' { return at + 1 }
+    std.text.next_grapheme_bytes(d, at)
 }
 
 pub fn Text.prev(t: Text, at: u64) -> u64 {
-    if at == 0 { 0 } else { std.text.prev_grapheme_bytes(t.bytes.view_of(), at) }
+    let d = t.bytes.view_of()
+    if at <= 1 { return 0 }
+    if at <= d.len() && d[at - 1] < 128 && d[at - 2] < 128 && d[at - 1] != '\n' { return at - 1 }
+    std.text.prev_grapheme_bytes(d, at)
+}
+
+/// How far the characters from `at` on take one byte and one cell each, up to `end`. Most text is like that
+/// from end to end, so whatever counts characters or cells steps over it with this.
+pub fn Text.plain(t: Text, at: u64, end: u64) -> u64 {
+    let d = t.bytes.view_of()
+    let p = at
+    while p + 64 <= end {
+        let odd: u8 = 0
+        for b in d[p..p + 64] { odd |= if b < 32 || b > 126 { 1 } else { 0 } }
+        if odd != 0 { break }
+        p += 64
+    }
+    while p < end && d[p] >= 32 && d[p] < 127 { p += 1 }
+    // What follows may join the last one, as an accent does.
+    if p > at && p < d.len() && d[p] >= 128 { p - 1 } else { p }
 }
 
 /// Apply a change and return the change that undoes it.

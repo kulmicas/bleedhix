@@ -2,60 +2,58 @@ namespace bx
 
 priv fn here_id(e: Editor) -> u64 { e.docs[e.here()].id }
 priv fn view_id(e: Editor) -> u64 { e.views[e.focus].id }
-priv fn save(mut e: Editor, doc: u64, a: Args) { save_as(mut e, doc, a.get(0), a.force, !a.has("--no-format")) }
-priv fn save_as(mut e: Editor, doc: u64, path: str, force: bool, format: bool) {
+/// What saving a document takes.
+priv fn saving(e: Editor, doc: u64, a: Args) -> Vec<Job> {
     let own = if e.doc_at(doc) is .Some(d) { e.docs[d].auto_format } else { false }
-    if format && own && e.opts.auto_format { e.jobs.push(Job.Format { doc }) }
-    e.jobs.push(Job.Save { doc, path: path.clone(), force })
+    let save = Job.Save { doc, path: a.get(0), force: a.force }
+    if own && e.opts.auto_format && !a.has("--no-format") { [Job.Format { doc }, save] } else { [save] }
+}
+priv fn save_then(mut e: Editor, a: Args, move then: Job) {
+    let jobs = saving(e, here_id(e), a)
+    jobs.push(move then)
+    e.jobs.push(move jobs)
 }
 priv fn save_changed(mut e: Editor, a: Args) {
-    for d in e.docs.map({ d => (d.id, d.is_changed()) }) { if d.1 { save(mut e, d.0, a) } }
+    for d in e.docs.map({ d => (d.id, d.is_changed()) }) { if d.1 { let jobs = saving(e, d.0, a); e.jobs.push(move jobs) } }
 }
 
 /// :write|w ! [path] [--no-format] - Write the file.
-fn ex_write(mut e: Editor, a: Args) { let d = here_id(e); save(mut e, d, a) }
+fn ex_write(mut e: Editor, a: Args) { let jobs = saving(e, here_id(e), a); e.jobs.push(move jobs) }
 /// :write-quit|wq ! [path] [--no-format] - Write the file and close this view.
-fn ex_write_quit(mut e: Editor, a: Args) {
-    let d = here_id(e)
-    let view = view_id(e)
-    save(mut e, d, a)
-    e.jobs.push(Job.Leave { view, force: false })
-}
+fn ex_write_quit(mut e: Editor, a: Args) { let view = view_id(e); save_then(mut e, a, Job.Leave { view, force: false }) }
 /// :exit|x|xit ! [path] [--no-format] - Write the file if it changed, and close this view.
 fn ex_exit(mut e: Editor, a: Args) {
-    let d = here_id(e)
-    let view = view_id(e)
-    if !a.words.is_empty() || e.docs[e.here()].is_changed() && !e.docs[e.here()].path.is_empty() { save(mut e, d, a) }
-    e.jobs.push(Job.Leave { view, force: false })
+    let leave = Job.Leave { view: view_id(e), force: false }
+    if !a.words.is_empty() || e.docs[e.here()].is_changed() && !e.docs[e.here()].path.is_empty() { save_then(mut e, a, leave) } else { e.jobs.push([leave]) }
 }
 /// :update|u ! [--no-format] - Write the file if it changed.
-fn ex_update(mut e: Editor, a: Args) { if e.docs[e.here()].is_changed() { let d = here_id(e); save(mut e, d, a) } }
+fn ex_update(mut e: Editor, a: Args) { if e.docs[e.here()].is_changed() { ex_write(mut e, a) } }
 /// :write-all|wa ! [--no-format] - Write every file that changed.
 fn ex_write_all(mut e: Editor, a: Args) { save_changed(mut e, a) }
 /// :write-quit-all|wqa|xa ! [--no-format] - Write every file that changed, and quit.
-fn ex_write_quit_all(mut e: Editor, a: Args) { save_changed(mut e, a); e.jobs.push(Job.Quit { force: false, code: 0 }) }
+fn ex_write_quit_all(mut e: Editor, a: Args) { save_changed(mut e, a); e.jobs.push([Job.Quit { force: false, code: 0 }]) }
 /// :write-buffer-close|wbc ! [path] [--no-format] - Write the file and close the buffer.
-fn ex_write_buffer_close(mut e: Editor, a: Args) { let d = here_id(e); save(mut e, d, a); e.jobs.push(Job.Drop { doc: d, force: false }) }
+fn ex_write_buffer_close(mut e: Editor, a: Args) { let doc = here_id(e); save_then(mut e, a, Job.Drop { doc, force: false }) }
 /// :quit|q ! - Close this view. The last one quits.
-fn ex_quit(mut e: Editor, a: Args) { let view = view_id(e); e.jobs.push(Job.Leave { view, force: a.force }) }
+fn ex_quit(mut e: Editor, a: Args) { let view = view_id(e); e.jobs.push([Job.Leave { view, force: a.force }]) }
 /// :quit-all|qa ! - Quit.
-fn ex_quit_all(mut e: Editor, a: Args) { e.jobs.push(Job.Quit { force: a.force, code: 0 }) }
+fn ex_quit_all(mut e: Editor, a: Args) { e.jobs.push([Job.Quit { force: a.force, code: 0 }]) }
 /// :cquit|cq ! [code] - Quit with an exit code, 1 unless given.
-fn ex_cquit(mut e: Editor, a: Args) { e.jobs.push(Job.Quit { force: a.force, code: (number(a.get(0)) ?? 1).to_u8() }) }
+fn ex_cquit(mut e: Editor, a: Args) { e.jobs.push([Job.Quit { force: a.force, code: (number(a.get(0)) ?? 1).to_u8() }]) }
 
 /// :open|o|e|edit [path] - Open a file. `path:line:column` goes there.
 fn ex_open(mut e: Editor, a: Args) {
-    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Here, line, col }) }
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push([Job.Open { path, how: Where.Here, line, col }]) }
 }
 /// :hsplit|hs|sp [path] - Split below, showing this file or another.
 fn ex_hsplit(mut e: Editor, a: Args) {
     if a.words.is_empty() { hsplit(mut e) }
-    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Below, line, col }) }
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push([Job.Open { path, how: Where.Below, line, col }]) }
 }
 /// :vsplit|vs [path] - Split to the right, showing this file or another.
 fn ex_vsplit(mut e: Editor, a: Args) {
     if a.words.is_empty() { vsplit(mut e) }
-    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push(Job.Open { path, how: Where.Right, line, col }) }
+    for w in a.words { let (path, line, col) = split_place(w); e.jobs.push([Job.Open { path, how: Where.Right, line, col }]) }
 }
 /// :hsplit-new|hnew - Split below with a new scratch buffer.
 fn ex_hsplit_new(mut e: Editor, a: Args) { hsplit_new(mut e) }
@@ -76,11 +74,11 @@ pub fn split_place(text: str) -> (str, u64, u64) {
 }
 
 /// :buffer-close|bc|bclose ! - Close this buffer.
-fn ex_buffer_close(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push(Job.Drop { doc, force: a.force }) }
+fn ex_buffer_close(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push([Job.Drop { doc, force: a.force }]) }
 /// :buffer-close-others|bco|bcloseother ! - Close every other buffer.
-fn ex_buffer_close_others(mut e: Editor, a: Args) { let keep = here_id(e); for id in e.docs.map({ d => d.id }) { if id != keep { e.jobs.push(Job.Drop { doc: id, force: a.force }) } } }
+fn ex_buffer_close_others(mut e: Editor, a: Args) { let keep = here_id(e); for id in e.docs.map({ d => d.id }) { if id != keep { e.jobs.push([Job.Drop { doc: id, force: a.force }]) } } }
 /// :buffer-close-all|bca|bcloseall ! - Close every buffer.
-fn ex_buffer_close_all(mut e: Editor, a: Args) { for id in e.docs.map({ d => d.id }) { e.jobs.push(Job.Drop { doc: id, force: a.force }) } }
+fn ex_buffer_close_all(mut e: Editor, a: Args) { for id in e.docs.map({ d => d.id }) { e.jobs.push([Job.Drop { doc: id, force: a.force }]) } }
 /// :buffer-next|bn|bnext - Go to the next buffer.
 fn ex_buffer_next(mut e: Editor, a: Args) { goto_next_buffer(mut e) }
 /// :buffer-previous|bp|bprev - Go to the previous buffer.
@@ -91,23 +89,24 @@ fn ex_format(mut e: Editor, a: Args) {
     let d = e.here()
     if e.docs[d].formatter.is_empty() && !e.servers_of(d).any({ i => e.servers[i].can("documentFormattingProvider") }) { e.fail("nothing here can format ${e.docs[d].lang} files"); return }
     let doc = e.docs[d].id
-    e.jobs.push(Job.Format { doc })
+    e.jobs.push([Job.Format { doc }])
 }
 /// :lsp-restart [server...] - Start this file's language servers again.
-fn ex_lsp_restart(mut e: Editor, a: Args) { e.jobs.push(Job.EndServers { names: a.words.clone(), again: true }) }
+fn ex_lsp_restart(mut e: Editor, a: Args) { e.jobs.push([Job.EndServers { names: a.words.clone(), again: true }]) }
 /// :lsp-stop [server...] - Stop this file's language servers.
-fn ex_lsp_stop(mut e: Editor, a: Args) { e.jobs.push(Job.EndServers { names: a.words.clone(), again: false }) }
+fn ex_lsp_stop(mut e: Editor, a: Args) { e.jobs.push([Job.EndServers { names: a.words.clone(), again: false }]) }
 /// :lsp-workspace-command [command] - Run a command of a language server.
 fn ex_lsp_command(mut e: Editor, a: Args) {
     let p = Picker.new("server commands")
     p.show_file = false
-    let found: Vec<(u64, std.json.Value)> = []
-    for i in e.servers_of(e.here()) { for c in items_of(dig(e.servers[i].caps, "executeCommandProvider.commands")) {
+    let found: Vec<Answer> = []
+    for i in e.servers_of(e.here()) { for c in items_of(e.servers[i].offers("executeCommandProvider.commands")) {
         let name = c.as_str() ?? ""
-        let x = std.json.Value.parse("{\"command\":${quote(name)}}") catch { std.json.Bad { .. } => continue }
-        if name == a.get(0) { e.actions = [(i, x)]; e.run_action(0); return }
+        let value = std.json.Value.parse("{\"command\":${quote(name)}}") catch { std.json.Bad { .. } => continue }
+        let x = Answer { server: e.servers[i].id, utf16: e.servers[i].utf16(), value }
+        if name == a.get(0) { e.actions = [x]; e.run_action(0); return }
         p.add(name, Go.Act { i: found.len() })
-        found.push((i, x))
+        found.push(move x)
     } }
     if found.is_empty() { e.fail("no language server here has commands"); return }
     e.actions = move found
@@ -127,15 +126,15 @@ fn ex_yank_diagnostic(mut e: Editor, a: Args) {
 }
 
 /// :reload|rl - Read the file from disk again.
-fn ex_reload(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push(Job.Reload { doc }) }
+fn ex_reload(mut e: Editor, a: Args) { let doc = here_id(e); e.jobs.push([Job.Reload { doc }]) }
 /// :reload-all|rla - Read every file from disk again.
-fn ex_reload_all(mut e: Editor, a: Args) { for d in e.docs.map({ d => (d.id, d.path.is_empty()) }) { if !d.1 { e.jobs.push(Job.Reload { doc: d.0 }) } } }
+fn ex_reload_all(mut e: Editor, a: Args) { for d in e.docs.map({ d => (d.id, d.path.is_empty()) }) { if !d.1 { e.jobs.push([Job.Reload { doc: d.0 }]) } } }
 /// :read|r [path] - Insert a file.
-fn ex_read(mut e: Editor, a: Args) { if a.words.is_empty() { e.fail("'read': needs a file") } else { e.jobs.push(Job.Read { path: a.get(0) }) } }
+fn ex_read(mut e: Editor, a: Args) { if a.words.is_empty() { e.fail("'read': needs a file") } else { e.jobs.push([Job.Read { path: a.get(0) }]) } }
 /// :move|mv ! [path] - Move the file to another path.
-fn ex_move(mut e: Editor, a: Args) { let doc = here_id(e); if a.words.is_empty() { e.fail("'move': needs a path") } else { e.jobs.push(Job.Move { doc, path: a.get(0), force: a.force }) } }
+fn ex_move(mut e: Editor, a: Args) { let doc = here_id(e); if a.words.is_empty() { e.fail("'move': needs a path") } else { e.jobs.push([Job.Move { doc, path: a.get(0), force: a.force }]) } }
 /// :change-current-directory|cd [path] - Change the working directory.
-fn ex_cd(mut e: Editor, a: Args) { e.jobs.push(Job.ChangeDir { path: a.get(0) }) }
+fn ex_cd(mut e: Editor, a: Args) { e.jobs.push([Job.ChangeDir { path: a.get(0) }]) }
 /// :show-directory|pwd - Show the working directory.
 fn ex_pwd(mut e: Editor, a: Args) { let d = e.cwd.clone(); e.say("Current working directory is $d") }
 
@@ -247,16 +246,20 @@ fn ex_sort(mut e: Editor, a: Args) {
 }
 priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b)) }
 
+/// :terminal|term|vterminal|vterm ! command... - Open a terminal to the right, or in this view with !, running your shell or a command.
+fn ex_terminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), if a.force { Where.Here } else { Where.Right }) }
+/// :hterminal|hterm command... - Open a terminal below, running your shell or a command.
+fn ex_hterminal(mut e: Editor, a: Args) { e.open_terminal(a.get(0), Where.Below) }
 /// :run-shell-command|sh|! command... - Run a shell command and show what it prints.
-fn ex_sh(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Shell { cmd: a.get(0) }) } }
+fn ex_sh(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push([Job.Shell { cmd: a.get(0) }]) } }
 /// :pipe|| command... - Replace each selection with what a shell command makes of it.
-fn ex_pipe(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Replace }) } }
+fn ex_pipe(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push([Job.Pipe { cmd: a.get(0), how: Pipe.Replace }]) } }
 /// :pipe-to command... - Send each selection to a shell command.
-fn ex_pipe_to(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Ignore }) } }
+fn ex_pipe_to(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push([Job.Pipe { cmd: a.get(0), how: Pipe.Ignore }]) } }
 /// :insert-output command... - Insert a shell command's output before each selection.
-fn ex_insert_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.Before }) } }
+fn ex_insert_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push([Job.Pipe { cmd: a.get(0), how: Pipe.Before }]) } }
 /// :append-output command... - Insert a shell command's output after each selection.
-fn ex_append_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push(Job.Pipe { cmd: a.get(0), how: Pipe.After }) } }
+fn ex_append_output(mut e: Editor, a: Args) { if !a.words.is_empty() { e.jobs.push([Job.Pipe { cmd: a.get(0), how: Pipe.After }]) } }
 
 /// :clipboard-yank - Copy the selections to the clipboard.
 fn ex_clipboard_yank(mut e: Editor, a: Args) { yank_to_clipboard(mut e) }

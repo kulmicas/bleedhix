@@ -29,7 +29,7 @@ pub fn Editor.run_line(mut e: Editor, line: str) needs { Ts } {
     let t = TYPED[id.to_u64()]
     if force && !t.2.starts_with("!") { e.fail("no such command: '$name!'"); return }
     let words = split_line(e, rest, t.2.ends_with("...")) catch { Stop { why, shell } => {
-        if shell.is_empty() { e.outputs = Map.new(); e.fail("'${t.0}': $why") } else { e.jobs.push(Job.Expand { cmd: shell, line: text }) }
+        if shell.is_empty() { e.outputs = Map.new(); e.fail("'${t.0}': $why") } else { e.jobs.push([Job.Expand { cmd: shell, line: text }]) }
         return
     } }
     e.outputs = Map.new()

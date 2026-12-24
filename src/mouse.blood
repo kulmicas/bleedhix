@@ -22,12 +22,17 @@ pub fn Editor.mouse_event(mut e: Editor, mut m: Mouse, kind: u8, button: u8, x: 
     for p in e.places() { let r = p.1; if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { if e.view_at(p.0) is .Some(v) { hit = .Some((v, r)) } } }
     match kind {
         terminal.MOUSE_SCROLL_UP | terminal.MOUSE_SCROLL_DOWN => {
-            let (v, _) = hit ?? { return false }
+            let (v, r) = hit ?? { return false }
+            let down = kind == terminal.MOUSE_SCROLL_DOWN
+            if e.live_in(v) is .Some(i) { if !e.term_wheel(i, x - r.x, y - r.y, down) { return false } }
             // The wheel scrolls what is under it, focused or not.
             let was = e.focus
             e.focus = v
-            scroll(mut e, 3, kind == terminal.MOUSE_SCROLL_DOWN)
+            scroll(mut e, 3, down)
             e.focus = was
+            // Back at the end of a terminal's text, its screen shows again.
+            let t = e.term_of(e.views[v].doc) ?? { return true }
+            if down && e.terms[t].wheeled && e.views[v].top + e.text_area(v, r).h > last_line(e.docs[e.doc_at(e.views[v].doc) ?? 0].text) { e.terms[t].wheeled = false; e.terms[t].live = true }
         }
         terminal.MOUSE_PRESS => {
             let (v, r) = hit ?? { return false }
@@ -35,7 +40,10 @@ pub fn Editor.mouse_event(mut e: Editor, mut m: Mouse, kind: u8, button: u8, x: 
             let a = e.text_area(v, r)
             if a.h == 0 { return false }
             e.focus_view(v)
+            if e.live_in(v).is_some() { return true }
             if y >= a.y + a.h { return true }
+            // Whoever selects in a terminal's text means to use it.
+            if e.term_of(e.views[v].doc) is .Some(i) { e.terms[i].wheeled = false }
             let at = e.under(v, a, x, y)
             let next = if mods & terminal.MOD_ALT != 0 { let s = e.sel(); s.ranges.push(Range.at(at)); let n = s.ranges.len() - 1; Sel.of(move s.ranges, n) } else { Sel.one(Range.at(at)) }
             e.checkpoint()

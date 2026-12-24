@@ -1,0 +1,376 @@
+namespace bx
+
+/// A program in a terminal. Its screen stands in for document `doc` while keys go to it (`live`);
+/// otherwise the document shows a copy of its text. `Shell` is the running program itself.
+pub struct Tty {
+    pub doc: u64
+    pub vt: vt.Terminal
+    /// The command, or empty for the user's shell.
+    pub cmd: str
+    pub live: bool = true
+    /// The wheel went back through its output, so its text shows until a key is typed.
+    pub wheeled: bool = false
+    /// Whether a key ever went to it.
+    pub used: bool = false
+    /// Bytes for the program, and how many of them it has.
+    pub out: std.bytes.Bytes
+    pub sent: u64 = 0
+    /// A key went to the program, and nothing came back yet.
+    pub keyed: bool = false
+}
+
+/// Replies a program asks for but never reads are dropped beyond this.
+const MOST_REPLIES: u64 = 65536
+
+pub fn Editor.term_of(e: Editor, doc: u64) -> Option<u64> {
+    for i in 0..e.terms.len() { if e.terms[i].doc == doc { return .Some(i) } }
+    .None
+}
+/// The terminal that shows in a view as a screen, not as text.
+pub fn Editor.live_in(e: Editor, v: u64) -> Option<u64> {
+    let i = e.term_of(e.views[v].doc) ?? { return .None }
+    if e.terms[i].live { .Some(i) } else { .None }
+}
+/// How the outer terminal should report keys, in the kitty protocol's flags. Files need escape codes for the
+/// keys that need them and nothing else, as hx2 asks: with more flags Shift alone arrives as a key, and a
+/// character typed with Shift+Option can look the same as an Alt key. A program gets what it asked for too.
+pub fn Editor.key_flags(e: Editor) -> u8 { 5 | (if e.typing_into() is .Some(i) { e.terms[i].vt.kitty_flags().bits() } else { 0 }) }
+/// The terminal that keys go to.
+pub fn Editor.typing_into(e: Editor) -> Option<u64> {
+    if e.prompt.is_some() || e.picker.is_some() || e.wait != Wait.Nothing || !e.keys.is_empty() { return .None }
+    e.live_in(e.focus)
+}
+
+/// Open a terminal, in a view of its own unless `how` is this one. The main loop starts its program.
+pub fn Editor.open_terminal(mut e: Editor, cmd: str, how: Where) {
+    let doc = e.add_doc(Text.from_str("\n"))
+    let d = e.docs.len() - 1
+    e.docs[d].term = if cmd.is_empty() { "shell" } else { cmd.clone() }
+    e.show_in(doc, how)
+    let r = e.rect_of(e.focus)
+    e.terms.push(Tty { doc, vt: vt.Terminal.new(std.num.max(r.h, 2) - 1, std.num.max(r.w, 1)), cmd: cmd.clone(), out: std.bytes.Bytes.new() })
+    e.mode = Mode.Normal
+}
+/// Open a shell below.
+fn hterminal(mut e: Editor) { e.open_terminal("", Where.Below) }
+/// Open a shell to the right.
+fn vterminal(mut e: Editor) { e.open_terminal("", Where.Right) }
+
+/// Give each terminal the size of its view: of the focused one, when several show it.
+pub fn Editor.fit_terminals(mut e: Editor) {
+    for p in e.places() {
+        let v = e.view_at(p.0) ?? { continue }
+        let i = e.live_in(v) ?? { continue }
+        let doc = e.views[v].doc
+        if v != e.focus && e.views.any({ x => x.doc == doc && x.id != p.0 }) { continue }
+        let (h, w) = (std.num.max(p.1.h, 2) - 1, std.num.max(p.1.w, 1))
+        if e.terms[i].vt.rows() != h || e.terms[i].vt.cols() != w { e.terms[i].vt.resize(h, w) }
+    }
+}
+
+/// Stop typing into a terminal, and look around in its text instead.
+priv fn Editor.browse(mut e: Editor, i: u64) {
+    e.copy_screen(i)
+    e.terms[i].live = false
+    e.mode = Mode.Normal
+}
+
+/// The wheel over a terminal at a cell of its screen. It goes to a program that wants it, and otherwise back
+/// through the output. Answers whether the view is to be scrolled.
+pub fn Editor.term_wheel(mut e: Editor, i: u64, x: u64, y: u64, down: bool) -> bool {
+    let modes = e.terms[i].vt.modes()
+    if !(modes.mouse_tracking is .None) || e.terms[i].vt.is_alt_screen() {
+        if y < e.terms[i].vt.rows() && x < e.terms[i].vt.cols() { vt.encode_mouse_into(vt.MouseEvent { button: if down { .WheelDown } else { .WheelUp }, col: x, row: y }, modes, mut e.terms[i].out) }
+        return false
+    }
+    if down || e.terms[i].vt.scrollback_len() == 0 { return false }
+    e.copy_screen(i)
+    e.terms[i].live = false
+    e.terms[i].wheeled = true
+    true
+}
+/// A key was pressed in a terminal that only the wheel left. What is `typed` goes to the program again; Ctrl-\
+/// is not, and stays in the text.
+pub fn Editor.end_wheel(mut e: Editor, typed: bool) {
+    if e.prompt.is_some() || e.picker.is_some() { return }
+    let i = e.term_of(e.docs[e.here()].id) ?? { return }
+    if e.terms[i].wheeled { e.terms[i].wheeled = false; e.terms[i].live = typed; if typed { e.mode = Mode.Normal } }
+}
+
+/// Send pasted text to the program. What could act as a key or end the paste early becomes spaces.
+pub fn Editor.term_paste(mut e: Editor, i: u64, bytes: [u8]) {
+    let bracketed = e.terms[i].vt.modes().bracketed_paste
+    vt.encode_paste_into(std.sys.decode_utf8_lossy(bytes.to_vec()), bracketed, mut e.terms[i].out)
+    e.terms[i].keyed = true
+    e.terms[i].used = true
+}
+
+/// Go back to typing, when this document is a terminal's. Answers whether it is.
+pub fn Editor.type_again(mut e: Editor) -> bool {
+    let d = e.here()
+    if e.docs[d].term.is_empty() { return false }
+    match e.term_of(e.docs[d].id) {
+        .Some(i) => { e.terms[i].live = true; e.terms[i].wheeled = false; e.mode = Mode.Normal; e.say("") }
+        .None => e.fail("the program has ended")
+    }
+    true
+}
+
+/// Bring a terminal's text into its document, to be searched and copied like any other. Views that had its
+/// screen show the same part of the text.
+priv fn Editor.copy_screen(mut e: Editor, i: u64) {
+    let d = e.doc_at(e.terms[i].doc) ?? { return }
+    let text = std.bytes.of_str(e.terms[i].vt.format_plain(e.terms[i].vt.scrollback_len()))
+    while !text.is_empty() && (text[text.len() - 1] == '\n' || text[text.len() - 1] == ' ') { let _ = text.pop() ?? 0 }
+    text.push('\n')
+    e.refresh(d, text)
+    if !e.terms[i].live { return }
+    // Rows under the cursor are lines of their own, or nothing.
+    let cur = e.terms[i].vt.cursor()
+    let line = std.num.min(e.terms[i].vt.scrollback_len() + cur.row, last_line(e.docs[d].text))
+    let at = e.docs[d].text.line_start(line)
+    let focus = e.focus
+    for v in 0..e.views.len() { if e.views[v].doc == e.terms[i].doc { e.focus = v; e.views[v].top = line - std.num.min(line, cur.row); e.views[v].top_row = 0; e.set_sel(Sel.one(Range.at(at))) } }
+    e.focus = focus
+}
+
+/// Its program is gone. A shell goes with its text, unless that is being read or the shell failed before a
+/// key was typed; a command leaves its output.
+pub fn Editor.end_terminal(mut e: Editor, doc: u64, good: bool, how: str) {
+    let i = e.term_of(doc) ?? { return }
+    if e.terms[i].cmd.is_empty() && (e.terms[i].live || e.terms[i].wheeled) && (good || e.terms[i].used) { e.forget(doc); return }
+    let what = if e.terms[i].cmd.is_empty() { "the shell" } else { e.terms[i].cmd.clone() }
+    if e.typing_into() == .Some(i) { e.browse(i) } else { e.copy_screen(i) }
+    take_at(mut e.terms, i)
+    if good { e.say("$how: $what") } else { e.fail("$how: $what") }
+}
+
+/// A key as the outer terminal reported it: what `terminal.Event.Key` holds.
+@derive(Copy)
+pub struct Press { pub code: u32, pub mods: u8, pub kind: u8, pub key: u32, pub us: Option<u32> }
+
+/// One of our keys, as a terminal would report it.
+fn Press.of(k: Key) -> Press {
+    let code = k.code
+    if code > KEY_F0 && code <= KEY_F0 + 35 { code = terminal.KEY_F1 + code - KEY_F0 - 1 }
+    for (theirs, ours) in NAMED_KEYS { if k.code == ours { code = theirs } }
+    let upper = code >= 'A' && code <= 'Z'
+    let mods: u8 = 0
+    if k.mods & SHIFT != 0 || upper { mods |= terminal.MOD_SHIFT }
+    if k.mods & ALT != 0 { mods |= terminal.MOD_ALT }
+    if k.mods & CTRL != 0 { mods |= terminal.MOD_CTRL }
+    Press { code, mods, kind: terminal.KEY_PRESS, key: if upper { code + 32 } else { code }, us: .None }
+}
+
+/// The keys without a character, as the two packages name them.
+const TERM_KEYS: [(u32, vt.Key); 14] = [
+    (terminal.KEY_TAB, vt.Key.Tab), (terminal.KEY_ENTER, vt.Key.Enter), (terminal.KEY_ESCAPE, vt.Key.Escape), (terminal.KEY_BACKSPACE, vt.Key.Backspace),
+    (terminal.KEY_INSERT, vt.Key.Insert), (terminal.KEY_DELETE, vt.Key.Delete), (terminal.KEY_LEFT, vt.Key.Left), (terminal.KEY_RIGHT, vt.Key.Right),
+    (terminal.KEY_UP, vt.Key.Up), (terminal.KEY_DOWN, vt.Key.Down), (terminal.KEY_PAGE_UP, vt.Key.PageUp), (terminal.KEY_PAGE_DOWN, vt.Key.PageDown),
+    (terminal.KEY_HOME, vt.Key.Home), (terminal.KEY_END, vt.Key.End),
+]
+/// The keypad, in the order of its codes from 57399.
+const PAD: [vt.KeypadKey; 29] = [
+    vt.KeypadKey.Digit0, vt.KeypadKey.Digit1, vt.KeypadKey.Digit2, vt.KeypadKey.Digit3, vt.KeypadKey.Digit4, vt.KeypadKey.Digit5, vt.KeypadKey.Digit6,
+    vt.KeypadKey.Digit7, vt.KeypadKey.Digit8, vt.KeypadKey.Digit9, vt.KeypadKey.Decimal, vt.KeypadKey.Divide, vt.KeypadKey.Multiply, vt.KeypadKey.Subtract,
+    vt.KeypadKey.Add, vt.KeypadKey.Enter, vt.KeypadKey.Equal, vt.KeypadKey.Separator, vt.KeypadKey.Left, vt.KeypadKey.Right, vt.KeypadKey.Up, vt.KeypadKey.Down,
+    vt.KeypadKey.PageUp, vt.KeypadKey.PageDown, vt.KeypadKey.Home, vt.KeypadKey.End, vt.KeypadKey.Insert, vt.KeypadKey.Delete, vt.KeypadKey.Begin,
+]
+
+/// Send a key the way the program asked for keys. `Ctrl-\` and `Alt-h/j/k/l` are ours: they stop
+/// typing, and move to another view.
+pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
+    let down = p.kind != terminal.KEY_RELEASE
+    if p.mods == terminal.MOD_CTRL && p.code == '\\' { if down { e.browse(i) }; return }
+    if p.mods == terminal.MOD_ALT && "hjkl".contains(std.text.from_scalar(p.code)) {
+        if down { match p.code { 'h' => jump_view_left(mut e), 'j' => jump_view_down(mut e), 'k' => jump_view_up(mut e), _ => jump_view_right(mut e) } }
+        return
+    }
+    e.terms[i].keyed = true
+    e.terms[i].used = true
+    let k = vt.Key.Char(p.key)
+    for (theirs, ours) in TERM_KEYS { if p.code == theirs { k = ours } }
+    if p.code >= terminal.KEY_F1 && p.code < terminal.KEY_F1 + 35 { k = vt.Key.F((p.code - terminal.KEY_F1 + 1).to_u8()) }
+    if p.key >= 57399 && p.key < 57399 + PAD.len().to_u32() { k = vt.Key.Keypad(PAD[(p.key - 57399).to_u64()]) }
+    let mods = vt.KeyMods { shift: p.mods & terminal.MOD_SHIFT != 0, alt: p.mods & terminal.MOD_ALT != 0, ctrl: p.mods & terminal.MOD_CTRL != 0, super_key: p.mods & terminal.MOD_SUPER != 0 }
+    let asked = e.terms[i].vt.kitty_flags().bits()
+    // Lock, volume and modifier keys: `vt` sends them as characters unless every key was asked for
+    // (tests/blood/vt-silent-keys.md). Command has no bytes outside the kitty protocol.
+    let private = p.code >= 57344 && p.code <= 63743
+    let silent = k is .Char(_) && private && p.key == p.code
+    if silent && asked & 8 == 0 || mods.super_key && asked == 0 { return }
+    // Text from an input method, which no key stands for.
+    if p.key == p.code && p.us.is_none() && p.code >= 128 && !silent && p.mods == 0 && k is .Char(_) {
+        if down { e.terms[i].out.push_str(std.text.from_scalar(p.code)) }
+        return
+    }
+    let types = (k is .Char(_) || k is .Keypad(_)) && !mods.ctrl && !mods.super_key && p.code >= 32 && !private
+    // Option that made a character of its own is no Alt.
+    let made = mods.alt && types && p.code != p.key && !mods.shift
+    let out = e.terms[i].vt.encode_key(vt.KeyEvent {
+        key: k, mods, action: if !down { .Release } else if p.kind == terminal.KEY_REPEAT { .Repeat } else { .Press }
+        text: if types { std.text.from_scalar(p.code) } else { "" }
+        shifted_key: if types && mods.shift && p.code != p.key { .Some(p.code) } else { .None }
+        base_layout_key: if p.us == .Some(p.key) { .None } else { p.us }
+    }, if made { vt.OptionAsAlt.None } else { vt.OptionAsAlt.Both })
+    e.terms[i].out.push_bytes(out.view_of())
+}
+
+priv fn color_of(c: vt.PackedColor, base: terminal.Color) -> terminal.Color {
+    match c.to_color() {
+        .Default => base
+        .Indexed(i) => if i < 16 { terminal.Color.Ansi { idx: i } } else { terminal.Color.Palette { idx: i } }
+        .Rgb { r, g, b } => terminal.rgb(r, g, b)
+    }
+}
+
+priv fn style_of(v: vt.Style, base: terminal.Style) -> terminal.Style {
+    let line: u16 = match v.underline { .None => 0, .Curly => terminal.ATTR_UNDERCURL.bits, _ => terminal.ATTR_UNDERLINE.bits }
+    terminal.style_full(color_of(v.fg, base.fg), color_of(v.bg, base.bg), terminal.Attr { bits: v.attrs | line })
+}
+
+/// Paint a terminal's screen in `r`, all of it: cells that did not change send nothing.
+fn draw_terminal(mut g: terminal.Grid, t: vt.Terminal, s: Skin, r: Rect, typing: bool) {
+    let cur = t.cursor()
+    // A character can be wider here than its program thinks, and must not reach the next view.
+    terminal.push_clip(mut g, terminal.rect(r.x, r.y, r.w, r.h))
+    for y in 0..std.num.min(r.h, t.rows()) {
+        // Style numbers mean something within one row only.
+        let last: u16 = 0
+        let st = s.text
+        for x in 0..std.num.min(r.w, t.cols()) {
+            let c = t.cell(y, x)
+            if c.style_id() != last { last = c.style_id(); st = if last == 0 { s.text } else { style_of(t.style_at(y, x), s.text) } }
+            let on = typing && cur.visible && cur.row == y && cur.col == x
+            // The second half of a wide character is painted with the first.
+            if c.width() is .WideTail { continue }
+            let look = if on { terminal.style_full(st.fg, st.bg, terminal.Attr { bits: st.attr.bits ^ terminal.ATTR_REVERSE.bits }) } else { st }
+            let blank = false
+            match c.content() {
+                .BgPalette(i) => { look = terminal.style_full(look.fg, color_of(vt.PackedColor.indexed(i), s.text.bg), look.attr); blank = true }
+                .BgRgb { r: red, g: green, b: blue } => { look = terminal.style_full(look.fg, terminal.rgb(red, green, blue), look.attr); blank = true }
+                .Scalar(cp) => if cp < 32 || cp >= 127 && cp < 160 || look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = on || last != 0 } else { terminal.put_char(mut g, r.x + x, r.y + y, std.text.Char(cp), look) }
+                .Grapheme(_) => if look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = true } else { terminal.put_grapheme(mut g, r.x + x, r.y + y, t.grapheme_at(y, x), look) }
+                .Empty => blank = on || last != 0
+            }
+            if blank { terminal.put_char(mut g, r.x + x, r.y + y, std.text.Char(32), look) }
+        }
+    }
+    terminal.pop_clip(mut g)
+}
+
+/// A program running in a terminal, which has to be given back to the system.
+pub struct Shell {
+    pub doc: u64
+    pub fd: i32
+    pub pty: pty.Pty
+    /// The rows and columns it was last told of.
+    pub size: (u64, u64)
+    /// It closed its terminal, but has not ended.
+    pub closed: bool = false
+    /// When it gets killed, once it was asked to end; and what was in front of it then.
+    pub deadline: u64 = 0
+    pub front: i32 = 0
+    pub killed: bool = false
+}
+
+/// How long a program gets to end by itself.
+const GRACE_NS: u64 = 500_000_000
+
+/// Start the programs of new terminals.
+pub fn start_shells(mut shells: Vec<Shell>, mut e: Editor) needs { pty.PtySys, std.sys.Env, Sys } {
+    let i: u64 = 0
+    while i < e.terms.len() {
+        let doc = e.terms[i].doc
+        let has = false
+        for k in 0..shells.len() { if shells[k].doc == doc { has = true } }
+        if has { i += 1; continue }
+        let line: Vec<str> = [std.sys.Env.var("SHELL") ?? "/bin/sh"]
+        if !e.terms[i].cmd.is_empty() { line = e.opts.shell.clone(); line.push(e.terms[i].cmd.clone()) }
+        let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
+        let made = try pty.Pty.spawn(line[0], line[1..line.len()], pty.SpawnOptions { cwd: e.cwd.clone(), env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]), size: pty.WinSize.new(size.0.to_u16(), size.1.to_u16()) })
+        match move made {
+            .Err(_) => { e.forget(doc); e.fail("cannot start ${line[0]}") }
+            .Ok(p) => {
+                let fd = p.wait_handle().as_raw_fd() ?? -1
+                // Neither a program that stops reading nor one that says nothing may hold up the editor.
+                Sys.calm(fd)
+                shells.push_linear(Shell { doc, fd, pty: move p, size })
+                i += 1
+            }
+        }
+    }
+}
+
+/// Move bytes both ways, at most `TURN` from each program. Answers whether anything on screen changed.
+pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>, mut typed: bool) -> bool needs { pty.PtySys, Sys, std.os.Libc } {
+    let moved = false
+    let events: Vec<vt.Event> = []
+    let k: u64 = 0
+    while k < shells.len() {
+        let done = if e.term_of(shells[k].doc) is .Some(i) {
+            let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
+            if size != shells[k].size { shells[k].size = size; let _ = try shells[k].pty.resize(pty.WinSize.new(size.0.to_u16(), size.1.to_u16())) }
+            let n = if shells[k].closed { -1 } else { Sys.read(shells[k].fd, mut buf) }
+            if n > 0 {
+                e.terms[i].vt.feed(buf[0..n.to_u64()])
+                e.terms[i].vt.drain_events(mut events)
+                for x in events { if x is .Reply(b) { if e.terms[i].out.len() - e.terms[i].sent < MOST_REPLIES { e.terms[i].out.push_bytes(b.view_of()) } } }
+                moved = true
+                // The answer to a key is drawn at once, whatever else prints.
+                if e.terms[i].keyed { e.terms[i].keyed = false; typed = true }
+            }
+            if n == 0 { shells[k].closed = true }
+            e.terms[i].send(shells[k].fd)
+            let end = if n > 0 { Option<pty.ExitStatus>.None } else { shells[k].pty.try_wait() }
+            if end is .Some(st) {
+                let how = if st.signal() is .Some(x) { "ended by signal $x" } else if st.is_success() { "done" } else { "exit status ${st.code() ?? 0}" }
+                e.end_terminal(shells[k].doc, st.is_success(), how)
+                moved = true
+            }
+            end.is_some()
+        } else { shells[k].end(e.now_ns, mut buf) }
+        if done { drop_shell(mut shells, k) } else { k += 1 }
+    }
+    moved
+}
+
+priv fn Tty.send(mut t: Tty, fd: i32) needs { Sys } {
+    if t.sent == t.out.len() { return }
+    let n = Sys.write(fd, t.out.view_range(t.sent, std.num.min(t.out.len(), t.sent + TURN)))
+    if n > 0 { t.sent += n.to_u64() }
+    if t.sent == t.out.len() { t.out.clear(); t.sent = 0 }
+}
+
+/// One step towards the end of a program whose terminal is gone: hang up, as a closed window does, and
+/// kill what is still in front after `GRACE_NS`. What ignores a hang-up in the background stays, as `nohup` means it to.
+priv fn Shell.end(mut s: Shell, now: u64, mut buf: Vec<u8>) -> bool needs { pty.PtySys, Sys } {
+    if s.deadline == 0 { s.front = Sys.front(s.fd); let _ = try s.pty.signal(pty.Signal.Hangup); s.deadline = now + GRACE_NS }
+    // Output that nobody reads can keep a program from ending.
+    let _ = Sys.read(s.fd, mut buf)
+    let gone = s.pty.try_wait().is_some()
+    let left = Sys.runs(s.front) != 0
+    if gone && (s.killed || !left) { return true }
+    if now >= s.deadline && !s.killed {
+        s.killed = true
+        if !gone { Sys.kill(s.pty.process_id().raw().to_i32()) }
+        if left { Sys.kill(s.front) }
+    }
+    now >= s.deadline + GRACE_NS
+}
+
+priv fn drop_shell(mut shells: Vec<Shell>, k: u64) needs { pty.PtySys, std.os.Libc } {
+    let gone = try shells.remove(k)
+    match move gone { .Ok(s) => { let Shell { pty: p, .. } = move s; let _ = p.kill_and_close() }, .Err(_) => {} }
+}
+
+/// End every program, before leaving.
+pub fn end_shells(move shells: Vec<Shell>, mut buf: Vec<u8>) needs { pty.PtySys, Sys, std.os.Libc, std.sys.Clock } {
+    while shells.len() > 0 {
+        let now = std.perf.now_ns()
+        let k: u64 = 0
+        while k < shells.len() { if shells[k].end(now, mut buf) { drop_shell(mut shells, k) } else { k += 1 } }
+        if shells.len() > 0 { std.time.sleep(std.time.millis(2)) }
+    }
+    shells.drain_with { move s => { let Shell { pty: p, .. } = move s; let _ = p.kill_and_close() } }
+}

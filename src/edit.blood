@@ -46,7 +46,8 @@ pub fn type_at_cursors(mut e: Editor, f: (Editor, u64, u64) -> Typed) {
         if to > from || !one.text.is_empty() { edits.push(Edit { from, to, text: one.text.clone() }) }
     }
     let anchors: Vec<u64> = []
-    for r in sel.ranges { anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { follow(edits, r.anchor) }) }
+    let moved = ranges_moved(sel.ranges, edits)
+    for i in 0..moved.len() { let r = sel.ranges[i]; anchors.push(if r.len() == 0 || e.text().next(r.from()) == r.to() { NO_ANCHOR } else { moved[i].anchor }) }
     if !edits.is_empty() { e.change(move edits, .None) }
     // A selection that reaches the cursor needs a character under it, even at the very end.
     let end = e.text().len()
@@ -138,13 +139,15 @@ priv fn drop_trailing_indent(mut e: Editor) {
     e.change(move edits, .None)
 }
 
-priv fn start_insert(mut e: Editor) { e.mode = Mode.Insert }
+priv fn start_insert(mut e: Editor) { if e.docs[e.here()].term.is_empty() { e.mode = Mode.Insert } }
 
 fn insert_mode(mut e: Editor) {
+    if e.type_again() { return }
     start_insert(mut e)
     e.map_sel { _, r => Range { anchor: r.to(), head: r.from() } }
 }
 fn append_mode(mut e: Editor) {
+    if e.type_again() { return }
     let sel = e.sel()
     let end = e.text().len()
     let last = sel.ranges[sel.ranges.len() - 1]
@@ -159,6 +162,7 @@ fn append_mode(mut e: Editor) {
 
 /// Put cursors at each line's text start or end; an empty line first gets its indentation.
 priv fn insert_at_line(mut e: Editor, end: bool) {
+    if e.type_again() { return }
     start_insert(mut e)
     let edits: Vec<Edit> = []
     e.map_sel { t, r => {
@@ -245,7 +249,7 @@ pub fn Editor.set_reg(mut e: Editor, reg: u32, move values: Vec<Vec<u8>>) {
         '+' | '*' => {
             let all = std.bytes.Bytes.new()
             for i in 0..values.len() { if i > 0 { all.push_str("\n") }; all.push_bytes(values[i]) }
-            e.jobs.push(Job.CopyOut { text: std.bytes.Bytes.into_vec(move all) })
+            e.jobs.push([Job.CopyOut { text: std.bytes.Bytes.into_vec(move all) }])
             e.regs.insert('+', move values)
         }
         _ => e.regs.insert(if reg == 0 { '"' } else { reg }, move values)
@@ -267,7 +271,7 @@ fn yank_main_selection_to_clipboard(mut e: Editor) {
     e.set_reg('+', [move text])
     exit_select_mode(mut e)
 }
-priv fn with_clipboard(mut e: Editor, name: str) { e.jobs.push(Job.CopyIn { then: find_command(name) ?? NO_CMD }) }
+priv fn with_clipboard(mut e: Editor, name: str) { e.jobs.push([Job.CopyIn { then: find_command(name) ?? NO_CMD }]) }
 /// Paste the clipboard after each selection.
 fn paste_clipboard_after(mut e: Editor) { with_clipboard(mut e, "paste_after") }
 /// Paste the clipboard before each selection.
@@ -300,8 +304,8 @@ fn replay_macro(mut e: Editor) {
     if values.is_empty() { e.fail("Register [$name] empty"); return }
     let keys = parse_keys(std.sys.decode_utf8_lossy(values[0].clone())) catch { BadKey { text } => { e.fail("Invalid macro: $text"); return } }
     e.replaying.push(reg)
-    e.todo.push(Key { code: MACRO_END })
-    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(keys[keys.len() - 1 - i]) } }
+    e.todo.push(Todo.Played)
+    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(Todo.Press(keys[keys.len() - 1 - i])) } }
 }
 
 fn yank(mut e: Editor) {

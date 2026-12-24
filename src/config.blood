@@ -158,10 +158,16 @@ pub fn Editor.run_named(mut e: Editor, name: str) -> bool needs { Ts } {
 
 /// Run what a key is bound to.
 pub fn Editor.run_bound(mut e: Editor, cmd: u32) needs { Ts } {
-    if cmd < BOUND { run_command(mut e, cmd); return }
-    for s in e.bound[(cmd - BOUND).to_u64()].clone() {
-        if s.starts_with(":") { let line = s[1..s.len()].clone(); e.run_line(line) } else { let _ = e.run_named(s) }
+    if cmd < BOUND { run_command(mut e, cmd); e.finish_command() } else { let steps = e.bound[(cmd - BOUND).to_u64()].clone(); e.run_steps(steps) }
+}
+/// Run steps in order. When one asks for work outside the editor, the others wait until it is done.
+pub fn Editor.run_steps(mut e: Editor, steps: Vec<str>) needs { Ts } {
+    for i in 0..steps.len() {
+        if !e.jobs.is_empty() { e.todo.push(Todo.Steps(steps.slice(i, steps.len()))); return }
+        let s = steps[i]
+        if s.starts_with(":") { e.run_line(s[1..s.len()].clone()) } else { let _ = e.run_named(s) }
     }
+    e.finish_command()
 }
 
 /// Use a theme from the config folder's `themes`, or a built-in one.

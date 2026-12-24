@@ -20,7 +20,7 @@ bx DIR                           pick a file in a directory
 """
 
 pub fn main() -> u8 {
-    provide { Sys, Ts, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
+    provide { Sys, Ts, pty.PtySys, terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Host } {
         let e = Editor.new()
         e.home = std.sys.Env.var("HOME") ?? "/"
         e.cwd = working_dir()
@@ -55,7 +55,7 @@ pub fn main() -> u8 {
             let (path, line, col) = split_place(files[k])
             if k == 0 && at > 0 { line = at; col = 1 }
             let how = if k == 0 { Where.Here } else { split ?? Where.Here }
-            e.jobs.push(Job.Open { path: e.full_path(path), how, line, col })
+            e.jobs.push([Job.Open { path: e.full_path(path), how, line, col }])
         }
         e.config_path = move config
         e.load_config()
@@ -65,12 +65,16 @@ pub fn main() -> u8 {
 }
 
 /// The one loop: wait for keys, programs and time; handle keys first; draw what changed.
-fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let h = terminal.Host.open()
     let size = h.size()
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
+    let flags = e.key_flags()
+    if u.modes.kitty != 0 { u.modes.kitty = flags }
     let io = Io {}
     let buf: Vec<u8> = Vec.filled(TURN, 0)
+    let shells: Vec<Shell> = Vec.new_linear()
+    let output: Vec<u8> = Vec.filled(TURN, 0)
     let frames: u64 = 0
     let drawn: u64 = 0
     let dirty = true
@@ -95,12 +99,24 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
             typed = false
             drawn = e.now_ns
         }
+        if u.modes.kitty != 0 && flags != e.key_flags() {
+            flags = e.key_flags()
+            // Set, not pushed, so that nothing piles up and leaving takes all of it back.
+            let _ = h.write(std.bytes.of_str("\x1b[=$flags;1u"))
+        }
         let fds = std.os.poll_batch(0, std.os.POLLIN)
         let used: u64 = 1
+        // Whether something needs a look though `poll` will not say so.
+        let watch = false
+        for k in 0..shells.len() {
+            if e.term_of(shells[k].doc) is .Some(i) { if e.terms[i].sent < e.terms[i].out.len() { watch = true } } else { watch = true }
+            if shells[k].closed { watch = true } else if used < 16 { fds.items[used] = std.os.PollFd { fd: shells[k].fd, events: std.os.POLLIN, revents: 0 }; used += 1 } else { watch = true }
+        }
         for c in io.kids { used = c.watch(mut fds, used) }
         for b in io.bases { used = b.child.watch(mut fds, used) }
-        for l in e.servers { if !l.died { used = l.child.watch(mut fds, used) } }
-        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { 8 } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
+        for l in e.servers { if !l.is_gone() { used = l.child.watch(mut fds, used) } }
+        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { ((FRAME_NS - std.num.min(e.now_ns - drawn, FRAME_NS)) / 1_000_000 + 1).to_i32() } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
+        if watch { nap = std.num.min(nap, 10) }
         let due = u.wait_deadline(0)
         if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
         let _ = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(used), nap) catch { std.os.Errno { .. } => 0 }
@@ -112,9 +128,17 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
             let ev = u.read_event(buf.view_range(0, n.to_u64()))
             match ev {
                 .None => break
-                .Key { code, mods, kind, .. } => {
+                .Key { code, mods, kind, key: plain, us_key } => {
+                    if kind != terminal.KEY_RELEASE { e.end_wheel(!(mods == terminal.MOD_CTRL && code == '\\')) }
+                    if e.typing_into() is .Some(i) { if e.todo.is_empty() && e.jobs.is_empty() {
+                        if e.recording.is_some() && kind != terminal.KEY_RELEASE { if key_of(code, mods) is .Some(k) { e.macro.push(k) } }
+                        e.term_key(i, Press { code, mods, kind, key: plain, us: us_key })
+                        // What a key does in a program is drawn when the program answers.
+                        if e.typing_into() != .Some(i) { typed = true }
+                        continue
+                    } }
                     if kind == terminal.KEY_RELEASE { continue }
-                    let key = key_of(code, mods)
+                    let key = key_of(code, mods) ?? { continue }
                     // While a program holds up the editor, Esc gives up on it and keys wait.
                     if key.code == KEY_ESC && (!io.kids.is_empty() || e.format_question > 0) { io.cancel(mut e) } else { e.type_key(key) }
                     typed = true
@@ -122,7 +146,8 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
                 .Paste { span } => { 
                     let from = span.off.to_u64()
                     let bytes = u.rx.view_range(from, from + span.len.to_u64()).to_vec()
-                    if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
+                    e.end_wheel(true)
+                    if e.typing_into() is .Some(i) { e.term_paste(i, bytes) } else if e.jobs.is_empty() { e.paste_text(bytes) } else { e.fail("still busy, so the paste was not taken") }
                     typed = true
                  }
                 .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
@@ -131,10 +156,13 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
             }
             // Keys and their jobs in order, so `:w` then `:q` works however fast they come.
             work(mut io, mut e)
+            start_shells(mut shells, mut e)
             if e.quit { break }
         }
         e.now_ns = std.perf.now_ns()
+        if serve_shells(mut shells, mut e, mut output, mut typed) { dirty = true }
         if e.serve() { dirty = true }
+        if e.look_at_files() { dirty = true }
         if io.read_bases(mut e) { dirty = true }
         let busy = io.feed(mut e)
         if busy || gathering { dirty = true }
@@ -144,6 +172,7 @@ fn run(mut e: Editor) needs { Sys, Ts, std.sys.Fs, std.sys.Env, terminal.HostSys
     }
     for i in 0..io.kids.len() { io.kids[i].stop() }
     let _ = h.close()
+    end_shells(move shells, mut output)
     e.stop_servers()
 }
 
@@ -165,13 +194,22 @@ const NAMED_KEYS: [(u32, u32); 14] = [
     (terminal.KEY_HOME, KEY_HOME), (terminal.KEY_END, KEY_END),
 ]
 
-fn key_of(code: u32, mods: u8) -> Key {
-    let named = if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 24 { KEY_F0 + 1 + code - terminal.KEY_F1 } else { code }
+/// The keypad's characters from 57399 on, as some terminals name its keys. Its Enter never gets here.
+const KEYPAD: str = "0123456789./*-+\n=,"
+
+/// The key as we name it, or `None` for one that is no key of ours: Command with anything, and the lock,
+/// volume and modifier keys. The kitty protocol numbers the keys without a character 57358 to 57454.
+fn key_of(code: u32, mods: u8) -> Option<Key> {
+    if mods & terminal.MOD_SUPER != 0 { return .None }
+    let named = code
+    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 { named = KEY_F0 + 1 + code - terminal.KEY_F1 }
+    else if code >= 57399 && code < 57399 + KEYPAD.len().to_u32() { named = KEYPAD.byte((code - 57399).to_u64()).to_u32() }
+    else if code >= 57358 && code <= 57454 { return .None }
     for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours } }
     let m: u8 = 0
     // Shift is part of the character, except on keys that type none.
     if mods & terminal.MOD_SHIFT != 0 && named >= KEY_ESC { m |= SHIFT }
     if mods & terminal.MOD_ALT != 0 { m |= ALT }
     if mods & terminal.MOD_CTRL != 0 { m |= CTRL }
-    Key { code: named, mods: m }
+    .Some(Key { code: named, mods: m })
 }

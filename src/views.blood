@@ -10,7 +10,7 @@ pub fn Editor.view_at(e: Editor, id: u64) -> Option<u64> {
 }
 
 /// A scratch buffer nobody has typed in.
-priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
+priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && e.docs[d].term.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
 
 /// Show a document in the focused view.
 pub fn Editor.show(mut e: Editor, id: u64) {
@@ -28,15 +28,28 @@ pub fn Editor.show(mut e: Editor, id: u64) {
     if blank && !e.is_shown(old) { e.forget(old) }
 }
 
+/// Show a document in the focused view, or in a new one made for it.
+pub fn Editor.show_in(mut e: Editor, id: u64, how: Where) {
+    if how == Where.Here { e.show(id); return }
+    e.split(how == Where.Below)
+    e.show(id)
+    let v = e.focus
+    e.views[v].born = id
+}
+
 priv fn Editor.is_shown(e: Editor, id: u64) -> bool { e.views.any { v => v.doc == id } }
 
 pub fn Editor.tick(mut e: Editor) -> u64 { e.ticks += 1; e.ticks }
 
-/// Drop a document. Views on it go back to what they showed before.
+/// Drop a document, and end the program in it. Views made for that program close, the last one aside; others
+/// on the document go back to what they showed before.
 pub fn Editor.forget(mut e: Editor, id: u64) {
     let d = e.doc_at(id) ?? { return }
-    if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
+    let shell = !e.docs[d].term.is_empty()
+    if shell { for v in e.views.filter({ v => v.doc == id && v.born == id }).map({ v => v.id }) { if e.views.len() > 1 { e.close_view(v) } } }
+    e.dead_trees.append_copy(e.docs[d].syntax.trees())
     e.close_in_servers(d)
+    e.terms.retain { t => t.doc != id }
     take_at(mut e.docs, d)
     for v in 0..e.views.len() {
         let kept: Vec<Jump> = []
@@ -48,8 +61,18 @@ pub fn Editor.forget(mut e: Editor, id: u64) {
     let next = e.last_seen(0)
     let focus = e.focus
     for v in 0..e.views.len() {
-        if e.views[v].doc == id { e.focus = v; e.views[v].doc = next; let s = e.sel(); e.set_sel(s) }
+        // From a terminal, to where it was opened.
+        let n = e.views[v].jumps.len()
+        let back = if shell && n > 0 { e.views[v].jumps[n - 1].doc } else { next }
+        if e.views[v].doc != id { continue }
+        e.focus = v
+        e.views[v].doc = back
+        let s = e.sel()
+        e.set_sel(s)
+        if e.views[v].last is .Some(p) { if p.doc == back { e.scroll_to(v, p) } }
     }
+    // A view whose own document is gone belongs to what it shows now.
+    for v in 0..e.views.len() { if e.views[v].born == id { e.views[v].born = e.views[v].doc } }
     e.focus = focus
 }
 
@@ -72,17 +95,30 @@ pub fn Editor.split(mut e: Editor, down: bool) {
     let from = e.views[v].id
     let top = e.views[v].top
     e.panes.add(from, id, down)
-    e.views.push(View { id, doc, notes: (0, 0), jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
-    e.focus = e.views.len() - 1
+    e.views.push(View { id, doc, born: doc, notes: (0, 0), jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
+    let v = e.views.len() - 1
+    e.go_to_view(v)
     e.set_sel(sel)
 }
 
-/// Close a view. The last one closes the editor.
+/// Send keys to another view from now on.
+priv fn Editor.go_to_view(mut e: Editor, v: u64) { let was = e.focus; e.views[was].left_at = e.tick(); e.focus = v }
+
+/// The view that keys went to most recently, other than `but`.
+priv fn Editor.last_used(e: Editor, but: u64) -> u64 {
+    let best: u64 = 0
+    let when: u64 = 0
+    for v in e.views { if v.id != but && (best == 0 || v.left_at > when) { best = v.id; when = v.left_at } }
+    best
+}
+
+/// Close a view. The last one closes the editor. Leaving a terminal leads back to where the keys were before.
 pub fn Editor.close_view(mut e: Editor, id: u64) {
     if e.views.len() == 1 { e.quit = true; return }
     let places = e.places()
     let at = e.view_at(id) ?? { return }
     let next = e.views[e.focus].id
+    if next == id && e.doc_at(e.views[at].doc) is .Some(d) { if !e.docs[d].term.is_empty() { next = e.last_used(id) } }
     if next == id {
         for i in 0..places.len() { if places[i].0 == id { next = places[if i + 1 < places.len() { i + 1 } else { i - 1 }].0 } }
     }
@@ -102,17 +138,23 @@ pub fn Editor.places(e: Editor) -> Vec<(u64, Rect)> {
 
 priv fn step_view(mut e: Editor, side: Side, swap: bool) {
     let id = e.views[e.focus].id
-    let to = beside(e.places(), id, side) ?? { return }
+    // Of several, the one used last.
+    let near = beside(e.places(), id, side)
+    if near.is_empty() { return }
+    let to = near[0]
+    let when: u64 = 0
+    for v in e.views { if v.left_at > when && near.contains(v.id) { to = v.id; when = v.left_at } }
     if swap { e.panes.swap(id, to); return }
     if e.mode == Mode.Insert { normal_mode(mut e) }
-    e.focus = e.view_at(to) ?? e.focus
+    let v = e.view_at(to) ?? e.focus
+    e.go_to_view(v)
     e.mode = Mode.Normal
 }
 /// Move to a view by its index, leaving insert mode behind.
 pub fn Editor.focus_view(mut e: Editor, v: u64) {
     if v == e.focus { return }
     if e.mode == Mode.Insert { normal_mode(mut e) }
-    e.focus = v
+    e.go_to_view(v)
     e.mode = Mode.Normal
 }
 /// Go to the split on the left.
@@ -136,7 +178,7 @@ fn swap_view_right(mut e: Editor) { step_view(mut e, Side.Right, true) }
 fn rotate_view(mut e: Editor) {
     let places = e.places()
     let id = e.views[e.focus].id
-    for i in 0..places.len() { if places[i].0 == id { e.focus = e.view_at(places[(i + 1) % places.len()].0) ?? 0; return } }
+    for i in 0..places.len() { if places[i].0 == id { let v = e.view_at(places[(i + 1) % places.len()].0) ?? 0; e.go_to_view(v); return } }
 }
 /// Turn this row of splits into a column, or back.
 fn transpose_view(mut e: Editor) { let id = e.views[e.focus].id; e.panes.turn(id) }
@@ -145,11 +187,11 @@ fn hsplit(mut e: Editor) { e.split(true) }
 /// Split to the right.
 fn vsplit(mut e: Editor) { e.split(false) }
 /// Split below with a new scratch buffer.
-fn hsplit_new(mut e: Editor) { e.split(true); let d = e.add_doc(Text.from_str("\n")); e.show(d) }
+fn hsplit_new(mut e: Editor) { let d = e.add_doc(Text.from_str("\n")); e.show_in(d, Where.Below) }
 /// Split to the right with a new scratch buffer.
-fn vsplit_new(mut e: Editor) { e.split(false); let d = e.add_doc(Text.from_str("\n")); e.show(d) }
+fn vsplit_new(mut e: Editor) { let d = e.add_doc(Text.from_str("\n")); e.show_in(d, Where.Right) }
 /// Close this split.
-fn wclose(mut e: Editor) { let id = e.views[e.focus].id; e.jobs.push(Job.Leave { view: id, force: false }) }
+fn wclose(mut e: Editor) { let id = e.views[e.focus].id; e.jobs.push([Job.Leave { view: id, force: false }]) }
 /// Close every other split.
 fn wonly(mut e: Editor) {
     let keep = e.views[e.focus].id

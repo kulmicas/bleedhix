@@ -92,12 +92,15 @@ pub fn Sel.whole(s: Sel, t: Text) -> Sel { s.map { r => r.whole(t) } }
 
 /// Follow a change. One pass, so a thousand cursors stay cheap.
 pub fn Sel.moved(s: Sel, edits: [Edit]) -> Sel {
-    if edits.len() <= 4 { return s.map { r => Range { anchor: follow(edits, r.anchor), head: follow(edits, r.head) } } }
+    Sel.of(move ranges_moved(s.ranges, edits), s.primary)
+}
+/// Where sorted ranges end up after a change, each still in its place.
+pub fn ranges_moved(ranges: [Range], edits: [Edit]) -> Vec<Range> {
     let i: u64 = 0
     let grown: u64 = 0
     let shrunk: u64 = 0
-    let out = Vec.with_capacity<Range>(s.ranges.len())
-    for r in s.ranges {
+    let out = Vec.with_capacity<Range>(ranges.len())
+    for r in ranges {
         while i < edits.len() && edits[i].from <= r.from() && edits[i].to <= r.from() {
             grown += edits[i].text.len()
             shrunk += edits[i].to - edits[i].from
@@ -108,5 +111,5 @@ pub fn Sel.moved(s: Sel, edits: [Edit]) -> Sel {
             anchor: follow_by(rest, r.anchor, grown, shrunk), head: follow_by(rest, r.head, grown, shrunk)
         })
     }
-    Sel.of(move out, s.primary)
+    out
 }

@@ -24,6 +24,7 @@ test "every grammar and query file loads" {
         for i in 0..l.all.len() {
             for q in 0..3 {
                 let src = query_source(l.all[i].name, QUERY_FILES[q])
+                if !src.is_empty() && !Ts.query_foreseen(Ts.language(std.bytes.of_str(l.all[i].grammar)), std.bytes.of_str(src)) { bad.push("run tools/query_facts.py for ${l.all[i].name} ${QUERY_FILES[q]}") }
                 if s.ready(l, i, q) == src.is_empty() { bad.push("${l.all[i].name} ${QUERY_FILES[q]}") }
             }
             // A query that inherits says little itself, so count.
@@ -103,5 +104,41 @@ test "random edits: undo restores the bytes, and the kept tree is what a fresh p
         }
         std.sys.Stdio.eprintln("whole texts reached by editing: $good; broken ones: $broken, of which $apart parse differently from nothing")
         assert std.text.join(bad, "\n") == ""
+    }
+}
+
+/// Layers kept through edits must look like ones parsed from nothing.
+test "random edits: kept layers give the colours of fresh ones" {
+    provide { std.sys.Host, Ts } {
+        let bad: Vec<str> = []
+        let layers: u64 = 0
+        for s in [("rust", "tests/syntax/a.rs"), ("html", "tests/syntax/a.html"), ("markdown", "tests/syntax/a.md"), ("markdown", "tests/hx2/README.md"), ("javascript", "tests/syntax/a.js"), ("c", "tests/syntax/a.cpp")] {
+            let e = showing(s.0, std.sys.Fs.read_text(s.1)?)
+            let d = e.here()
+            assert e.load_theme("aura-dark")
+            let r: u64 = 5
+            for n in 0..150 {
+                let len = e.docs[d].text.len()
+                let from = e.docs[d].text.next(pick(mut r, len))
+                let to = if pick(mut r, 3) == 0 { e.docs[d].text.next(from) } else { from }
+                let typed = ["", "x", "(", "\"", "\n", " ", "}", "`", "<b>", "é"][pick(mut r, 10)]
+                e.change([Edit { from, to, text: std.bytes.of_str(typed) }], .None)
+                assert e.parse_doc(d, 0)
+                // Half the time something else is in view, so that layers wait and move unseen.
+                let end = e.docs[d].text.len().to_u32()
+                let seen = if n % 4 == 1 { Bit { from: 0, to: end / 2 } } else { Bit { from: 0, to: end } }
+                e.colour(0, [seen])
+                layers += e.docs[d].syntax.layers.len()
+                let kept = e.views[0].paint.clone()
+                let mine = std.mem.take(mut e.docs[d].syntax.layers)
+                e.views[0].painted = .None
+                e.colour(0, [seen])
+                if kept != e.views[0].paint { bad.push("${s.1} edit $n") }
+                for k in std.mem.take(mut e.docs[d].syntax.layers) { if k.tree != 0 { Ts.delete(k.tree) } }
+                e.docs[d].syntax.layers = move mine
+            }
+        }
+        assert std.text.join(bad, "\n") == ""
+        assert layers > 1000
     }
 }

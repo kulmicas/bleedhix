@@ -1,0 +1,134 @@
+namespace bx
+
+/// An editor that shows a terminal's text, with a file's behind it.
+priv fn browsing(said: str) -> Editor needs { Ts } {
+    let e = Editor.new()
+    e.docs[0].path = "/file"
+    e.open_terminal("", Where.Here)
+    e.terms[0].vt.feed(std.bytes.of_str(said))
+    e.term_key(0, Press.of(Key { code: '\\', mods: CTRL }))
+    e
+}
+priv fn keys_in(keys: str) -> Vec<Key> { parse_keys(keys) catch { BadKey { .. } => [] } }
+priv fn shown(e: Editor) -> str { std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) }
+
+test "no command changes a terminal's text" {
+    provide { Ts, std.sys.Host } {
+        assert keys_in("(a<ret>").len() == 3 && keys_in("%s\\w+<ret>").len() == 6
+        let said = "one (two) \"three\"\n1 4\nfive\n"
+        for keys in ["", "%", "x", "v", "%s\\w+<ret>", "ge"] {
+            for i in 0..COMMANDS.len() + TYPED.len() {
+                let e = browsing("one (two) \"three\"\r\n1 4\r\nfive")
+                assert shown(e) == said
+                e.regs.insert('"', [[65, 66]])
+                e.regs.insert('+', [[65, 66]])
+                for k in keys_in(keys) { e.press(k) }
+                let name = if i < COMMANDS.len() { COMMANDS[i].0 } else { TYPED[i - COMMANDS.len()].0 }
+                if i < COMMANDS.len() { run_command(mut e, i.to_u32()) } else { run_typed(mut e, (i - COMMANDS.len()).to_u32(), Args { words: ["3"], force: false }) }
+                // What it waits for, and what would be typed.
+                for k in keys_in("(a<ret>") { if e.typing_into().is_none() { e.press(k) } }
+                for x in e.docs { if !x.term.is_empty() && x.text.len() > 1 {
+                    if std.sys.decode_utf8_lossy(x.text.bytes.view_of().to_vec()) != said { std.sys.Stdio.eprintln("$name after $keys changed it") }
+                    assert std.sys.decode_utf8_lossy(x.text.bytes.view_of().to_vec()) == said
+                    assert !x.is_changed() && x.path.is_empty()
+                } }
+            }
+        }
+    }
+}
+
+test "a terminal's text comes into its document" {
+    provide { Ts } {
+        let e = browsing("a\r\nb\r\n$ ")
+        assert shown(e) == "a\nb\n$\n"
+        assert e.mode == Mode.Normal && e.typing_into().is_none()
+        assert e.text().line_of(e.sel().lead().cursor(e.text())) == 2
+        // More of it later leaves the place in it alone.
+        let _ = e.type_again()
+        assert e.typing_into() == .Some(0)
+        e.terms[0].vt.feed(std.bytes.of_str("c\r\nd"))
+        e.term_key(0, Press.of(Key { code: '\\', mods: CTRL }))
+        assert shown(e) == "a\nb\n$ c\nd\n"
+        // Neither counts as a change to go back to.
+        assert e.docs[1].changed_at == 0 && e.docs[1].history.revs.len() < 2
+    }
+}
+
+test "a terminal that closes gives its view back" {
+    provide { Ts } {
+        let e = browsing("x")
+        let _ = e.type_again()
+        let doc = e.docs[1].id
+        e.end_terminal(doc, true, "done")
+        assert e.docs.len() == 1 && e.terms.is_empty() && e.docs[e.here()].path == "/file"
+        // Not while its text is being read.
+        let r = browsing("x")
+        let doc = r.docs[1].id
+        r.end_terminal(doc, true, "done")
+        assert r.docs.len() == 2 && r.terms.is_empty() && shown(r) == "x\n"
+        assert r.type_again() && r.typing_into().is_none() && r.failed
+    }
+}
+
+/// All that has to be as it was: the panes and their sizes, the focus, and each view's text, selections and scroll.
+priv fn drawn(mut e: Editor) -> str {
+    for v in 0..e.views.len() { e.follow_cursor(v) }
+    e.fit_terminals()
+    let out = "keys in ${e.views[e.focus].id}, ${e.docs.len()} documents"
+    for p in e.places() {
+        let v = e.view_at(p.0) ?? { continue }
+        let r = p.1
+        out.push("\n${p.0} at ${r.x},${r.y} ${r.w}x${r.h}: ${e.views[v].doc} from ${e.views[v].top}+${e.views[v].top_row},${e.views[v].left}")
+        for x in e.sel_of(v).ranges { out.push(" ${x.anchor}-${x.head}") }
+    }
+    out
+}
+
+test "opening and ending terminals puts everything back" {
+    provide { Ts, std.sys.Host } {
+        let long = ""
+        for i in 0..300 { long.push("line $i${std.text.repeat(" and more words", i % 13)}\n") }
+        for seed in 0..150 {
+            let r: u64 = seed * 7919 + 1
+            let e = Editor.new()
+            e.opts.soft_wrap = seed % 3 != 0
+            let a = e.add_doc(Text.from_str(long))
+            let b = e.add_doc(Text.from_str(long))
+            for d in 0..e.docs.len() { e.docs[d].path = "/file$d" }
+            e.show(a)
+            for step in 0..12 {
+                r = (r * 1103515245 + 12345) % 2147483648
+                let n = r / 65536
+                match n % 9 {
+                    0 => if e.views.len() < 6 { e.split(false) }
+                    1 => if e.views.len() < 6 { e.split(true) }
+                    2 => if e.views.len() > 1 { let id = e.views[n / 9 % e.views.len()].id; e.close_view(id) }
+                    3 => { let v = n / 9 % e.views.len(); e.focus_view(v) }
+                    4 => e.show(if n / 9 % 2 == 0 { a } else { b })
+                    5 => e.area = Rect { x: 0, y: 0, w: 4 + n / 9 % 150, h: 1 + n / 900 % 50 }
+                    6 => { let id = e.views[e.focus].id; e.panes.turn(id) }
+                    _ => { let at = n * 37 % long.len(); e.set_sel(Sel.one(Range { anchor: at, head: std.num.min(at + n % 40, long.len()) })) }
+                }
+                let was = drawn(mut e)
+                // One terminal, or one opened from another that then ends first or last.
+                let opened: Vec<u64> = []
+                for k in 0..1 + n / 7 % 3 {
+                    e.open_terminal("", match (n / 11 + k) % 5 { 0 | 1 => Where.Right, 2 | 3 => Where.Below, _ => Where.Here })
+                    opened.push(e.views[e.focus].doc)
+                    if e.typing_into() is .Some(i) { e.terms[i].vt.feed(std.bytes.of_str("some\r\noutput")) }
+                    let _ = drawn(mut e)
+                }
+                while !opened.is_empty() {
+                    let k = if n / 13 % 2 == 0 { opened.len() - 1 } else { 0 }
+                    let doc = opened[k]
+                    take_at(mut opened, k)
+                    e.end_terminal(doc, true, "done")
+                    let _ = drawn(mut e)
+                }
+                let now = drawn(mut e)
+                if now != was { std.sys.Stdio.eprintln("seed $seed, step $step, n $n\nwas $was\nnow $now") }
+                assert now == was
+            }
+        }
+    }
+}

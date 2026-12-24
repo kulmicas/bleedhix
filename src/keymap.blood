@@ -172,6 +172,8 @@ ns g,n goto_next_buffer
 ns g,p goto_previous_buffer
 ns g,a goto_last_accessed_file
 ns g,m goto_last_modified_file
+ns space,t|space,x,t hterminal
+ns space,v|space,x,v vterminal
 ns space,? command_palette
 ns space,f file_picker
 ns space,F file_picker_in_current_directory

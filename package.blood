@@ -8,6 +8,7 @@ Package {
                 "src/c/sys.c",
                 "src/c/assets.c",
                 "src/c/syntax.c",
+                "src/c/query_facts.c",
                 "vendor/tree-sitter/src/lib.c",
                 "vendor/grammars/bash/parser.c",
                 "vendor/grammars/bash/scanner.c",
@@ -45,5 +46,5 @@ Package {
             ],
             c_flags: ["-O2"], include_dirs: ["runtime", "vendor/tree-sitter/include", "vendor/tree-sitter/src"], lib_dirs: [], libs: [] }
     }
-    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }]
+    deps: [Dep { name: "regex", source: .Blood }, Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }, Dep { name: "toml", source: .Blood }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "walk", source: .Blood, caps: [.Env, .Fs], allow_ffi: true }, Dep { name: "vt", source: .Blood, caps: [.Env] }, Dep { name: "pty", source: .Blood, allow_ffi: true }]
 }

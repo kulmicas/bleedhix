@@ -127,7 +127,7 @@ pub fn Editor.language_of(e: Editor, path: str, t: Text) -> str {
 /// Set what language a document is in, with all that follows from it.
 pub fn Editor.set_language(mut e: Editor, d: u64, name: str) {
     e.docs[d].lang = name.clone()
-    if e.docs[d].syntax.tree != 0 { e.dead_trees.push(e.docs[d].syntax.tree) }
+    e.dead_trees.append_copy(e.docs[d].syntax.trees())
     e.docs[d].syntax = Syntax {}
     e.docs[d].formatter = []
     e.docs[d].tab_width = 4

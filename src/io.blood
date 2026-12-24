@@ -1,7 +1,8 @@
 namespace bx
 
-/// Programs running for the job at the front of the queue.
-pub struct Io { pub kids: Vec<Child> = [], pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
+/// Programs running for the job at the front of the queue, and what first went wrong since the queue was
+/// empty: later chains must not hide it.
+pub struct Io { pub kids: Vec<Child> = [], pub trouble: str = "", pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
 /// until they finish, and keys wait behind it.
@@ -15,16 +16,27 @@ pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, Ts } {
         let good = io.run_job(mut e)
         if good is .Some(ok) {
             io.kids = []
-            if ok { take_at(mut e.jobs, 0) } else { e.jobs = [] }
+            if ok { take_at(mut e.jobs[0], 0) } else if e.failed && io.trouble.is_empty() { io.trouble = e.status.clone() }
+            if !ok { e.drop_steps() }
+            if !ok || e.jobs[0].is_empty() { take_at(mut e.jobs, 0) }
         } else if io.kids.is_empty() { return }
     }
+    if !io.trouble.is_empty() { e.fail(std.mem.take(mut io.trouble)) }
 }
 
-/// Stop what the front job is running, and drop the jobs behind it.
-pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
+priv fn Io.stop_kids(mut io: Io) needs { Sys } {
     for i in 0..io.kids.len() { io.kids[i].stop() }
     io.kids = []
+}
+/// Stop what the front job is running, and drop every job.
+pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
+    io.stop_kids()
+    io.trouble = ""
     e.jobs = []
+    e.drop_steps()
+    // An answer that still comes must not change the text.
+    let id = e.format_question
+    e.questions.retain { q => q.id != id }
     e.format_question = 0
     e.fail("cancelled")
 }
@@ -47,7 +59,7 @@ priv fn Io.failed(io: Io, mut e: Editor, i: u64) -> bool {
 /// Start or finish the front job: whether it went well, or nothing while its programs run.
 priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs, Sys, Ts } {
     let ran = !io.kids.is_empty()
-    let job = e.jobs[0].clone()
+    let job = e.jobs[0][0].clone()
     match job {
         .Config => { e.load_config(); if e.status.is_empty() { e.say("Config read again") } }
         .Theme { name } => { if !e.load_theme(name) { e.fail("cannot use the theme $name"); return .Some(false) } }
@@ -55,8 +67,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
         .Show { path, doc, how, from, to } => {
             if path.is_empty() {
                 if e.doc_at(doc).is_none() { e.fail("that buffer is closed"); return .Some(false) }
-                if how != Where.Here { e.split(how == Where.Below) }
-                e.show(doc)
+                e.show_in(doc, how)
             } else if !e.open_file(path, how, 0, 0) { return .Some(false) }
             let end = e.text().len()
             e.set_sel(Sel.one(Range { anchor: std.num.min(from, end), head: std.num.min(to, end) }))
@@ -90,7 +101,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             for i in ends { if names.is_empty() || names.contains(e.servers[i].name) { e.stop_server(i) } }
             // Documents choose their servers anew.
             if again {
-                e.servers.retain { s => !s.died }
+                e.servers.retain { s => !s.is_gone() }
                 for d in 0..e.docs.len() { if e.servers_of(d).len() < e.docs[d].served.len() { e.docs[d].served_as = "" } }
             }
         }
@@ -106,24 +117,26 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             e.choose(move p, "")
         }
         .EditFile { path, edits, utf16 } => {
-            let v = e.focus
-            let (doc, sel) = (e.views[v].doc, e.sel())
             let list = std.json.Value.parse(edits) catch { std.json.Bad { .. } => return .Some(false) }
-            // Opened and left unsaved, so that it can be looked over and undone.
-            if !e.open_file(path, Where.Here, 0, 0) { return .Some(false) }
-            let d = e.here()
+            // Left unsaved, so that it can be looked over and undone.
+            let d = e.load_file(path) ?? { return .Some(false) }
             let made = edits_in(e.docs[d].text, list, utf16)
-            e.change_doc(d, made)
+            let _ = e.change_doc(d, made)
             e.checkpoint_doc(d)
-            if e.doc_at(doc).is_some() && e.docs[d].id != doc { e.show(doc); e.set_sel(sel) }
         }
-        .FileOp { op, path, to } => {
+        .FileOp { op, path, to, taken } => {
             let done = try {
                 match op {
                     "create" => if !is_there(path) { std.sys.Fs.write(path, [])? }
                     "rename" => {
+                        // The same file under both names is a change of case, on a disk that ignores case.
+                        if taken != Taken.Replace && is_there(to) && stamp_of(to) != stamp_of(path) {
+                            if taken == Taken.Skip { return .Some(true) }
+                            e.fail("not renamed: $to already exists")
+                            return .Some(false)
+                        }
                         std.sys.Fs.rename(path, to)?
-                        for d in 0..e.docs.len() { if e.docs[d].path == path { e.close_in_servers(d); e.docs[d].path = to.clone(); e.docs[d].served_as = "" } }
+                        for d in 0..e.docs.len() { if e.docs[d].path == path { e.set_path(d, to) } }
                     }
                     _ => e.fail("$path was not deleted; the language server asked for that")
                 }
@@ -182,7 +195,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             if !ran {
                 for r in s.ranges {
                     let input: Vec<u8> = if how == Pipe.Before || how == Pipe.After { [] } else { e.text().bytes.view_range(r.from(), r.to()).to_vec() }
-                    if !io.start(e, cmd, move input, false) { io.cancel(mut e); e.fail("cannot start the shell"); return .Some(false) }
+                    if !io.start(e, cmd, move input, false) { io.stop_kids(); e.fail("cannot start the shell"); return .Some(false) }
                 }
                 return .None
             }
@@ -262,6 +275,7 @@ const PASTE: str = "if command -v pbpaste >/dev/null; then exec pbpaste; elif [ 
 
 pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool needs { std.sys.Fs, Sys } {
     let d = e.doc_at(id) ?? { return true }
+    if !e.docs[d].term.is_empty() { e.fail("a terminal has no file to move"); return false }
     let from = e.docs[d].path.clone()
     let to = e.full_path(path)
     if Sys.facts(std.bytes.of_str(to)) >= 0 {
@@ -273,8 +287,7 @@ pub fn Editor.move_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     if !from.is_empty() && Sys.facts(std.bytes.of_str(from)) >= 0 {
         std.sys.Fs.rename(from, to) catch { std.sys.IoError { kind, .. } => { e.fail("cannot move $from: ${io_message(kind)}"); return false } }
     }
-    e.docs[d].path = to.clone()
-    e.docs[d].stamp = stamp_of(to)
+    e.set_path(d, to)
     let lang = e.language_of(to, e.docs[d].text)
     e.set_language(d, lang)
     true

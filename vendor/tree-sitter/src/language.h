@@ -21,13 +21,8 @@ typedef struct {
 
 typedef struct {
   const TSLanguage *language;
-  const uint16_t *data;
-  const uint16_t *group_end;
   TSStateId state;
   uint16_t table_value;
-  uint16_t section_index;
-  uint16_t group_count;
-  bool is_small_state;
 
   const TSParseAction *actions;
   TSSymbol symbol;
@@ -67,29 +62,47 @@ static inline bool ts_language_has_reduce_action(
 //
 // For non-terminal symbols, the table value represents a successor state.
 // For terminal symbols, it represents an index in the actions table.
-// For 'large' parse states, this is a direct lookup. For 'small' parse
-// states, this requires searching through the symbol groups to find
-// the given symbol.
+//
+// Bleedhix: the tables are not as tree-sitter writes them, but packed by tools/pack_tables.py, in the
+// same fields. `parse_table` says which column a symbol has. `small_parse_table` holds a row for each
+// state, which names a piece for each 32 columns; then the pieces, which name 8 blocks each; then the
+// blocks of 4 values. `small_parse_table_map` has the length of a row, and where pieces and blocks begin.
+// Piece 0 and block 0 are empty.
 static inline uint16_t ts_language_lookup(
   const TSLanguage *self,
   TSStateId state,
   TSSymbol symbol
 ) {
-  if (state >= self->large_state_count) {
-    uint32_t index = self->small_parse_table_map[state - self->large_state_count];
-    const uint16_t *data = &self->small_parse_table[index];
-    uint16_t group_count = *(data++);
-    for (unsigned i = 0; i < group_count; i++) {
-      uint16_t section_value = *(data++);
-      uint16_t symbol_count = *(data++);
-      for (unsigned j = 0; j < symbol_count; j++) {
-        if (*(data++) == symbol) return section_value;
-      }
-    }
-    return 0;
-  } else {
-    return self->parse_table[state * self->symbol_count + symbol];
+  const uint16_t *table = self->small_parse_table;
+  const uint32_t *shape = self->small_parse_table_map;
+  unsigned column = self->parse_table[symbol];
+  unsigned piece = table[state * shape[0] + (column >> 5)];
+  unsigned block = table[shape[1] + piece * 8 + (column >> 2 & 7)];
+  return table[shape[2] + block * 4 + (column & 3)];
+}
+
+// Bleedhix: what `ts_language_lookup` gives for every token in one state, written to `room`, which has
+// `ts_language_row_room` places.
+static inline uint32_t ts_language_row_room(const TSLanguage *self) {
+  return self->token_count + self->small_parse_table_map[0] * 32;
+}
+static inline const uint16_t *ts_language_token_row(
+  const TSLanguage *self,
+  TSStateId state,
+  uint16_t *room
+) {
+  const uint16_t *table = self->small_parse_table;
+  const uint32_t *shape = self->small_parse_table_map;
+  const uint16_t *row = &table[state * shape[0]];
+  // By column first, then by symbol.
+  uint16_t *values = room + self->token_count, *to = values;
+  for (uint32_t i = 0; i < shape[0]; i++, to += 32) {
+    if (!row[i]) { memset(to, 0, 32 * sizeof *to); continue; }
+    const uint16_t *piece = &table[shape[1] + row[i] * 8];
+    for (unsigned j = 0; j < 8; j++) memcpy(to + j * 4, &table[shape[2] + piece[j] * 4], 4 * sizeof *to);
   }
+  for (uint32_t i = 0; i < self->token_count; i++) room[i] = values[self->parse_table[i]];
+  return room;
 }
 
 static inline bool ts_language_has_actions(
@@ -97,71 +110,29 @@ static inline bool ts_language_has_actions(
   TSStateId state,
   TSSymbol symbol
 ) {
-  return ts_language_lookup(self, state, symbol) != 0;
+  // Bleedhix: an error node can be asked about here, and has no column.
+  return symbol < self->symbol_count && ts_language_lookup(self, state, symbol) != 0;
 }
 
 // Iterate over all of the symbols that are valid in the given state.
-//
-// For 'large' parse states, this just requires iterating through
-// all possible symbols and checking the parse table for each one.
-// For 'small' parse states, this exploits the structure of the
-// table to only visit the valid symbols.
 static inline LookaheadIterator ts_language_lookaheads(
   const TSLanguage *self,
   TSStateId state
 ) {
-  bool is_small_state = state >= self->large_state_count;
-  const uint16_t *data;
-  const uint16_t *group_end = NULL;
-  uint16_t group_count = 0;
-  if (is_small_state) {
-    uint32_t index = self->small_parse_table_map[state - self->large_state_count];
-    data = &self->small_parse_table[index];
-    group_end = data + 1;
-    group_count = *data;
-  } else {
-    data = &self->parse_table[state * self->symbol_count] - 1;
-  }
   return (LookaheadIterator) {
     .language = self,
-    .data = data,
-    .group_end = group_end,
-    .group_count = group_count,
-    .is_small_state = is_small_state,
+    .state = state,
     .symbol = UINT16_MAX,
     .next_state = 0,
   };
 }
 
 static inline bool ts_lookahead_iterator__next(LookaheadIterator *self) {
-  // For small parse states, valid symbols are listed explicitly,
-  // grouped by their value. There's no need to look up the actions
-  // again until moving to the next group.
-  if (self->is_small_state) {
-    self->data++;
-    if (self->data == self->group_end) {
-      if (self->group_count == 0) return false;
-      self->group_count--;
-      self->table_value = *(self->data++);
-      unsigned symbol_count = *(self->data++);
-      self->group_end = self->data + symbol_count;
-      self->symbol = *self->data;
-    } else {
-      self->symbol = *self->data;
-      return true;
-    }
-  }
-
-  // For large parse states, iterate through every symbol until one
-  // is found that has valid actions.
-  else {
-    do {
-      self->data++;
-      self->symbol++;
-      if (self->symbol >= self->language->symbol_count) return false;
-      self->table_value = *self->data;
-    } while (!self->table_value);
-  }
+  do {
+    self->symbol++;
+    if (self->symbol >= self->language->symbol_count) return false;
+    self->table_value = ts_language_lookup(self->language, self->state, self->symbol);
+  } while (!self->table_value);
 
   // Depending on if the symbols is terminal or non-terminal, the table value either
   // represents a list of actions or a successor state.

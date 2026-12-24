@@ -3,6 +3,7 @@
 A modal terminal editor written in Blood, with Helix-style keys. macOS and Linux.
 
 ```sh
+blood pkg fetch
 blood build -o build/bx
 build/bx file.rs
 ```

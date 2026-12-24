@@ -21,6 +21,11 @@ static void own(int fd, int nonblock) {
   fcntl(fd, F_SETFD, FD_CLOEXEC);
   if (nonblock) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
 }
+// Reads and writes on a terminal's other end return at once, and children do not get it.
+void bx_calm(int fd) { own(fd, 1); }
+// The process group in front in the terminal whose other end is `fd`, or 0.
+int bx_front(int fd) { int g = tcgetpgrp(fd); return g > 1 ? g : 0; }
+int bx_runs(int group) { return group > 1 && kill(-group, 0) == 0; }
 // Starts a child whose ends are non-blocking pipes we can poll. `args` is each argument followed
 // by a NUL. stderr joins stdout when `merge`. The child leads its own process group so the whole
 // job can be stopped.
