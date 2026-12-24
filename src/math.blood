@@ -1,0 +1,251 @@
+namespace bx
+
+/// A formula shown as a picture: the text from `from` to `to`, dollars and all, takes `cols` cells.
+@derive(Copy, Eq)
+pub struct Fold {
+    pub from: u64
+    pub to: u64
+    pub cols: u64
+    /// Rows it takes above and below its own.
+    pub above: u64 = 0
+    pub below: u64 = 0
+    /// Whether it has whole lines to itself. Then all its rows count as `below`.
+    pub block: bool = false
+    /// How many dollars it starts and ends with.
+    pub marks: u64 = 1
+    /// The cells it was made to fit in, or 0 if it does anyway.
+    pub room: u32 = 0
+}
+
+/// What one line shows of a block: `rows` rows, with `first` of the block's above them.
+@derive(Copy, Eq)
+pub struct Part { pub fold: Fold, pub first: u64, pub rows: u64, pub total: u64 }
+
+/// Cells between a block and where its dollars start.
+pub const BLOCK_INDENT: u64 = 4
+
+/// The part of block `f` that `line` shows. Every line of the source keeps a row; if the picture needs more,
+/// the line in the middle gets them.
+pub fn Fold.part(f: Fold, t: Text, line: u64) -> Part {
+    let first = t.line_of(f.from)
+    let lines = t.line_of(f.to) - first + 1
+    let total = std.num.max(lines, f.below + 1)
+    let i = line - first
+    let more = total - lines
+    Part { fold: f, first: i + if i > lines / 2 { more } else { 0 }, rows: 1 + if i == lines / 2 { more } else { 0 }, total }
+}
+/// The row of the picture that row `i` of this line shows.
+pub fn Part.row(p: Part, i: u64) -> Option<u32> {
+    let rows = p.fold.below + 1
+    let top = (p.total - rows) / 2
+    let y = p.first + i
+    if y >= top && y < top + rows { .Some((y - top).to_u32()) } else { .None }
+}
+
+/// A fold on screen, and its picture's number in the terminal.
+@derive(Copy)
+pub struct Picture { pub fold: Fold, pub id: u32 }
+
+/// The pictures of one document, and what they were made for.
+pub struct Sheet { pub doc: u64, pub shelf: tex.Shelf, pub version: u64, pub ink: (u32, u32), pub cell: tex.Cell, pub room: u64 }
+
+/// What it takes to show formulas. Without the setting, or without math on screen, none of it is used.
+pub struct Maths {
+    /// When the terminal was asked whether it shows pictures, or 0, and whether it said yes.
+    pub asked_ns: u64 = 0
+    pub able: bool = false
+    /// Whether the user was told why there are none.
+    pub told: bool = false
+    /// The size of the terminal's cells in pixels, if it says.
+    pub cell: Option<tex.Cell> = .None
+    pub font: Vec<tex.Font> = []
+    pub looked: bool = false
+    pub sheets: Vec<Sheet> = []
+    /// What the terminal has to be sent before the next frame.
+    pub wire: std.bytes.Bytes
+    /// Where the next sheet's picture numbers start. They are colors too, so there are 24 bits of them.
+    pub next: u32 = 1
+}
+
+/// A little bolder than the font is, to match the terminal's.
+const WEIGHT: f32 = 0.02
+/// Larger texts, and formulas after so many, stay as they are written.
+const LARGEST_PAGE: u64 = 1_000_000
+const MOST_FOLDS: u64 = 1000
+/// Room between the numbers of two sheets.
+const SHEET_IDS: u32 = 0x10_0000
+
+/// Take the size of a cell from the terminal's size. It may not know its size in pixels.
+pub fn Maths.fit(mut m: Maths, size: terminal.Winsize) {
+    m.cell = if size.ws_col == 0 || size.ws_row == 0 || size.ws_xpixel < size.ws_col || size.ws_ypixel < size.ws_row { .None }
+        else { .Some(tex.Cell.guess(size.ws_xpixel.to_u32() / size.ws_col.to_u32(), size.ws_ypixel.to_u32() / size.ws_row.to_u32())) }
+}
+
+/// Have the terminal forget every picture. Those still needed are sent again.
+pub fn Maths.forget(mut m: Maths) { for i in 0..m.sheets.len() { m.sheets[i].shelf.clear(mut m.wire) } }
+
+/// End a frame: pictures long out of sight go.
+pub fn Maths.sweep(mut m: Maths) { for i in 0..m.sheets.len() { m.sheets[i].shelf.sweep(mut m.wire) } }
+
+priv fn Maths.load_font(mut m: Maths) needs { std.sys.Fs } {
+    if m.looked { return }
+    m.looked = true
+    for path in tex.FONT_PATHS {
+        if !is_there(path) { continue }
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
+        let f = tex.Font.open(move bytes) catch { _ => continue }
+        f.set_weight(WEIGHT)
+        m.font.push(move f)
+        return
+    }
+}
+
+priv fn packed(c: terminal.Color, or: u32) -> u32 {
+    if c is .Rgb { r, g, b } { r.to_u32() << 16 | g.to_u32() << 8 | b.to_u32() } else { or }
+}
+
+/// How to draw a formula: in a line, up against what is joined to its end.
+priv fn Sheet.ask(s: Sheet, text: [u8], f: Fold) -> tex.Ask {
+    if f.block { return tex.Ask { display: true, em: s.cell.em(), cell: s.cell, text: s.ink.0, faint: s.ink.1, cols: f.room } }
+    let end = f.to
+    let joined = end < text.len() && !is_blank(text[end]) && text[end] != '\n' && text[end] != '\r'
+    tex.Ask { display: false, em: s.cell.em(), cell: s.cell, text: s.ink.0, faint: s.ink.1, lean: if joined { 1.0 } else { 0.5 } }
+}
+
+priv fn Doc.may_fold(d: Doc) -> bool { d.lang == "markdown" && d.text.len() <= LARGEST_PAGE }
+/// Whether there is a use for pictures.
+pub fn Editor.wants_math(e: Editor) -> bool { e.opts.math && e.views.any { v => if e.doc_at(v.doc) is .Some(d) { e.docs[d].may_fold() } else { false } } }
+
+/// Find the formulas in what is shown and how many cells each takes. Before every frame.
+pub fn Editor.prepare_math(mut e: Editor) needs { std.sys.Fs } {
+    let cell = if e.opts.math && e.maths.able { e.maths.cell } else { Option<tex.Cell>.None }
+    let i: u64 = 0
+    while i < e.maths.sheets.len() {
+        if cell.is_some() { if e.doc_at(e.maths.sheets[i].doc) is .Some(d) { if e.docs[d].may_fold() { i += 1; continue } } }
+        e.maths.sheets[i].shelf.clear(mut e.maths.wire)
+        take_at(mut e.maths.sheets, i)
+    }
+    let size = cell ?? {
+        for d in 0..e.docs.len() { e.docs[d].folds = [] }
+        if !e.maths.told && e.maths.asked_ns > 0 && e.wants_math() && e.now_ns > e.maths.asked_ns + 1_000_000_000 {
+            e.maths.told = true
+            e.fail(if e.maths.able { "math: the terminal does not say how large its cells are" } else { "math: this terminal shows no pictures" })
+        }
+        return
+    }
+    let text = (e.syntaxes.theme.look("ui.text")).over((e.syntaxes.theme.look("ui.background")).over(terminal.default_style()))
+    let faint = (e.syntaxes.theme.look("comment")).over(text)
+    let ink = (packed(text.fg, 0xBFBDB6), packed(faint.fg, 0x808080))
+    for v in 0..e.views.len() { if e.doc_at(e.views[v].doc) is .Some(d) { e.fold_math(d, ink, size) } }
+}
+
+priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell) needs { std.sys.Fs } {
+    if !e.docs[d].may_fold() { e.docs[d].folds = []; return }
+    let id = e.docs[d].id
+    let k = e.maths.sheets.len()
+    for i in 0..k { if e.maths.sheets[i].doc == id { k = i } }
+    let version = e.docs[d].version
+    // Blocks fit the narrowest view of the text.
+    let room = std.u64.MAX
+    for v in 0..e.views.len() { if e.views[v].doc == id { room = std.num.min(room, std.num.max(e.text_area(v, e.rect_of(v)).w, 2) - 1) } }
+    if k < e.maths.sheets.len() {
+        let s = e.maths.sheets[k].version == version && e.maths.sheets[k].ink == ink && e.maths.sheets[k].cell == cell && e.maths.sheets[k].room == room
+        if s { return }
+    } else {
+        // No font is read for a text without math.
+        if tex.find_math(e.docs[d].text.bytes.view_of(), 0).is_none() { e.docs[d].folds = []; return }
+        e.maths.load_font()
+        if e.maths.font.is_empty() {
+            if !e.maths.told { e.maths.told = true; e.fail("math: no font for math was found") }
+            return
+        }
+        e.maths.sheets.push(Sheet { doc: id, shelf: tex.Shelf.new(e.maths.next), version, ink, cell, room })
+        e.maths.next = (e.maths.next + SHEET_IDS) % tex.MAX_ID
+    }
+    e.maths.sheets[k].version = version
+    e.maths.sheets[k].ink = ink
+    e.maths.sheets[k].cell = cell
+    e.maths.sheets[k].room = room
+    let text = e.docs[d].text.bytes.view_of()
+    e.maths.sheets[k].shelf.set_macros(tex.Macros.read_page(text), mut e.maths.wire)
+    let folds: Vec<Fold> = []
+    let at: u64 = 0
+    while folds.len() < MOST_FOLDS {
+        let x = tex.find_math(text, at) ?? { break }
+        at = x.end
+        let t = e.docs[d].text
+        let line = t.line_of(x.at)
+        let block = x.display && text_start(t, line) == x.at && only_blanks(text, x.end, t.line_end(t.line_of(x.end)))
+        if !block && std.bytes.find_byte(text, x.at, x.end, '\n') < x.end { continue }
+        let f = Fold { from: x.at, to: x.end, cols: 0, block, marks: x.from - x.at }
+        let p = e.maths.sheets[k].shelf.measure(mut e.maths.font[0], text[x.from..x.to], e.maths.sheets[k].ask(text, f))
+        let taken = if block { column_of(t, x.at, e.docs[d].tab_width) + BLOCK_INDENT } else { 0 }
+        if block && taken + p.cols.to_u64() > room && room > taken {
+            f.room = (room - taken).to_u32()
+            p = e.maths.sheets[k].shelf.measure(mut e.maths.font[0], text[x.from..x.to], e.maths.sheets[k].ask(text, f))
+        }
+        // What is wrong is shown as it is written.
+        if p.wrong || p.cols == 0 { continue }
+        f.cols = p.cols.to_u64()
+        f.above = p.above.to_u64()
+        f.below = p.below.to_u64()
+        folds.push(f)
+    }
+    e.docs[d].folds = move folds
+}
+
+priv fn only_blanks(text: [u8], from: u64, to: u64) -> bool {
+    for c in text[from..to] { if !is_blank(c) { return false } }
+    true
+}
+
+/// The pictures of those folds that reach into `from..to`, sent to the terminal if it does not have them.
+pub fn Editor.pictures(mut e: Editor, d: u64, folds: [Fold], from: u64, to: u64) -> Vec<Picture> {
+    let out: Vec<Picture> = []
+    if folds.len() == 0 { return out }
+    let id = e.docs[d].id
+    let text = e.docs[d].text.bytes.view_of()
+    for k in 0..e.maths.sheets.len() {
+        if e.maths.sheets[k].doc != id { continue }
+        for f in folds {
+            if f.to <= from || f.from >= to { continue }
+            let ask = e.maths.sheets[k].ask(text, f)
+            let p = e.maths.sheets[k].shelf.show(mut e.maths.font[0], text[f.from + f.marks..f.to - f.marks], ask, mut e.maths.wire)
+            out.push(Picture { fold: f, id: p.id })
+        }
+    }
+    out
+}
+
+/// The folds of a view that is `width` cells wide. Lines that the selections of the focused view touch show
+/// their source, so a cursor is never in a fold there.
+pub fn Editor.folds_in(e: Editor, v: u64, d: u64, width: u64) -> Vec<Fold> {
+    if e.docs[d].folds.is_empty() { return [] }
+    let t = e.docs[d].text
+    let open: Vec<(u64, u64)> = []
+    if v == e.focus { for r in e.sel_of(v).ranges {
+        let last = if r.to() > r.from() { r.to() - 1 } else { r.to() }
+        open.push((t.line_start(t.line_of(r.from())), t.line_end(t.line_of(last))))
+    } }
+    let out: Vec<Fold> = []
+    let k: u64 = 0
+    for f in e.docs[d].folds {
+        while k < open.len() && open[k].1 < f.from { k += 1 }
+        let wide = f.cols + if f.block { column_of(t, f.from, e.docs[d].tab_width) + BLOCK_INDENT } else { 0 }
+        if (k == open.len() || f.to < open[k].0) && wide <= width { out.push(f) }
+    }
+    out
+}
+
+/// Folds after an edit: those it touched are gone until the next frame.
+pub fn move_folds(folds: Vec<Fold>, edits: [Edit]) -> Vec<Fold> {
+    let out: Vec<Fold> = []
+    for f in folds {
+        let hit = false
+        for x in edits { if x.from < f.to && x.to > f.from { hit = true } }
+        if hit { continue }
+        let from = follow(edits, f.from)
+        out.push(Fold { from, to: from + f.to - f.from, ..f })
+    }
+    out
+}

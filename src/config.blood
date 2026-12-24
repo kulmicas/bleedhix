@@ -98,6 +98,7 @@ pub fn Editor.set_option(mut e: Editor, name: str, v: toml.Value) -> bool {
         "lsp.display-inlay-hints" => e.opts.inlay_hints = on ?? { return false }
         "lsp.snippets" => e.opts.snippets = on ?? { return false }
         "lsp.goto-reference-include-declaration" => e.opts.with_declaration = on ?? { return false }
+        "math" => e.opts.math = on ?? { return false }
         "text-width" => e.opts.text_width = n ?? { return false }
         "scrolloff" => e.opts.scrolloff = n ?? { return false }
         "completion-trigger-len" => e.opts.complete_after = n ?? { return false }
