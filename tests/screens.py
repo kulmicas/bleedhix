@@ -97,6 +97,9 @@ def cells(shot, rows):
     return out
 
 
+PROGRAMS = {"vim", "less", "claude"}
+
+
 def compare(name, step, a, b, ground, cursor):
     """`a` is bx, whose own text colours stand for the default ones, and whose cursor is a cell in reverse."""
     one, two = cells(a, H), cells(b, H)
@@ -153,7 +156,9 @@ def one(name):
         n = record(command, secs, cwd, cwd / "bytes")
         command, steps = "stty raw -echo; cat bytes; sleep 60", []
         said.append(f"{name:16} recorded, {n} bytes")
-    else: command, steps = CASES[name]
+    else:
+        command, steps = CASES[name]
+        if name in PROGRAMS and not shutil.which(name): return 0, [f"{name:16} is not installed"]
     a, b = in_bx(name.replace(" ", ""), command, cwd), None
     try:
         b = Pane("t" + name.replace(" ", ""), H, "sh run.sh", cwd)

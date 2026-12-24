@@ -9,8 +9,8 @@ import concurrent.futures, fcntl, os, pathlib, pty, random, re, select, shutil, 
 
 bx = os.path.abspath(sys.argv[1])
 SECS = float(sys.argv[2]) if len(sys.argv) > 2 else 40
-# Seeds that found a fault in bx, kept so that it stays fixed. None so far: 700 runs on 2026-12-23.
-FOUND = []
+# Seeds that found a fault in bx, kept so that it stays fixed. Both: the wheel, then Ctrl-\\.
+FOUND = [99985424, 99986512]
 TEXT = "one\ntwo\n" * 500
 
 NOISE = r'''
@@ -115,11 +115,12 @@ class Run:
         self.size(80, 24)
         self.pump(0.05)
         mark = f"<{self.r.randrange(1 << 30)}>"
+        # Read before the keys go out: bx can have saved by the time they are all sent.
+        want = mark + (self.dir / "c.txt").read_text()
         begun = time.time()
         self.send("\x1b[92;5u")
         self.pump(0.03)
         self.send("\x1b[27u:o c.txt\rggi" + mark + "\x1b[27u:w\r")
-        want = mark + (self.dir / "c.txt").read_text()
         self.until(lambda: (self.dir / "c.txt").read_text() == want, 4, f"no edit was saved {how}")
         self.files["c.txt"] = want
         return time.time() - begun

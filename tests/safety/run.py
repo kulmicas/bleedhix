@@ -66,7 +66,11 @@ class Run:
         env = {"HOME": self.home, "FAIL_DIR": self.dir, "FAIL_AT": at, "FAIL_HOW": how, "FAIL_LOG": self.log, "DYLD_INSERT_LIBRARIES" if mac else "LD_PRELOAD": lib}
         words = " ".join(f"{k}='{v}'" for k, v in env.items())
         subprocess.run([*tmux, "kill-server"], capture_output=True)
-        subprocess.run([*tmux, "new-session", "-d", "-s", "s", "-x", "150", "-y", "20", f"env {words} '{bx}' a.txt; echo EXIT $?; sleep 100"], cwd=self.dir, check=True)
+        new = lambda: subprocess.run([*tmux, "new-session", "-d", "-s", "s", "-x", "150", "-y", "20", f"env {words} '{bx}' a.txt; echo EXIT $?; sleep 100"], cwd=self.dir, capture_output=True).returncode == 0
+        # The old server may still be on its way out.
+        for _ in range(40):
+            if new(): break
+            time.sleep(0.05)
         assert wait("NOR"), screen()
 
     def keys(self, *k):

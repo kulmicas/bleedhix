@@ -112,7 +112,7 @@ def back(how):
     try:
         if not t.listen(31): return f"{how}: flags never came on", True
         if how == "browse": t.send("\x1b[92;5u\x1b[92;5:3u")
-        elif how == "program killed": os.system(f"pkill -9 -f {t.dir}/log || pkill -9 -P {t.pid}")
+        elif how == "program killed": os.system(f"pkill -9 -P {t.pid}")
         elif how == "split":
             t.send("\x1b[92;5u")
             t.until(lambda: t.stack[-1] == 5)
