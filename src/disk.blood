@@ -203,7 +203,7 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     if facts < 0 {
         let dir = std.path.parent(to) catch { NotFound { .. } => "/" }
         if Sys.facts(std.bytes.of_str(dir)) < 0 {
-            if !force { e.fail("can't save file, parent directory does not exist (use :w! to create it)"); return false }
+            if !force && !e.is_config(to) { e.fail("can't save file, parent directory does not exist (use :w! to create it)"); return false }
             std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { kind, .. } => { e.fail("cannot create $dir: ${io_message(kind)}"); return false } }
         }
     }

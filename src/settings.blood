@@ -81,7 +81,7 @@ fn ex_get(mut e: Editor, a: Args) {
     e.say("$name = $v")
 }
 /// What a changed setting means for what is open.
-priv fn Editor.fit_options(mut e: Editor) {
+pub fn Editor.fit_options(mut e: Editor) {
     for d in 0..e.docs.len() { e.docs[d].served_as = ""; if !e.opts.inlay_hints { e.docs[d].hints = [] } }
     e.hinted = (0, 0, 0)
     for v in 0..e.views.len() { if e.opts.soft_wrap { e.views[v].left = 0 } else { e.views[v].top_row = 0 } }

@@ -364,6 +364,8 @@ def killing_bx_ends_the_shell(t):
     me = int(subprocess.run(["ps", "-o", "ppid=", "-p", str(t.shell())], capture_output=True, text=True).stdout)
     if "bx" not in subprocess.run(["ps", "-o", "comm=", "-p", str(me)], capture_output=True, text=True).stdout:
         raise Bad("the shell's parent is not bx")
+    # A shell that is hung up while it starts a job may leave the job running.
+    time.sleep(0.5)
     os.kill(me, signal.SIGKILL)
     t.see("EXIT 137")
     t.dead(t.shell(), *map(int, pids))

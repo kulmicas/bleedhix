@@ -3,17 +3,23 @@ namespace bx
 /// Command numbers from here on are `Editor.bound`'s: what a config file bound to a key.
 pub const BOUND: u32 = 0x10000
 
-/// Where the config lives. hx2's own folder serves until there is one for bx.
-pub fn Editor.config_dir(e: Editor) -> str needs { std.sys.Fs } {
-    let ours = "${e.home}/.config/bleedhix"
-    let theirs = "${e.home}/.config/hx2"
-    if !is_there(ours) && is_there(theirs) { theirs } else { ours }
+/// Where the config lives.
+fn Editor.config_dir(e: Editor) -> str { "${e.home}/.config/bleedhix" }
+/// Whether `load_config` reads this file.
+pub fn Editor.is_config(e: Editor, path: str) -> bool {
+    let dir = e.config_dir()
+    path == e.config_path || path == "$dir/languages.toml" || path.starts_with("$dir/themes/")
 }
 
-/// Read the config files. What is wrong or unknown in them is reported, and the rest is used.
+/// Read the config files. What is unknown in them is reported, and the rest is used. When one cannot be read at
+/// all, everything stays as it was, or starts from the defaults.
 pub fn Editor.load_config(mut e: Editor) needs { Ts, std.sys.Fs } {
     let dir = e.config_dir()
     if e.config_path.is_empty() { e.config_path = "$dir/config.toml" }
+    let broken = ""
+    let main = read_toml(e.config_path.clone(), mut broken)
+    let own_langs = read_toml("$dir/languages.toml", mut broken)
+    if !broken.is_empty() && !e.themes.is_empty() { e.fail("$broken; nothing in the config was changed"); return }
     e.themes = ["aura-dark", "heisenberg"]
     let more: Vec<std.sys.DirEntry> = std.sys.Fs.list("$dir/themes") catch { std.sys.IoError { .. } => [] }
     for f in more { if f.name.ends_with(".toml") { let n = f.name[0..f.name.len() - 5].clone(); if !e.themes.contains(n) { e.themes.push(n) } } }
@@ -21,11 +27,10 @@ pub fn Editor.load_config(mut e: Editor) needs { Ts, std.sys.Fs } {
     e.opts = Options { pairs: default_pairs(), shell: ["sh", "-c"] }
     e.maps = Keymaps.standard()
     e.bound = []
-    let main = read_toml(e.config_path.clone(), mut bad)
     let langs = Langs {}
     let own = asset("languages.toml") ?? ""
     langs.read(toml.parse(own) catch { toml.Error { .. } => no_table() })
-    langs.read(read_toml("$dir/languages.toml", mut bad))
+    langs.read(own_langs)
     e.langs = move langs
     if main is .Table { entries } {
         for x in entries {
@@ -42,15 +47,18 @@ pub fn Editor.load_config(mut e: Editor) needs { Ts, std.sys.Fs } {
     // Languages are known by number, and the numbers may have moved.
     e.syntaxes.grammars = []
     for d in 0..e.docs.len() { let name = e.docs[d].lang.clone(); if !name.is_empty() { e.set_language(d, name) } }
-    if !bad.is_empty() { e.fail("config: not understood: ${std.text.join(bad, ", ")}") }
+    e.fit_options()
+    if !broken.is_empty() { e.fail(broken) } else if !bad.is_empty() { e.fail("config: not understood: ${std.text.join(bad, ", ")}") }
 }
 
 fn no_table() -> toml.Value { toml.Value.Table { entries: [] } }
 
-fn read_toml(path: str, mut bad: Vec<str>) -> toml.Value needs { std.sys.Fs } {
+/// The table in a file, empty when there is no file. `broken` says why one cannot be read.
+fn read_toml(path: str, mut broken: str) -> toml.Value needs { std.sys.Fs } {
     if !is_there(path) { return no_table() }
-    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => { bad.push(path.clone()); return no_table() }, std.Malformed { .. } => { bad.push(path.clone()); return no_table() } }
-    toml.parse(text) catch { toml.Error { .. } => { bad.push("$path is not valid TOML"); return no_table() } }
+    let name = std.path.file_name(path) ?? path
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { kind, .. } => { broken = "cannot read $path: ${io_message(kind)}"; return no_table() }, std.Malformed { .. } => { broken = "$name is not UTF-8"; return no_table() } }
+    toml.parse(text) catch { toml.Error { line, msg, .. } => { broken = "$name, line $line: $msg"; return no_table() } }
 }
 
 /// Settings by their full name, such as `soft-wrap.enable`.

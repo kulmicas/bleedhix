@@ -144,7 +144,14 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             } catch { std.sys.IoError { kind, .. } => { e.fail("cannot $op $path: ${io_message(kind)}"); false } }
             return .Some(done)
         }
-        .Save { doc, path, force } => return .Some(e.save_file(doc, path, force))
+        .Save { doc, path, force } => {
+            if !e.save_file(doc, path, force) { return .Some(false) }
+            let d = e.doc_at(doc) ?? { return .Some(true) }
+            if e.is_config(e.docs[d].path) {
+                e.load_config()
+                if !e.failed { e.say("Config saved and in use") }
+            }
+        }
         .Reload { doc } => return .Some(e.reload_file(doc))
         .Drop { doc, force } => {
             let d = e.doc_at(doc) ?? { return .Some(true) }

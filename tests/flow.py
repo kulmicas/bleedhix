@@ -47,12 +47,13 @@ class Editor:
     def __init__(self, files, args, config="", servers=None):
         self.top = pathlib.Path(tempfile.mkdtemp(prefix="bx-flow")).resolve()
         self.dir, self.log, self.out = self.top / "w", self.top / "log", b""
-        conf = self.top / "home/.config/bleedhix"
+        # Without a config there is only the one of another editor, which is not for bx.
+        conf = self.top / f"home/.config/{'hx2' if config is None else 'bleedhix'}"
         conf.mkdir(parents=True)
         self.dir.mkdir()
         for name, text in files.items():
             (self.dir / name).mkdir() if text is None else (self.dir / name).write_text(text)
-        (conf / "config.toml").write_text(f"[editor.lsp]\nenable = {'true' if servers else 'false'}\n{config}")
+        (conf / "config.toml").write_text(f"[editor.lsp]\nenable = {'true' if servers else 'false'}\n{config or OTHERS}")
         if servers:
             all = servers(self.dir)
             text = "".join(f"[language-server.{n}]\ncommand = \"python3\"\nargs = {json.dumps([os.path.abspath(__file__), '--serve', n, str(self.log), json.dumps(how)])}\n" for n, how in all.items())
@@ -143,6 +144,39 @@ def case(*args, **how):
         CASES[f.__name__.replace("_", " ")] = (f, args, how)
         return f
     return add
+
+
+OTHERS = '[editor]\nscrolloff = 1\n[keys.normal]\nX = ":set scrolloff 2"\n'
+
+
+@case({"a.txt": "aaa\n"}, ["a.txt"], config=None)
+def only_bx_s_own_config_is_used(e):
+    """There is none at first; saving it makes its folder and uses it at once."""
+    e.shown()
+    e.send(":get scrolloff" + RET)
+    assert "scrolloff = 5" in e.shown()
+    e.send(":config-open" + RET, 'itheme = "heisenberg"\r[editor]\rscrolloff = 3\r[keys.normal]\rX = ":set scrolloff 4"', ESC, ":w" + RET)
+    assert "and in use" in e.shown()
+    assert (e.top / "home/.config/bleedhix/config.toml").read_text().startswith('theme = "heisenberg"\n[editor]\nscrolloff = 3\n')
+    e.send(":get scrolloff" + RET)
+    assert "scrolloff = 3" in e.shown()
+    e.send(":theme" + RET)
+    assert "heisenberg" in e.shown()
+    e.send("X", ":get scrolloff" + RET)
+    assert "scrolloff = 4" in e.shown()
+
+
+@case({"a.txt": "aaa\n"}, ["a.txt"], config="[editor]\nscrolloff = 3\n")
+def a_broken_config_changes_nothing(e):
+    e.send(":config-open" + RET, "ggOscrolloff = = 9", ESC)
+    e.shown()
+    e.send(":w" + RET)
+    said = e.shown()
+    assert "config.toml, line 1" in said and "nothing in the config was changed" in said
+    e.send(":get scrolloff" + RET)
+    assert "scrolloff = 3" in e.shown()
+    e.send("ggxd", ":w" + RET)
+    assert "and in use" in e.shown()
 
 
 TWO = {"a.txt": "aaa\n", "b.txt": "bbb\n"}
