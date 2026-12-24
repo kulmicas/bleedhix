@@ -1,0 +1,91 @@
+namespace bx
+
+// How `:guide` looks. Its page is Markdown that can be edited like any other; only the drawing differs.
+
+/// The guide's text is this wide, in the middle of its view.
+pub const GUIDE_WIDTH: u64 = 72
+pub const BLOOD_RED: u32 = 0xC4202F
+pub const BONE: u32 = 0xF4EEE4
+
+/// What a line of the guide is drawn as. A box is for trying things out in.
+@derive(Copy, Eq)
+pub enum Dress { Plain, Part, Head, Aside, Logo, BoxTop, Box, BoxEnd }
+
+/// The dress of each line of `from..to`.
+pub fn dresses(t: Text, from: u64, to: u64) -> Vec<Dress> {
+    let out: Vec<Dress> = []
+    let open = false
+    for line in 0..std.num.min(to, t.line_count()) {
+        let s = t.bytes.view_range(t.line_start(line), t.line_end(line))
+        let fence = is_fence(t, line)
+        let d: Dress = if fence { if open { .BoxEnd } else { .BoxTop } }
+            else if open { .Box }
+            else if s.len() < 2 { .Plain }
+            else if s[0] == '#' && s[1] == '#' { .Head }
+            else if s[0] == '#' { .Part }
+            else if s[0] == '>' { .Aside }
+            // Block letters and what drips from them.
+            else if line < 12 && s[0] == ' ' && s[s.len() - 1] >= 0x80 { .Logo }
+            else { .Plain }
+        if fence { open = !open }
+        if line >= from { out.push(d) }
+    }
+    out
+}
+
+priv fn is_fence(t: Text, line: u64) -> bool {
+    let at = t.line_start(line)
+    t.line_end(line) > at + 2 && t.byte(at) == '`' && t.byte(at + 1) == '`' && t.byte(at + 2) == '`'
+}
+/// `line`, or the nearest one that way which is not the edge of a box: nothing there can be edited.
+pub fn past_fences(t: Text, line: u64, down: bool) -> u64 {
+    let to = line
+    while is_fence(t, to) {
+        if down && to + 1 >= t.line_count() || !down && to == 0 { return line }
+        to = if down { to + 1 } else { to - 1 }
+    }
+    to
+}
+/// `sel` with what is wholly on the edge of a box moved past it, the way it came from `was`.
+pub fn off_fences(t: Text, sel: Sel, was: Sel) -> Sel {
+    let from = was.lead().from()
+    sel.map { r =>
+        let line = t.line_of(r.from())
+        if !is_fence(t, line) || r.to() > t.next(t.line_end(line)) { return r }
+        let down = r.from() >= from
+        let to = past_fences(t, line, down)
+        Range.at(if down { t.line_start(to) } else { t.line_end(to) })
+    }
+}
+
+/// The name of a box, over the hidden line that starts it.
+const BOX_NAME: str = "try it"
+pub fn box_char(d: Dress, col: u64) -> u32 { if d == .BoxTop && col < BOX_NAME.len() { BOX_NAME.byte(col).to_u32() } else { 32 } }
+
+/// What the marks at the start of a line take, which are not shown.
+pub fn Dress.marks(d: Dress) -> u64 { match d { .Part => 2, .Head | .Aside => 3, _ => 0 } }
+
+pub fn strong(fg: terminal.Color, bg: terminal.Color) -> terminal.Style { terminal.style_full(fg, bg, terminal.Attr { bits: ui.tokens.ATTR_BOLD }) }
+/// What boxes and keys are filled with: a color of the theme that shows on its background.
+pub fn card_of(s: Skin) -> terminal.Color {
+    for scope in ["ui.menu", "ui.popup", "ui.statusline", "ui.selection"] {
+        let c = ((s.theme.look(scope)).over(s.text)).bg
+        if c != s.text.bg { return c }
+    }
+    s.text.bg
+}
+/// A key to press looks like one.
+pub fn key_look(s: Skin, card: terminal.Color) -> terminal.Style { strong(s.text.fg, card) }
+pub fn part_look() -> terminal.Style { strong(terminal.hex_color(BONE), terminal.hex_color(BLOOD_RED)) }
+
+/// What goes behind a line of the guide: a band, or a box with its name.
+pub fn draw_dress(mut g: terminal.Grid, s: Skin, d: Dress, a: Rect, y: u64, card: terminal.Color) {
+    let x = a.x - std.num.min(a.x, 2)
+    let row = terminal.rect(x, a.y + y, std.num.min(GUIDE_WIDTH + 4, a.w + 2), 1)
+    match d {
+        .Part => terminal.clear_rect(mut g, row, part_look())
+        .BoxTop => { terminal.clear_rect(mut g, row, strong(s.text.fg, card)); let _ = put(mut g, a.x, a.y + y, BOX_NAME.len(), BOX_NAME, strong(terminal.hex_color(BLOOD_RED), card)) }
+        .Box | .BoxEnd => terminal.clear_rect(mut g, row, terminal.style_fg_bg(s.text.fg, card))
+        _ => {}
+    }
+}

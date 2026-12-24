@@ -49,6 +49,14 @@ Lock {
       allow_ffi: true
     }
     LockedDep {
+      name: "tex"
+      url: "https://github.com/kulmicas/bloodtex.git"
+      version: "0.1.0"
+      commit: "fed2ac1147251af21b382d6e60f45d11d8bb647f"
+      hash: "blake3:04c6461655770df68b41d530e36555d4a281381a039964955bd6e1716c98f5cc"
+      path: "tex"
+    }
+    LockedDep {
       name: "toml"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"

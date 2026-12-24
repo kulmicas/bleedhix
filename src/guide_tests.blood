@@ -1,0 +1,133 @@
+namespace bx
+
+/// The guide, with the cursor on `mark`.
+priv fn guide_at(mark: str) -> Editor needs { Ts } {
+    let e = Editor.new()
+    e.area = Rect { x: 0, y: 0, w: 90, h: 30 }
+    e.opts.math = true
+    e.langs = known()
+    ex_guide(mut e, Args { words: [], force: false })
+    let at = spot_in(whole(e), mark)
+    assert at > 0
+    e.set_sel(Sel.one(Range.at(at)))
+    e
+}
+priv fn whole(e: Editor) -> str { std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) }
+
+test "what the guide says to try does what it says" {
+    provide { Ts } {
+        let e = guide_at("scale, bool")
+        assert picked(e) == "s"
+        expand_selection(mut e)
+        assert picked(e) == "scale"
+        expand_selection(mut e)
+        assert picked(e) == "float scale"
+        expand_selection(mut e)
+        assert picked(e) == "(int id, float scale, bool lit)"
+
+        e = guide_at("4, 1.0")
+        select_all_siblings(mut e)
+        rotate_selection_contents_forward(mut e)
+        assert whole(e).contains("draw(true, 4, 1.0);")
+
+        e = guide_at("radius;")
+        select_object(mut e, true, Key { code: '{' })
+        split_selection_on_newline(mut e)
+        trim_selections(mut e)
+        rotate_selection_contents_forward(mut e)
+        assert whole(e).contains("{\n    bool alive;\n    vec3 pos;\n    float radius;\n} Ball;")
+
+        assert e.unsaved().is_empty()
+    }
+}
+
+test "after ]a, the pieces beside an argument are the other arguments" {
+    provide { Ts } {
+        let e = guide_at("draw(4")
+        goto_next_parameter(mut e)
+        assert picked(e) == "4,"
+        select_all_siblings(mut e)
+        assert picked(e) == "4 | 1.0 | true"
+    }
+}
+
+test "the guide fits its width" {
+    provide { Ts } {
+        let e = guide_at("The most useful")
+        let t = e.text()
+        for line in 0..t.line_count() { assert width_between(t, t.line_start(line), t.line_end(line), 0, 4) <= GUIDE_WIDTH }
+        let all = dresses(t, 0, t.line_count())
+        assert all.len() == t.line_count()
+        assert all.filter({ d => d == .BoxTop }).len() == all.filter({ d => d == .BoxEnd }).len()
+        assert dresses(t, 50, 60) == all.slice(50, 60)
+    }
+}
+
+test "the cursor passes over the edges of a box" {
+    provide { Ts } {
+        let e = guide_at("void draw")
+        let first = here_line(e)
+        // Up from the first line of code skips the box's name, and down comes back.
+        move_visual_line_up(mut e)
+        assert here_line(e) == first - 2
+        move_visual_line_down(mut e)
+        assert here_line(e) == first
+        move_visual_line_down(mut e)
+        assert here_line(e) == first + 2
+        move_visual_line_up(mut e)
+        assert here_line(e) == first
+        // The column survives the jump.
+        e = guide_at("vec3 pos")
+        let col = column_of(e.text(), e.sel().lead().cursor(e.text()), 4)
+        assert col == 4
+        move_visual_line_up(mut e)
+        move_visual_line_up(mut e)
+        move_visual_line_down(mut e)
+        move_visual_line_down(mut e)
+        assert column_of(e.text(), e.sel().lead().cursor(e.text()), 4) == col
+        // Sideways and by word too, and nothing ever ends up on an edge.
+        e = guide_at("lit);")
+        for i in 0..12 {
+            if i % 2 == 0 { move_next_word_start(mut e) } else { move_char_right(mut e) }
+            let t = e.text()
+            assert past_fences(t, t.line_of(e.sel().lead().cursor(t)), true) == t.line_of(e.sel().lead().cursor(t))
+        }
+    }
+}
+priv fn here_line(e: Editor) -> u64 { let t = e.text(); t.line_of(e.sel().lead().cursor(t)) }
+
+test "the box after ma, mi, ms, md and mr says what can come next" {
+    provide { Ts } {
+        let e = guide_at("scale, bool")
+        assert waits_for(e).is_none()
+        select_textobject_around(mut e)
+        let (keys, title, rows) = waits_for(e) ?? ("", "", [])
+        assert keys == "ma"
+        assert title == "Match around"
+        assert rows.contains("f  function")
+        // Everything it lists is an object: none is taken for a pair of letters.
+        for r in rows { if r.byte(0) != ' ' { assert OBJECT_KEYS.to_vec().filter({ x => x.0.byte(0) == r.byte(0) }).len() == 1 } }
+        e.press(Key { code: 'a' })
+        assert picked(e) == "float scale,"
+        assert waits_for(e).is_none()
+        surround_replace(mut e)
+        assert (waits_for(e) ?? ("", "", [])).0 == "mr"
+    }
+}
+
+test "the box after a quote shows what each register holds" {
+    provide { Ts } {
+        let e = guide_at("scale, bool")
+        e.set_reg('a', [std.bytes.of_str("  first line\nsecond")])
+        e.set_reg('b', [std.bytes.of_str("one"), std.bytes.of_str("two")])
+        e.set_reg('c', [std.bytes.of_str("ä long line that does not fit in the box at all")])
+        e.wait = Wait.Register
+        let rows = (waits_for(e) ?? ("", "", [])).2
+        assert rows.contains("a  first line…")
+        assert rows.contains("b  one…")
+        assert rows.contains("_  nowhere")
+        for r in rows { assert cells(r) <= 34 }
+        e.wait = Wait.InsertRegister
+        assert !((waits_for(e) ?? ("", "", [])).2).contains("_  nowhere")
+    }
+}

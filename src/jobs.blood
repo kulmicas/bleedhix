@@ -58,8 +58,8 @@ pub fn Editor.unsaved(e: Editor) -> Vec<str> {
     out
 }
 
-pub fn Doc.name(d: Doc) -> str { if !d.term.is_empty() { "[terminal] ${d.term}" } else if d.path.is_empty() { "[scratch]" } else { d.path.clone() } }
-pub fn Doc.is_changed(d: Doc) -> bool { d.history.at != d.saved || d.history.is_open() }
+pub fn Doc.name(d: Doc) -> str { if !d.term.is_empty() { "[terminal] ${d.term}" } else if d.guide { "[guide]" } else if d.path.is_empty() { "[scratch]" } else { d.path.clone() } }
+pub fn Doc.is_changed(d: Doc) -> bool { !(d.guide && d.path.is_empty()) && (d.history.at != d.saved || d.history.is_open()) }
 
 /// Say no when leaving would lose work.
 pub fn Editor.may_quit(mut e: Editor) -> bool {

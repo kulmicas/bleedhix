@@ -9,6 +9,8 @@ pub struct Doc {
     pub path: str = ""
     /// What runs, or ran, in the terminal whose text this is. Such a text is not edited, and is no file's.
     pub term: str = ""
+    /// Whether it is the guide, which is there to be changed and never saved.
+    pub guide: bool = false
     pub text: Text
     pub history: History
     /// The revision on disk.
@@ -54,6 +56,8 @@ pub struct Doc {
     /// Problems and hints, which move with the text.
     pub diags: Vec<Diag> = []
     pub hints: Vec<Hint> = []
+    /// Formulas shown as pictures.
+    pub folds: Vec<Fold> = []
 }
 
 /// Enough about a file to tell whether it is still the one we knew.
@@ -133,6 +137,8 @@ pub struct Options {
     pub end_of_line: u8 = 4
     pub inline_here: u8 = 0
     pub text_width: u64 = 80
+    /// Whether math in Markdown is shown typeset.
+    pub math: bool = false
     pub shell: Vec<str>
 }
 
@@ -154,6 +160,8 @@ pub struct Editor {
     pub append: bool = false
     /// Whether the last key gave a new line indentation that nothing was typed after.
     pub fresh_indent: bool = false
+    /// The version of the text that the last key made by typing a pair of dollars.
+    pub dollars_at: Option<u64> = .None
     pub status: str = ""
     pub failed: bool = false
     pub quit: bool = false
@@ -192,6 +200,7 @@ pub struct Editor {
     pub now_ns: u64 = 0
     pub langs: Langs = Langs {}
     pub syntaxes: Syntaxes
+    pub maths: Maths
     /// Trees to give back.
     pub dead_trees: Vec<u64> = []
     pub opts: Options
@@ -243,6 +252,7 @@ pub fn Editor.new() -> Editor {
         opts: Options { pairs: default_pairs(), shell: ["sh", "-c"] }
         maps: Keymaps.standard()
         syntaxes: Syntaxes.new()
+        maths: Maths { wire: std.bytes.Bytes.new() }
         hinted: (0, 0, 0)
     }
     let doc = e.add_doc(Text.from_str("\n"))
@@ -284,6 +294,7 @@ pub fn Editor.set_sel(mut e: Editor, sel: Sel) {
     let id = e.views[e.focus].id
     let d = e.here()
     let next = sel.whole(e.docs[d].text)
+    if e.docs[d].guide { next = off_fences(e.docs[d].text, next, e.sel()) }
     for i in 0..e.docs[d].sels.len() { if e.docs[d].sels[i].0 == id { e.docs[d].sels[i].1 = move next; return } }
     e.docs[d].sels.push((id, move next))
 }
@@ -343,6 +354,7 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     if e.docs[d].diags.len() > 0 { let left = e.docs[d].diags.filter { p => !within(edits, p.from, p.to) }; e.docs[d].diags = left }
     for i in 0..e.docs[d].diags.len() { let x = e.docs[d].diags[i]; let to = follow(edits, x.to); e.docs[d].diags[i].from = std.num.min(follow(edits, x.from), to); e.docs[d].diags[i].to = to }
     for i in 0..e.docs[d].hints.len() { e.docs[d].hints[i].at = follow(edits, e.docs[d].hints[i].at) }
+    if !e.docs[d].folds.is_empty() { let left = move_folds(e.docs[d].folds, edits); e.docs[d].folds = left }
     if e.stops is .Some(s) { if s.doc == id { let q = s.clone(); q.moved(edits); e.stops = .Some(move q) } }
     for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1

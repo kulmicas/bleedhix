@@ -69,7 +69,27 @@ priv const NO_ANCHOR: u64 = 0xffff_ffff_ffff_ffff
 pub fn insert_char(mut e: Editor, code: u32) {
     e.fresh_indent = false
     let c = std.text.from_scalar(code)
+    let paired = e.text().len() + 2 * e.sel().ranges.len()
     type_at_cursors(mut e) { e, _, at => pair_typed(e, at, code) ?? typed(at, c) }
+    e.dollars_at = if code == '$' && e.text().len() == paired { .Some(e.docs[e.here()].version) } else { .None }
+}
+
+/// What a dollar can be in a page with math.
+@derive(Copy, Eq)
+priv enum Dollar { Plain, Opens, Closes }
+
+/// What a dollar typed at `at` would be. In code it is plain.
+priv fn dollar_at(e: Editor, at: u64) -> Dollar {
+    if !e.has_math() { return .Plain }
+    let s = e.text().bytes.view_of()
+    let page = std.bytes.Bytes.with_capacity(s.len() + 6)
+    page.push_bytes(s[0..at])
+    // The one typed, and a formula that is found anywhere but in code.
+    page.push_str("$$ $$x$$ ")
+    page.push_bytes(s[at..s.len()])
+    let t = page.view_of()
+    if math_at(t, at) is .Some(x) { if x.at < at && x.end == at + 1 { return .Closes } }
+    if math_at(t, at + 2).is_some() { .Opens } else { .Plain }
 }
 
 /// What typing `code` does when it opens, closes or spreads a pair.
@@ -79,7 +99,21 @@ priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
     let next = scalar_at(t, at)
     let last = if at > 0 { scalar_at(t, t.prev(at)) } else { 0 }
     let c = std.text.from_scalar(code)
-    if code == ' ' && is_pair(e, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
+    let dollar: Dollar = if code == '$' { dollar_at(e, at) } else { .Plain }
+    if dollar != Dollar.Plain {
+        if next == '$' {
+            // A second one makes room for a formula of its own: `$|$` and `$$|$$`.
+            let fresh = last == '$' && math_at(t.bytes.view_of(), at - 1).is_none() && !(at > 1 && t.byte(at - 2) == '$') && scalar_at(t, at + 1) != '$'
+            return .Some(if fresh { Typed { from: at, to: at, text: ['$', '$'], ahead: 1 } } else { Typed { from: at, to: at, ahead: 1 } })
+        }
+        if dollar == Dollar.Closes || last == '\\' || last == '$' || class_at(t, at) == Class.Word || at > 0 && class_at(t, t.prev(at)) == Class.Word { return .None }
+        return .Some(Typed { from: at, to: at, text: ['$', '$'], ahead: 1 })
+    }
+    // A digit right after a pair makes it a price, or a formula that gets its other dollar when that is typed.
+    if code >= '0' && code <= '9' && next == '$' && e.dollars_at == .Some(e.docs[e.here()].version) && !(at > 1 && t.byte(at - 2) == '$') {
+        return .Some(Typed { from: at, to: at + 1, text: std.bytes.of_str(c), ahead: 1 })
+    }
+    if code == ' ' && last != '$' && is_pair(e, at, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
     for (open, close) in e.opts.pairs {
         if code == close && next == close { return .Some(Typed { from: at, to: at, ahead: c.len() }) }
         // Past the space that spread the pair too, unless one was typed here: `{ a| }` and `{ a | }`.
@@ -94,8 +128,10 @@ priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
     .None
 }
 
-priv fn is_pair(e: Editor, open: u32, close: u32) -> bool {
+/// Whether `open` and `close`, around `at`, are a pair.
+priv fn is_pair(e: Editor, at: u64, open: u32, close: u32) -> bool {
     if !e.opts.auto_pairs { return false }
+    if open == '$' && close == '$' && dollar_at(e, at) != Dollar.Plain { return true }
     for p in e.opts.pairs { if p.0 == open && p.1 == close { return true } }
     false
 }
@@ -510,8 +546,8 @@ priv fn backspace(e: Editor, at: u64, n: u64) -> (u64, u64) {
     if n == 1 {
         let p = t.prev(at)
         let end = t.next(at)
-        if is_pair(e, scalar_at(t, p), scalar_at(t, at)) { return (p, end) }
-        if t.byte(p) == ' ' && at < t.len() && t.byte(at) == ' ' && p > 0 && is_pair(e, scalar_at(t, t.prev(p)), scalar_at(t, end)) {
+        if is_pair(e, at, scalar_at(t, p), scalar_at(t, at)) { return (p, end) }
+        if t.byte(p) == ' ' && at < t.len() && t.byte(at) == ' ' && p > 0 && is_pair(e, at, scalar_at(t, t.prev(p)), scalar_at(t, end)) {
             return (p, end)
         }
     }
@@ -565,9 +601,9 @@ fn insert_newline(mut e: Editor) needs { Ts } {
         if !signs[i].is_empty() { let text = "$nl${lead_of(t, line)}${signs[i]} "; return Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() } }
         let text = "$nl${indent_after(e, line, at)}"
         // Between a pair, the closing one goes to a line of its own.
-        if e.opts.auto_pairs && at > start && at < t.len() && e.opts.pairs.contains((t.byte(at - 1).to_u32(), t.byte(at).to_u32())) {
+        if at > start && at < t.len() && is_pair(e, at, t.byte(at - 1).to_u32(), t.byte(at).to_u32()) {
             let base = lead_of(t, line)
-            let inner = "$nl$base${e.docs[e.here()].indent}"
+            let inner = "$nl$base${if t.byte(at) == '$' { "" } else { e.docs[e.here()].indent }}"
             return Typed { from, to: at, text: std.bytes.of_str("$inner$nl$base"), ahead: inner.len() }
         }
         Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() }

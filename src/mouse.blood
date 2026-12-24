@@ -13,7 +13,7 @@ priv fn Editor.under(e: Editor, v: u64, a: Rect, x: u64, y: u64) -> u64 {
     if row >= first { row = if row < first + rows { first - std.num.min(first, 1) } else { row - rows } }
     let spot = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(t, w, row, true)
     let rows = wrap_line(t, spot.line, w)
-    at_cell(t, rows[spot.row], spot.row + 1 == rows.len(), x - std.num.min(x, a.x) + e.views[v].left, w)
+    at_cell(t, rows[spot.row], rows[spot.row].to == rows[rows.len() - 1].to, x - std.num.min(x, a.x) + e.views[v].left, w)
 }
 
 /// Handle a mouse event; whether anything happened.

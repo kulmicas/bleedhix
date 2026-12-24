@@ -17,15 +17,17 @@ pub fn Editor.layers_at(mut e: Editor, from: u64, to: u64) -> Vec<Layer> needs {
 }
 pub fn Editor.release(mut e: Editor, layers: [Layer]) { for l in layers { if l.depth > 0 && !e.dead_trees.contains(l.tree) { e.dead_trees.push(l.tree) } } }
 
-const EXPAND: i32 = 0
-const FIRST_CHILD: i32 = 1
-const NEXT: i32 = 2
-const PREVIOUS: i32 = 3
-const TO_NAMED: i32 = 4
-const TO_PARENT: i32 = 5
+pub const EXPAND: i32 = 0
+pub const FIRST_CHILD: i32 = 1
+pub const NEXT: i32 = 2
+pub const PREVIOUS: i32 = 3
+pub const TO_NAMED: i32 = 4
+pub const TO_PARENT: i32 = 5
 
 /// Replace each selection by the node `how` leads to, or keep it where that is nowhere.
 priv fn node_from(mut e: Editor, how: i32, r: Range) -> Range needs { Ts } {
+    let math = e.pieces(r.from(), r.to())
+    if !math.is_empty() { if step_in(math, how, r.from(), r.to()) is .Some(p) { return Range.facing(p.0, p.1, r) } }
     let layers = e.layers_at(r.from(), r.to())
     let to = r
     for i in 0..layers.len() {
@@ -71,6 +73,11 @@ fn select_next_sibling(mut e: Editor) needs { Ts } { each_range(mut e) { e, r =>
 fn select_prev_sibling(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => { let q = node_from(mut e, PREVIOUS, r); [Range { anchor: q.to(), head: q.from() }] } } }
 
 priv fn children(mut e: Editor, r: Range, siblings: bool) -> Vec<Range> needs { Ts } {
+    let math = e.pieces(r.from(), r.to())
+    if !math.is_empty() {
+        let found = parts_in(math, r.from(), r.to(), siblings)
+        return if found.is_empty() { [r] } else { found.map { p => Range.facing(p.0, p.1, r) } }
+    }
     let layers = e.layers_at(r.from(), r.to())
     let room: Vec<Bit> = Vec.filled(1000, Bit { from: 0, to: 0 })
     let n: u64 = 0
@@ -80,8 +87,15 @@ priv fn children(mut e: Editor, r: Range, siblings: bool) -> Vec<Range> needs { 
     room.truncate(n)
     room.map { b => Range.facing(b.from.to_u64(), b.to.to_u64(), r) }
 }
+/// `r` without a comma at its end, which `]a` selects but which belongs to no one piece of syntax.
+priv fn Editor.no_comma(e: Editor, r: Range) -> Range {
+    let t = e.text()
+    let to = r.to()
+    while to > r.from() && (t.byte(to - 1) == ' ' || t.byte(to - 1) == '\n') { to -= 1 }
+    if to > r.from() + 1 && t.byte(to - 1) == ',' { Range.facing(r.from(), to - 1, r) } else { r }
+}
 /// Select every piece of syntax next to this one.
-fn select_all_siblings(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => children(mut e, r, true) } }
+fn select_all_siblings(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => children(mut e, e.no_comma(r), true) } }
 /// Select every piece of syntax inside this one.
 fn select_all_children(mut e: Editor) needs { Ts } { each_range(mut e) { e, r => children(mut e, r, false) } }
 
@@ -104,10 +118,15 @@ fn extend_parent_node_start(mut e: Editor) needs { Ts } { to_parent(mut e, false
 
 /// Indent, or with text before the cursor go to the end of the syntax around it.
 fn smart_tab(mut e: Editor) needs { Ts } {
-    let t = e.text()
     let blank = true
+    let t = e.text()
     for r in e.sel().ranges { let at = r.cursor(t); blank = blank && at <= text_start(t, t.line_of(at)) }
-    if blank { insert_tab(mut e) } else { move_parent_node_end(mut e) }
+    if blank { insert_tab(mut e); return }
+    if e.tab_out(e.sel().lead().cursor(e.text())).is_some() {
+        each_range(mut e) { e, r => { let at = r.cursor(e.text()); [r.put_cursor(e.text(), e.tab_out(at) ?? at, false)] } }
+        return
+    }
+    move_parent_node_end(mut e)
 }
 
 /// Every node the language calls `name.<kind>`, for the first of `kinds` it knows.
@@ -135,6 +154,7 @@ priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> nee
         }
     }
     e.release(layers)
+    if out.is_empty() { return e.math_objects(at, name, kinds[0] == "inside") }
     out
 }
 
@@ -187,6 +207,8 @@ fn goto_prev_xml_element(mut e: Editor) needs { Ts } { to_object(mut e, "xml-ele
 
 /// The `n`th pair of brackets or quotes around `from..to`, by the syntax tree where there is one.
 pub fn Editor.pair_around(mut e: Editor, from: u64, to: u64, n: u64) -> Option<(u64, u64)> needs { Ts } {
+    // In a formula brackets are what they look like.
+    if e.formula_around(from, to) is .Some(x) { if closest_pair(e.text(), from, to, n) is .Some(p) { if p.0 >= x.from && p.1 < x.to { return .Some(p) } } }
     let layers = e.layers_at(from, to)
     if layers.is_empty() { return closest_pair(e.text(), from, to, n) }
     let left = n.to_u32()

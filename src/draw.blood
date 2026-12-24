@@ -82,6 +82,10 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
             else { mate = mate_of(e.docs[d].text, at, std.num.max(from, at - std.num.min(at, 50_000)), std.num.min(to, at + 50_000)) }
         }
     }
+    let seen = (e.docs[d].text.line_start(e.views[v].top), e.docs[d].text.line_start(std.num.min(e.views[v].top + a.h, e.docs[d].text.line_count())))
+    let (shut, _) = e.folds_in(v, d, w.width)
+    let pictures = e.pictures(d, shut, seen.0, seen.1)
+    let picture: u64 = 0
     let t = e.docs[d].text
     let sel = e.sel_of(v)
     let lead = sel.lead().cursor(t)
@@ -116,17 +120,26 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
         labels.push((l.words[i].from(), std.text.from_scalar(both[0].to_u32())))
         labels.push((t.next(l.words[i].from()), std.text.from_scalar(both[1].to_u32())))
     } } }
+    let guide = e.docs[d].guide
+    let dress = if guide { dresses(t, spot.line, spot.line + a.h) } else { [] }
+    let card = if guide { card_of(s) } else { s.text.bg }
+    let aside = (s.theme.look("comment")).over(s.text)
     while y < a.h && line < t.line_count() {
         let rows = wrap_line(t, line, w)
+        let worn: Dress = if guide { dress[line - spot.line] } else { .Plain }
+        // Whether what is drawn is between backticks.
+        let key = false
         let end = t.line_end(line)
         // The empty line after a final newline is there only for the cursor.
         let ghost = t.line_start(line) == t.len() && line > 0
         // The cell after the line's end, once that is on screen.
         let tail: u64 = 0
+        let tail_y: u64 = 0
+        let part = w.part_of(t, line)
         for i in skip..rows.len() {
             if y >= a.h { break }
             let row = rows[i]
-            if i == 0 && gutter > 4 {
+            if row.from == t.line_start(line) && row.at == 0 && gutter > 4 && !guide {
                 let st = (if line == here && focused { s.number_here.over(s.number.over(s.text)) } else { s.number.over(s.text) })
                 let n = if ghost { "~" } else if e.opts.relative && focused && line != here && e.mode != Mode.Insert { "${if line > here { line - here } else { here - line }}" } else { "${line + 1}" }
                 put(mut g, a.x - 2 - n.len(), a.y + y, n.len(), n, st)
@@ -136,16 +149,33 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
                 }
                 for m in marks { if m.0 == line { put(mut g, r.x, a.y + y, 1, "●", (s.severity(m.1)).over(s.text)) } }
             }
+            if part is .Some(b) {
+                if b.row(i) is .Some(k) { for m in pictures { if m.fold.from == b.fold.from { put_picture(mut g, a, y, column_of(t, b.fold.from, w.tab) + BLOCK_INDENT, left, m, k, s.text.bg) } } }
+                y += 1
+                continue
+            }
+            // Above or below the text only what is taller than it shows.
+            if row.at != 0 {
+                for m in pictures {
+                    let k = m.fold.above.to_i64() + row.at
+                    if !m.fold.block && m.fold.from >= row.from && m.fold.from < row.to && k >= 0 && k <= (m.fold.above + m.fold.below).to_i64() { put_picture(mut g, a, y, w.cell_of(t, row, m.fold.from), left, m, k.to_u32(), s.text.bg) }
+                }
+                y += 1
+                continue
+            }
+            if guide { draw_dress(mut g, s, worn, a, y, card) }
+            // Whether the line ends in this row.
+            let ends = row.to == end
             if row.pad >= WRAP_MARK { put(mut g, a.x + row.pad - WRAP_MARK, a.y + y, 1, "↪", s.faint.over(s.text)) }
             let col = row.col
             let p = row.from
             // Cells of hints so far in this row.
             let extra: u64 = 0
             // Start where the row comes into view, a little before for characters wider than a cell.
-            if left > 8 && !w.on && hints.is_empty() { p = at_column(t, line, left - 8, w.tab); col = width_between(t, row.from, p, 0, w.tab) }
+            if left > 8 && !w.on && hints.is_empty() && pictures.is_empty() { p = at_column(t, line, left - 8, w.tab); col = width_between(t, row.from, p, 0, w.tab) }
             loop {
                 while hint < hints.len() && hints[hint].at < p { hint += 1 }
-                while hint < hints.len() && hints[hint].at == p && (p < row.to || i + 1 == rows.len()) {
+                while hint < hints.len() && hints[hint].at == p && (p < row.to || ends) {
                     let x = row.pad + col - row.col + extra
                     let wide = cells(hints[hint].text)
                     if x >= left && x - left < a.w { put(mut g, a.x + x - left, a.y + y, a.w - (x - left), hints[hint].text, s.inlay.over(s.text)) }
@@ -153,26 +183,61 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
                     hint += 1
                 }
                 let at_end = p >= row.to
-                if at_end && (i + 1 < rows.len() || p > end) { break }
-                let next = if at_end { p + 1 } else { t.next(p) }
-                let wide = if at_end { 1 } else { width_between(t, p, next, col, w.tab) }
+                if at_end && (!ends || p > end) { break }
+                while picture < pictures.len() && pictures[picture].fold.from < p { picture += 1 }
+                let math = if picture < pictures.len() && pictures[picture].fold.from == p && !at_end { Option.Some(pictures[picture]) } else { Option<Picture>.None }
+                let next = if at_end { p + 1 } else if math is .Some(m) { m.fold.to } else { t.next(p) }
+                let wide = if at_end { 1 } else if math is .Some(m) { m.fold.cols } else { width_between(t, p, next, col, w.tab) }
                 while k < sel.ranges.len() && sel.ranges[k].to() <= p && !(sel.ranges[k].len() == 0 && sel.ranges[k].head == p) { k += 1 }
                 while q < paint.len() && paint[q].to.to_u64() <= p { q += 1 }
                 let st = if q < paint.len() && !at_end { e.syntaxes.looks[paint[q].look.to_u64()].over(s.text) } else { s.text }
+                let bare = false
+                if guide && !at_end {
+                    let b = t.byte(p)
+                    match worn {
+                        .Box => st = terminal.style_full(st.fg, card, st.attr)
+                        .BoxTop | .BoxEnd => bare = true
+                        .Logo => st = if t.byte(p + 1) == 0x94 || t.byte(p + 1) == 0x95 { terminal.style_fg_bg(terminal.hex_color(BLOOD_RED), s.text.bg) } else { s.text }
+                        _ => {
+                            let tick = b == '`'
+                            bare = tick || p - t.line_start(line) < worn.marks()
+                            if tick || key { st = key_look(s, card); if tick { key = !key } }
+                            else if worn == .Part { st = part_look() }
+                            else if worn == .Head { st = if b >= '0' && b <= '9' && p < t.line_start(line) + 5 { strong(terminal.hex_color(BLOOD_RED), s.text.bg) } else { strong(s.text.fg, s.text.bg) } }
+                            else if worn == .Aside { st = aside }
+                            else { st = s.text }
+                        }
+                    }
+                }
                 for x in spans { if x.0 <= p && p < x.1 && !at_end { st = (s.under(x.2)).over(st) } }
                 let marked = false
                 if k < sel.ranges.len() {
                     let q = sel.ranges[k]
                     let main = k == sel.primary
                     if q.from() <= p && p < q.to() { st = (if main { s.sel_main } else { s.sel }).over(st); marked = true }
-                    if q.cursor(t) == p { st = (if main && focused { s.cursor_main } else { s.cursor }).over(s.text); marked = true }
+                    if q.cursor(t) >= p && q.cursor(t) < next { st = (if main && focused { s.cursor_main } else { s.cursor }).over(s.text); marked = true }
                 }
                 if mate == .Some(p) && !marked { st = s.cursor_match.over(st) }
                 let x = row.pad + col - row.col + extra
                 for l in labels { if p == l.0 { if x >= left && x - left < a.w { put(mut g, a.x + x - left, a.y + y, 1, l.1, s.label.over(s.text)) }; named = true } }
                 if named { named = false; col += wide; p = next; continue }
-                if at_end { tail = x + 1; if marked && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(32), st) }; break }
+                if at_end { tail = x + 1; tail_y = y; if marked && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(box_char(worn, col)), st) }; break }
                 if x >= left + a.w { break }
+                if math is .Some(m) {
+                    put_picture(mut g, a, y, x, left, m, m.fold.above.to_u32(), st.bg)
+                    col += wide
+                    p = next
+                    continue
+                }
+                if bare {
+                    let bar = worn == .Head && p == t.line_start(line) && !marked
+                    let c = if bar { 0x258C } else { box_char(worn, col) }
+                    let edge = worn == .BoxTop || worn == .BoxEnd
+                    if (marked || !edge) && x >= left && x - left < a.w { terminal.put_char(mut g, a.x + x - left, a.y + y, std.text.Char(c), if bar { strong(terminal.hex_color(BLOOD_RED), s.text.bg) } else { st }) }
+                    col += wide
+                    p = next
+                    continue
+                }
                 if x >= left && x - left + wide <= a.w {
                     if t.byte(p) == '\t' { for j in 0..wide { terminal.put_char(mut g, a.x + x - left + j, a.y + y, std.text.Char(32), st) } }
                     else { put_cell(mut g, a.x + x - left, a.y + y, t, p, next, st) }
@@ -183,10 +248,10 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
             y += 1
         }
         let main = focused && line == here
-        if y > 0 && tail > 0 {
+        if tail > 0 {
             let most: Option<Diag> = .None
             for x in problems_on(e.docs[d], line, e.opts.end_of_line) { if (!main || x.severity > e.opts.inline_here) && (if most is .Some(m) { x.severity < m.severity } else { true }) { most = .Some(x.clone()) } }
-            if most is .Some(m) { if tail >= left && tail + 1 - left < a.w { put(mut g, a.x + tail + 1 - left, a.y + y - 1, a.w - (tail + 1 - left), m.text.trim().replace("\n", "  "), (s.severity(m.severity)).over(s.text)) } }
+            if most is .Some(m) { if tail >= left && tail + 1 - left < a.w { put(mut g, a.x + tail + 1 - left, a.y + tail_y, a.w - (tail + 1 - left), m.text.trim().replace("\n", "  "), (s.severity(m.severity)).over(s.text)) } }
         }
         if main && y < a.h && !ghost {
             let list = problems_on(e.docs[d], line, e.opts.inline_here)
@@ -201,6 +266,13 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
     }
     e.views[v].notes = notes
     draw_status(mut g, e, s, v, d, bar)
+}
+
+/// Draw one row of a picture that starts `x` cells into the text, of which `left` are off screen.
+fn put_picture(mut g: terminal.Grid, a: Rect, y: u64, x: u64, left: u64, m: Picture, row: u32, back: terminal.Color) {
+    // The color of a picture's cells is its number.
+    let look = terminal.style_fg_bg(terminal.hex_color(m.id), back)
+    for j in 0..m.fold.cols { if x + j >= left && x + j - left < a.w { terminal.put_grapheme(mut g, a.x + x + j - left, a.y + y, tex.cell_text(row, j.to_u32()), look) } }
 }
 
 /// The bracket that pairs with the one at `at`, if it is within `from..to`.
@@ -322,6 +394,61 @@ fn next_keys(e: Editor) -> Vec<str> {
     }
     out
 }
+const OBJECT_KEYS: [(str, str); 12] = [
+    ("w", "word"), ("W", "WORD"), ("p", "paragraph"), ("f", "function"), ("a", "argument"), ("t", "type"), ("c", "comment"),
+    ("T", "test"), ("e", "entry"), ("x", "xml element"), ("g", "change"), ("m", "closest pair"),
+]
+const FORMULA_KEYS: [(str, str); 5] = [("f", "formula"), ("a", "braces"), ("e", "cell"), ("w", "word"), ("m", "closest pair")]
+const PAIR_KEYS: [(str, str); 5] = [("m", "closest pair"), ("(", "parentheses"), ("{", "curly braces"), ("[", "square brackets"), ("<", "angle brackets")]
+
+/// What each register holds, as its first line.
+fn registers(e: Editor, all: bool) -> Vec<str> {
+    let names = e.regs.keys_view().to_vec().filter { r => r != '+' }
+    names.sort()
+    let past: Vec<u32> = ['/', ':', '|']
+    for r in past { names.push(r) }
+    let out: Vec<str> = []
+    for r in names {
+        let held = e.reg(r)
+        if held.is_empty() { continue }
+        // Enough bytes for the line, however long the copy is.
+        let text = std.sys.decode_utf8_lossy(held[0].slice(0, std.num.min(held[0].len(), 160))).trim()
+        if text.is_empty() { continue }
+        let line = Text.from_str(text.lines()[0].replace("\t", " "))
+        let end = at_column(line, 0, 30, 4)
+        out.push("${std.text.from_scalar(r)}  ${std.sys.decode_utf8_lossy(line.bytes.view_range(0, end).to_vec())}${if end < line.len() || held.len() > 1 || text.lines().len() > 1 { "…" } else { "" }}")
+    }
+    out.push("+  the clipboard")
+    out.push("%  this file's path")
+    out.push(".  what is selected")
+    out.push("#  selection numbers")
+    if all { out.push("_  nowhere") }
+    out
+}
+
+/// After `ma`, `ms` and the like: the keys pressed, the title of the box, and what can come next.
+fn waits_for(e: Editor) -> Option<(str, str, Vec<str>)> {
+    if e.wait == Wait.Register { return .Some(("\"", "Registers", registers(e, true))) }
+    if e.wait == Wait.InsertRegister { return .Some(("<C-r>", "Insert register", registers(e, false))) }
+    let (keys, title) = match e.wait {
+        .Object { inner } => if inner { ("mi", "Match inside") } else { ("ma", "Match around") }
+        .SurroundAdd => ("ms", "Surround with")
+        .SurroundDelete => ("md", "Delete surrounding")
+        .SurroundFrom => ("mr", "Replace surrounding")
+        .SurroundTo { .. } => ("mr", "Replace with")
+        _ => return .None
+    }
+    let at = e.sel().lead().cursor(e.text())
+    let rows = match e.wait {
+        .Object { .. } => if (e.formula_around(at, at)).is_some() { FORMULA_KEYS.to_vec() } else { OBJECT_KEYS.to_vec() }
+        .SurroundAdd | .SurroundTo { .. } => PAIR_KEYS[1..].to_vec()
+        _ => PAIR_KEYS.to_vec()
+    }
+    let out: Vec<str> = []
+    for x in rows { out.push("${x.0}  ${x.1}") }
+    out.push("   or any other character")
+    .Some((keys, title, out))
+}
 fn under(nodes: [Node], keys: [Key]) -> Option<Vec<Node>> {
     if keys.len() == 0 { return .None }
     for n in nodes { if n.key == keys[0] { return if keys.len() == 1 { .Some(n.kids.clone()) } else { under(n.kids, keys[1..keys.len()]) } } }
@@ -393,7 +520,7 @@ priv fn Editor.in_view(e: Editor, v: u64, d: u64, r: Rect) -> Vec<Bit> {
     let skip = e.views[v].top_row
     for l in e.views[v].top..last {
         let (a, b) = (t.line_start(l), t.line_start(l + 1))
-        if b - a > 4096 {
+        if b - a > 4096 && w.folds.is_empty() && w.blocks.is_empty() {
             if w.on { let rows = wrap_line(t, l, w); a = rows[std.num.min(skip, rows.len() - 1)].from; b = std.num.min(b, rows[std.num.min(skip + r.h, rows.len()) - 1].to) }
             else { a = at_column(t, l, left, w.tab); b = std.num.max(a, std.num.min(b, at_column(t, l, left + r.w, w.tab) + 1)) }
         }
@@ -423,19 +550,23 @@ pub fn Editor.draw(mut e: Editor, mut g: terminal.Grid, s: Skin, cols: u64, rows
     }
     let y = rows - 1
     if e.picker is .Some(k) { if e.prompt is .Some(p) { draw_picker(mut g, e, s, k, p); return } }
-    if e.prompt is .Some(p) { draw_prompt(mut g, e, s, p, y, cols) }
+    let waits = waits_for(e)
+    if e.prompt is .Some(p) { draw_prompt(mut g, e, s, p, y, cols); if waits is .Some(x) { draw_info(mut g, s, e.area, x.1, x.2) } }
     else {
         put(mut g, 0, y, cols, e.status, if e.failed { s.error.over(s.text) } else { s.text })
-        let right = "${if e.count > 0 { "${e.count}" } else { "" }}${show_keys(e.keys)}${if e.recording is .Some(r) { "  [${std.text.from_scalar(r)}]" } else { "" }} "
+        let keys = if waits is .Some(x) { x.0.clone() } else { show_keys(e.keys) }
+        let right = "${if e.count > 0 { "${e.count}" } else { "" }}${keys}${if e.recording is .Some(r) { "  [${std.text.from_scalar(r)}]" } else { "" }} "
         let n = cells(right)
         if n > 1 && n < cols { put(mut g, cols - n, y, n, right, s.text) }
         if e.status.is_empty() && e.opts.lsp_progress {
             let what = e.busy_with()
             if !what.is_empty() { let _ = put(mut g, 0, y, cols, what, s.number.over(s.text)) }
         }
-        if std.mem.take(mut e.menu) is .Some(m) { draw_menu(mut g, mut e, s, m); e.menu = .Some(move m) }
+        let under = draw_typed(mut g, mut e, s)
+        if std.mem.take(mut e.menu) is .Some(m) { draw_menu(mut g, mut e, s, m, under); e.menu = .Some(move m) }
         draw_popup(mut g, mut e, s)
         if !e.info.is_empty() { draw_info(mut g, s, e.area, "", e.info.lines()) }
+        else if waits is .Some(x) { draw_info(mut g, s, e.area, x.1, x.2) }
         else if !e.keys.is_empty() { draw_info(mut g, s, e.area, menu_name(e.keys), next_keys(e)) }
     }
 }

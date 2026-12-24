@@ -1,0 +1,296 @@
+namespace bx
+
+/// A page of random words, tabs, wide letters and formulas, and the folds for it.
+priv fn random_page(seed: u64) -> (str, Vec<Fold>) {
+    let r = seed * 7919 + 1
+    let out = ""
+    let folds: Vec<Fold> = []
+    for _ in 0..60 {
+        r = (r * 1103515245 + 12345) % 2147483648
+        let n = r / 65536
+        match n % 8 {
+            0 | 1 => {
+                let from = out.len()
+                out.push("$$")
+                out.push(std.text.repeat("x+", n / 8 % 20))
+                out.push("y$$")
+                folds.push(Fold { from, to: out.len(), cols: 1 + n / 200 % 12, above: n / 3000 % 3, below: n / 9000 % 2 })
+            }
+            2 => out.push("\n")
+            3 => out.push("\t")
+            4 => out.push("漢é ")
+            5 => out.push(std.text.repeat("long", n / 8 % 12))
+            _ => out.push("word ")
+        }
+    }
+    out.push("\n")
+    (out, folds)
+}
+
+test "rows, columns and places agree when formulas are folded" {
+    for seed in 0..300 {
+        let (page, folds) = random_page(seed)
+        let t = Text.from_str(page)
+        let w = Wrap { width: 14 + seed % 40, tab: 4, on: seed % 4 != 0, folds }
+        for line in 0..t.line_count() {
+            let all = wrap_line(t, line, w)
+            // Each row of text has those above and below it that its tallest formulas need.
+            for i in 0..all.len() {
+                let r = all[i]
+                if i > 0 { assert if r.at <= 0 && all[i - 1].at >= 0 && r.from != all[i - 1].from { true } else { r.at == all[i - 1].at + 1 && r.from == all[i - 1].from } }
+                for f in w.folds { if f.from >= r.from && f.from < r.to && r.at == 0 { assert i >= f.above && i + f.below < all.len(); assert all[i - f.above].from == r.from && all[i + f.below].from == r.from } }
+                assert all[row_with(all, r.from)].at == 0
+            }
+            let rows = all.filter { r => r.at == 0 }
+            assert rows[0].from == t.line_start(line)
+            assert rows[rows.len() - 1].to == t.line_end(line)
+            for i in 0..rows.len() {
+                let r = rows[i]
+                if i > 0 { assert rows[i - 1].to == r.from }
+                // A row ends where a formula does, never inside one.
+                for f in w.folds { assert r.to <= f.from || r.to >= f.to }
+                // Only what is too wide by itself sticks out.
+                let whole = if w.fold_at(r.from) is .Some(f) { f.to } else { t.next(r.from) }
+                if w.on && r.to > whole { assert w.cell_of(t, r, r.to) <= w.width }
+                let p = r.from
+                let cell = r.pad
+                while p < r.to {
+                    let next = if w.fold_at(p) is .Some(f) { f.to } else { t.next(p) }
+                    assert w.cell_of(t, r, p) == cell
+                    let end = w.cell_of(t, r, next)
+                    for c in cell..end { assert at_cell(t, r, i + 1 == rows.len(), c, w) == p }
+                    cell = end
+                    p = next
+                }
+            }
+        }
+    }
+}
+
+priv fn math_page(text: str, wrap: bool, tall: bool) -> Editor {
+    let e = Editor.new()
+    let d = e.add_doc(Text.from_str(text))
+    e.show(d)
+    e.opts.soft_wrap = wrap
+    e.area = Rect { x: 0, y: 0, w: 40, h: 12 }
+    let k = e.here()
+    let at: u64 = 0
+    while tex.find_math(e.docs[k].text.bytes.view_of(), at) is .Some(x) {
+        let r = x.at * 31 % 7
+        if x.display { e.docs[k].folds.push(Fold { from: x.at, to: x.end, cols: 3, below: r, block: true, marks: 2 }) }
+        else { e.docs[k].folds.push(Fold { from: x.at, to: x.end, cols: 3, above: if tall { r % 3 } else { 0 }, below: if tall { r % 2 } else { 0 } }) }
+        at = x.end
+    }
+    e
+}
+
+priv fn shut(e: Editor) -> Vec<u64> { let w = e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))); w.folds.map { f => f.from } }
+
+test "only the formulas with a cursor show their source" {
+    let e = math_page("a $$x+y$$ $$b$$\nc $$z^2$$ d\ne $$w$$ f\n", true, false)
+    assert shut(e) == [2, 8, 14, 24]
+    for at in 2..7 { e.set_sel(Sel.one(Range.at(at))); assert shut(e) == [8, 14, 24] }
+    e.set_sel(Sel.one(Range.at(7)))
+    assert shut(e) == [2, 8, 14, 24]
+    e.set_sel(Sel.one(Range { anchor: 0, head: 15 }))
+    assert shut(e) == [24]
+}
+
+test "an edit moves the folds after it and drops the one it touches" {
+    let e = math_page("a $$x+y$$ b\nc $$z^2$$ d\n", true, false)
+    e.change([Edit { from: 0, to: 0, text: b"##".to_vec() }], .None)
+    let d = e.here()
+    assert e.docs[d].folds == [Fold { from: 4, to: 9, cols: 3 }, Fold { from: 14, to: 19, cols: 3 }]
+    e.change([Edit { from: 6, to: 7, text: b"-".to_vec() }], .None)
+    assert e.docs[d].folds == [Fold { from: 14, to: 19, cols: 3 }]
+}
+
+test "down and up get through formulas, and the cursor stays on screen" {
+    provide { Ts, std.sys.Host } {
+        for seed in 0..60 {
+            let (page, _) = random_page(seed)
+            // Blocks of one to six lines, some with more rows than lines and some with fewer.
+            page = "$$$$x$$$$\n$page\n$$$$\n${std.text.repeat("x\n", seed % 5)}$$$$\n\n$page$$$$\ny\n$$$$\n"
+            for wrap in [false, true] {
+                let e = math_page(page, wrap, true)
+                assert e.docs[e.here()].folds.filter({ f => f.block }).len() == 3
+                let last = e.text().line_count() - 1
+                for down in [true, false] {
+                    let steps: u64 = 0
+                    loop {
+                        let was = e.sel().lead().cursor(e.text())
+                        if down { move_visual_line_down(mut e) } else { move_visual_line_up(mut e) }
+                        e.follow_cursor(e.focus)
+                        let now = e.sel().lead().cursor(e.text())
+                        assert if down { now >= was } else { now <= was }
+                        if now == was { break }
+                        let a = e.text_area(e.focus, e.rect_of(e.focus))
+                        let w = e.wrap_in(e.focus, a)
+                        let top = Spot { line: e.views[e.focus].top, row: e.views[e.focus].top_row }
+                        let spot = spot_of(e.text(), now, w)
+                        assert !spot.above(top)
+                        assert rows_between(e.text(), top, spot, w, 100) < a.h
+                        steps += 1
+                        assert steps < 1000
+                    }
+                    assert e.text().line_of(e.sel().lead().cursor(e.text())) == if down { last } else { 0 }
+                }
+                // The wheel gets to the end and back too.
+                for down in [true, false] {
+                    for _ in 0..200 { scroll(mut e, 3, down); e.follow_cursor(e.focus) }
+                    assert if down { e.views[e.focus].top + 12 > last } else { e.views[e.focus].top == 0 && e.views[e.focus].top_row == 0 }
+                }
+            }
+        }
+    }
+}
+
+test "a block has every line of its source and every row of its picture once" {
+    for lines in 1..8 {
+        for below in 0..9 {
+            let source = "$$$$${std.text.repeat("\n", lines - 1)}$$$$"
+            let t = Text.from_str("a\n$source\nb\n")
+            let w = Wrap { width: 40, tab: 4, on: false, blocks: [Fold { from: 2, to: 2 + source.len(), cols: 5, below, block: true, marks: 2 }] }
+            assert w.part_of(t, 0).is_none() && w.part_of(t, lines + 1).is_none()
+            let seen: u64 = 0
+            let rows: u64 = 0
+            for line in 1..lines + 1 {
+                let p = w.part_of(t, line) ?? { assert false; continue }
+                assert p.first == rows && wrap_line(t, line, w).len() == p.rows
+                for i in 0..p.rows { if p.row(i) is .Some(k) { assert k.to_u64() == seen; seen += 1 } }
+                rows += p.rows
+            }
+            assert seen == below + 1 && rows == std.num.max(lines, below + 1)
+            assert rows_between(t, Spot { line: 0 }, Spot { line: lines + 1 }, w, 100) == rows + 1
+            // Open, it takes as many rows, with those it does not need after its source.
+            let open = Wrap { width: 40, tab: 4, on: false, open: w.blocks.clone() }
+            for line in 1..lines { assert wrap_line(t, line, open).len() == 1 }
+            assert wrap_line(t, lines, open).len() == rows - lines + 1
+        }
+    }
+}
+
+/// A page as it is shown, without a terminal. Answers false if this machine has no font for math.
+priv fn typeset(mut e: Editor) -> bool needs { std.sys.Fs } {
+    let d = e.here()
+    e.docs[d].lang = "markdown"
+    e.docs[d].path = "/tmp/bx-math-test.md"
+    e.docs[d].folds = []
+    e.opts.math = true
+    e.maths.able = true
+    e.maths.cell = .Some(tex.Cell.guess(16, 34))
+    e.prepare_math()
+    !e.maths.font.is_empty()
+}
+/// The mistakes told, each as the source it is about and what is said.
+priv fn said(e: Editor) -> Vec<str> { e.docs[e.here()].diags.map { x => "${std.sys.decode_utf8_lossy(e.text().bytes.view_range(x.from, x.to).to_vec())}: ${x.text}" } }
+priv fn worked(e: Editor) -> Vec<u64> { e.docs[e.here()].folds.filter({ f => f.typed }).map { f => f.from } }
+
+test "a formula that is wrong or not finished says so, but not while it is typed" {
+    provide { Ts, std.sys.Host } {
+        let e = math_page("a $$\\frac{a}{b$$ b $$\\sqrt{x}$$ c $$\\alhpa$$ d $$x+\\al$$\n", true, false)
+        if !typeset(mut e) { return }
+        assert said(e) == ["{: This { is never closed. Add a } where it should end.", "\\alhpa: There is no command \\alhpa. Did you mean \\alpha?", "\\al: There is no command \\al."]
+        assert e.docs[e.here()].folds.map({ f => f.bare }) == [true, false, true, true]
+        // In insert mode the one at the cursor is let be.
+        e.set_sel(Sel.one(Range.at(5)))
+        insert_mode(mut e)
+        e.prepare_math()
+        assert said(e).len() == 2 && worked(e) == [2]
+        normal_mode(mut e)
+        e.prepare_math()
+        assert said(e).len() == 3
+        // Mended, nothing is said, and without the setting neither.
+        e.change([Edit { from: 13, to: 13, text: b"}".to_vec() }], .None)
+        e.prepare_math()
+        assert said(e).len() == 2
+        e.opts.math = false
+        e.prepare_math()
+        assert said(e).is_empty() && e.reports.is_empty()
+    }
+}
+
+test "a formula that was changed or rested in shows its picture until the cursor leaves" {
+    provide { Ts, std.sys.Host } {
+        let e = math_page("ab $$\\frac{1}{2}$$ c $$y$$\n", true, false)
+        if !typeset(mut e) { return }
+        let tall = e.docs[e.here()].folds[0]
+        assert tall.above + tall.below > 0
+        e.now_ns = 5_000_000_000
+        e.pressed_ns = e.now_ns
+        // Passing through is no work, nor is a change beside it.
+        e.set_sel(Sel.one(Range.at(10)))
+        e.prepare_math()
+        assert worked(e).is_empty()
+        e.change([Edit { from: 0, to: 1, text: [] }], .None)
+        e.prepare_math()
+        assert worked(e).is_empty()
+        // A change in it is, and it keeps its rows.
+        e.change([Edit { from: 9, to: 10, text: b"7".to_vec() }], .None)
+        e.prepare_math()
+        assert worked(e) == [2]
+        let f = e.docs[e.here()].folds[0]
+        assert f.above == tall.above && f.below == tall.below
+        e.set_sel(Sel.one(Range.at(4)))
+        e.prepare_math()
+        assert worked(e) == [2]
+        e.set_sel(Sel.one(Range.at(0)))
+        e.prepare_math()
+        assert worked(e).is_empty() && !e.docs[e.here()].folds[0].bare && e.maths.rest_at == 0
+        // Staying in one shows it too, and moving about in it does not take that away.
+        e.set_sel(Sel.one(Range.at(4)))
+        e.prepare_math()
+        assert worked(e).is_empty() && e.maths.rest_at > e.now_ns
+        e.now_ns = e.maths.rest_at
+        e.prepare_math()
+        assert worked(e) == [2] && e.maths.rest_at == 0
+        e.pressed_ns = e.now_ns
+        e.set_sel(Sel.one(Range.at(6)))
+        e.prepare_math()
+        assert worked(e) == [2]
+    }
+}
+
+test "a formula being typed stays one until the cursor leaves it" {
+    provide { Ts, std.sys.Host } {
+        // What is typed at `|`, and what the formula is then. A space, a backslash or an empty line there ends it for Markdown.
+        for (text, keys, want) in [
+            ("a $$x|$$ b $$y$$\n", " ", "$$x $$"), ("a $$x|$$ b $$y$$\n", "\\", "$$x\\$$"), ("a $$x|$$ b $$y$$\n", " \\in  ", "$$x \\in  $$"),
+            ("a $$x|$$ b $$y$$\n", "<", "$$$$"), ("a $$x|$$ b $$y$$\n", "< z", "$$ z$$"),
+            ("$$$$\nx|\n$$$$\n\n$$$$\ny\n$$$$\n", "\n", "$$$$\nx\n\n$$$$"), ("$$$$\nx|\n$$$$\n\n$$$$\ny\n$$$$\n", "\n\n\n", "$$$$\nx\n\n\n\n$$$$"),
+        ] {
+            let at = text.find("|") catch { std.NotFound => 0 }
+            let e = math_page(text.replace("|", ""), true, false)
+            e.set_sel(Sel.one(Range.at(at)))
+            insert_mode(mut e)
+            if !typeset(mut e) { return }
+            for c in keys.chars() {
+                if c == '\n' { insert_newline(mut e) } else if c == '<' { delete_char_backward(mut e) } else { insert_char(mut e, c) }
+                e.prepare_math()
+                // At every key, and the one after it is still found.
+                assert worked(e).len() == 1 && e.docs[e.here()].folds.len() == 2
+            }
+            let f = e.docs[e.here()].folds[0]
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_range(f.from, f.to).to_vec()) == want
+            // Esc and moving about in it are not leaving.
+            normal_mode(mut e)
+            e.prepare_math()
+            assert worked(e) == [f.from]
+            e.set_sel(Sel.one(Range.at(f.from)))
+            e.prepare_math()
+            assert worked(e) == [f.from]
+            e.set_sel(Sel.one(Range.at(e.text().len())))
+            e.prepare_math()
+            assert worked(e).is_empty()
+        }
+        // Tab leaves it, past the space.
+        let e = math_page("$$x$$ b\n", true, false)
+        e.set_sel(Sel.one(Range.at(2)))
+        insert_mode(mut e)
+        if !typeset(mut e) { return }
+        insert_char(mut e, ' ')
+        e.prepare_math()
+        smart_tab(mut e)
+        assert e.sel().lead().cursor(e.text()) == 4
+    }
+}

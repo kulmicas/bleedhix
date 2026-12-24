@@ -6,6 +6,12 @@ priv fn frame(e: Editor) -> (Rect, Wrap) {
     (a, e.wrap_in(e.focus, a))
 }
 
+/// The character at column `goal` of a row.
+priv fn land(t: Text, to: Spot, w: Wrap, goal: u64) -> u64 {
+    let rows = wrap_line(t, to.line, w)
+    at_cell(t, rows[to.row], rows[to.row].to == rows[rows.len() - 1].to, goal, w)
+}
+
 /// Move cursors up or down by rows on screen, which differ from lines when long lines wrap.
 priv fn move_rows(mut e: Editor, n: u64, down: bool) {
     let (_, w) = frame(e)
@@ -24,10 +30,10 @@ priv fn move_rows(mut e: Editor, n: u64, down: bool) {
             let k = row_with(rows, at)
             let goal = if known { e.views[e.focus].goals[i] } else { w.cell_of(t, rows[k], at) }
             goals.push(goal)
-            let to = Spot { line, row: k }.step(t, w, n, down)
+            let to = Spot { line, row: k }.along(t, w, n, down)
+            if e.docs[e.here()].guide { let past = past_fences(t, to.line, down); if past != to.line { to = Spot { line: past } } }
             if extend && t.line_start(to.line) == t.len() { ranges.push(r); continue }
-            let there = wrap_line(t, to.line, w)
-            ranges.push(r.put_cursor(t, at_cell(t, there[to.row], to.row + 1 == there.len(), goal, w), extend))
+            ranges.push(r.put_cursor(t, land(t, to, w, goal), extend))
         }
     }
     let next = Sel.of(move ranges, sel.primary)
@@ -36,10 +42,12 @@ priv fn move_rows(mut e: Editor, n: u64, down: bool) {
     e.views[e.focus].goal_sel = move now
     e.views[e.focus].goals = move goals
 }
+/// Whether up and down go by what is on screen, not by the text: when lines wrap, and beside pictures.
+priv fn by_rows(e: Editor) -> bool { e.opts.soft_wrap || e.docs[e.here()].guide || !e.docs[e.here()].folds.is_empty() }
 /// Move down one row on screen.
-fn move_visual_line_down(mut e: Editor) { let n = e.times(); if e.opts.soft_wrap { move_rows(mut e, n, true) } else { move_line_down(mut e) } }
+fn move_visual_line_down(mut e: Editor) { let n = e.times(); if by_rows(e) { move_rows(mut e, n, true) } else { move_line_down(mut e) } }
 /// Move up one row on screen.
-fn move_visual_line_up(mut e: Editor) { let n = e.times(); if e.opts.soft_wrap { move_rows(mut e, n, false) } else { move_line_up(mut e) } }
+fn move_visual_line_up(mut e: Editor) { let n = e.times(); if by_rows(e) { move_rows(mut e, n, false) } else { move_line_up(mut e) } }
 
 /// Scroll by rows, taking the cursor along only when it would leave the screen.
 pub fn scroll(mut e: Editor, n: u64, down: bool) {
@@ -47,12 +55,26 @@ pub fn scroll(mut e: Editor, n: u64, down: bool) {
     if a.h == 0 { return }
     let v = e.focus
     let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
-    let sel = e.sel()
     let top = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(e.text(), w, n, down)
     let last = last_line(e.text())
     if top.line > last { top = Spot { line: last } }
-    e.views[v].top = top.line
-    e.views[v].top_row = top.row
+    for _ in 0..4 {
+        e.views[v].top = top.line
+        e.views[v].top_row = top.row
+        let was = wrap_line(e.text(), top.line, w)[top.row]
+        if !keep_in(mut e, top, off, down) { return }
+        // A formula that opens or closes for the cursor moves the rows after it; the same text stays on top.
+        w = frame(e).1
+        let rows = wrap_line(e.text(), top.line, w)
+        let k = row_with(rows, was.from)
+        let i = k.to_i64() + was.at
+        top.row = if i >= 0 && i.to_u64() < rows.len() && rows[i.to_u64()].from == rows[k].from { i.to_u64() } else { k }
+    }
+}
+/// Bring the cursor to where it may stay with `top` on top, or past a picture that is there. Answers whether it moved.
+priv fn keep_in(mut e: Editor, top: Spot, off: u64, down: bool) -> bool {
+    let (a, w) = frame(e)
+    let sel = e.sel()
     {
         let t = e.text()
         let r = sel.lead()
@@ -61,14 +83,16 @@ pub fn scroll(mut e: Editor, n: u64, down: bool) {
         // At the very top the cursor may stay in the margin.
         let high = if top.line == 0 && top.row == 0 { top } else { top.step(t, w, off, true) }
         let low = top.step(t, w, a.h - 1 - off, true)
-        let to = if spot.above(high) { high } else if low.above(spot) { low } else { return }
-        let rows = wrap_line(t, to.line, w)
+        let to = if spot.above(high) { high } else if low.above(spot) { low } else { return false }
+        if wrap_line(t, to.line, w)[to.row].at != 0 { to = to.along(t, w, 1, down) }
+        if e.docs[e.here()].guide { let past = past_fences(t, to.line, down); if past != to.line { to = Spot { line: past } } }
         let mine = wrap_line(t, spot.line, w)[spot.row]
         let col = w.cell_of(t, mine, at)
-        sel.ranges[sel.primary] = r.put_cursor(t, at_cell(t, rows[to.row], to.row + 1 == rows.len(), col, w), extending(e))
+        sel.ranges[sel.primary] = r.put_cursor(t, land(t, to, w, col), extending(e))
     }
     let next = Sel.of(move sel.ranges, sel.primary)
     e.set_sel(next)
+    true
 }
 
 priv fn page(e: Editor) -> u64 { let (a, _) = frame(e); std.num.max(a.h, 1) }

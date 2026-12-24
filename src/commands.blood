@@ -484,7 +484,7 @@ pub fn find_command(name: str) -> Option<u32> {
 
 /// Every `:` command: name, other names, usage and help. `!` in the usage means it can be forced;
 /// `...` that it takes the rest of the line as it is.
-const TYPED: [(str, str, str, str); 64] = [
+const TYPED: [(str, str, str, str); 65] = [
     ("append-output", "", "command...", "Insert a shell command's output after each selection."),
     ("buffer-close", "bc bclose", "!", "Close this buffer."),
     ("buffer-close-all", "bca bcloseall", "!", "Close every buffer."),
@@ -507,6 +507,7 @@ const TYPED: [(str, str, str, str); 64] = [
     ("format", "fmt", "", "Format the file."),
     ("get-option", "get", "[option]", "Show a setting."),
     ("goto", "g", "[line]", "Go to a line."),
+    ("guide", "tutor", "", "Learn the best of bx by trying it out."),
     ("hsplit", "hs sp", "[path]", "Split below, showing this file or another."),
     ("hsplit-new", "hnew", "", "Split below with a new scratch buffer."),
     ("hterminal", "hterm", "command...", "Open a terminal below, running your shell or a command."),
@@ -575,48 +576,49 @@ pub fn run_typed(mut e: Editor, id: u32, a: Args) needs { Ts } {
         19 => ex_format(mut e, a)
         20 => ex_get(mut e, a)
         21 => ex_goto(mut e, a)
-        22 => ex_hsplit(mut e, a)
-        23 => ex_hsplit_new(mut e, a)
-        24 => ex_hterminal(mut e, a)
-        25 => ex_indent_style(mut e, a)
-        26 => ex_insert_output(mut e, a)
-        27 => ex_later(mut e, a)
-        28 => ex_line_ending(mut e, a)
-        29 => ex_lsp_restart(mut e, a)
-        30 => ex_lsp_stop(mut e, a)
-        31 => ex_lsp_command(mut e, a)
-        32 => ex_move(mut e, a)
-        33 => ex_new(mut e, a)
-        34 => ex_open(mut e, a)
-        35 => ex_pipe(mut e, a)
-        36 => ex_pipe_to(mut e, a)
-        37 => ex_quit(mut e, a)
-        38 => ex_quit_all(mut e, a)
-        39 => ex_read(mut e, a)
-        40 => ex_redraw(mut e, a)
-        41 => ex_reflow(mut e, a)
-        42 => ex_reload(mut e, a)
-        43 => ex_reload_all(mut e, a)
-        44 => ex_diffget(mut e, a)
-        45 => ex_sh(mut e, a)
-        46 => ex_language(mut e, a)
-        47 => ex_set(mut e, a)
-        48 => ex_set_register(mut e, a)
-        49 => ex_pwd(mut e, a)
-        50 => ex_sort(mut e, a)
-        51 => ex_terminal(mut e, a)
-        52 => ex_theme(mut e, a)
-        53 => ex_toggle(mut e, a)
-        54 => ex_update(mut e, a)
-        55 => ex_vsplit(mut e, a)
-        56 => ex_vsplit_new(mut e, a)
-        57 => ex_write(mut e, a)
-        58 => ex_write_all(mut e, a)
-        59 => ex_write_buffer_close(mut e, a)
-        60 => ex_write_quit(mut e, a)
-        61 => ex_write_quit_all(mut e, a)
-        62 => ex_yank_diagnostic(mut e, a)
-        63 => ex_yank_join(mut e, a)
+        22 => ex_guide(mut e, a)
+        23 => ex_hsplit(mut e, a)
+        24 => ex_hsplit_new(mut e, a)
+        25 => ex_hterminal(mut e, a)
+        26 => ex_indent_style(mut e, a)
+        27 => ex_insert_output(mut e, a)
+        28 => ex_later(mut e, a)
+        29 => ex_line_ending(mut e, a)
+        30 => ex_lsp_restart(mut e, a)
+        31 => ex_lsp_stop(mut e, a)
+        32 => ex_lsp_command(mut e, a)
+        33 => ex_move(mut e, a)
+        34 => ex_new(mut e, a)
+        35 => ex_open(mut e, a)
+        36 => ex_pipe(mut e, a)
+        37 => ex_pipe_to(mut e, a)
+        38 => ex_quit(mut e, a)
+        39 => ex_quit_all(mut e, a)
+        40 => ex_read(mut e, a)
+        41 => ex_redraw(mut e, a)
+        42 => ex_reflow(mut e, a)
+        43 => ex_reload(mut e, a)
+        44 => ex_reload_all(mut e, a)
+        45 => ex_diffget(mut e, a)
+        46 => ex_sh(mut e, a)
+        47 => ex_language(mut e, a)
+        48 => ex_set(mut e, a)
+        49 => ex_set_register(mut e, a)
+        50 => ex_pwd(mut e, a)
+        51 => ex_sort(mut e, a)
+        52 => ex_terminal(mut e, a)
+        53 => ex_theme(mut e, a)
+        54 => ex_toggle(mut e, a)
+        55 => ex_update(mut e, a)
+        56 => ex_vsplit(mut e, a)
+        57 => ex_vsplit_new(mut e, a)
+        58 => ex_write(mut e, a)
+        59 => ex_write_all(mut e, a)
+        60 => ex_write_buffer_close(mut e, a)
+        61 => ex_write_quit(mut e, a)
+        62 => ex_write_quit_all(mut e, a)
+        63 => ex_yank_diagnostic(mut e, a)
+        64 => ex_yank_join(mut e, a)
         _ => {}
     }
 }

@@ -10,7 +10,7 @@ pub fn Editor.view_at(e: Editor, id: u64) -> Option<u64> {
 }
 
 /// A scratch buffer nobody has typed in.
-priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && e.docs[d].term.is_empty() && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
+priv fn Editor.is_blank(e: Editor, d: u64) -> bool { e.docs[d].path.is_empty() && e.docs[d].term.is_empty() && !e.docs[d].guide && !e.docs[d].is_changed() && e.docs[d].history.revs.len() < 2 }
 
 /// Show a document in the focused view.
 pub fn Editor.show(mut e: Editor, id: u64) {

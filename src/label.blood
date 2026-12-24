@@ -12,6 +12,8 @@ fn goto_word(mut e: Editor) {
     let from = t.line_start(v.top)
     let end = t.line_start(std.num.min(v.top + e.rect_of(e.focus).h, t.line_count()))
     let at = e.sel().lead().cursor(t)
+    let (shut, _) = e.folds_in(e.focus, e.here(), e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))).width)
+    let folds = shut.filter { f => f.to > from && f.from < end }
     let ahead: Vec<Range> = []
     let behind: Vec<Range> = []
     let p = from
@@ -20,6 +22,8 @@ fn goto_word(mut e: Editor) {
         let q = p
         let n: u64 = 0
         while q < end && class_at(t, q) == Class.Word { q = t.next(q); n += 1 }
+        // Nor is there a place for one in a picture.
+        if folds.any({ f => f.from < q && p < f.to }) { p = q; continue }
         // One letter has no room for a label, and the cursor is already in its own word.
         if n > 1 && p > at { ahead.push(Range { anchor: p, head: q }) }
         if n > 1 && q <= at { behind.push(Range { anchor: p, head: q }) }

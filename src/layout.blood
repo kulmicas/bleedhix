@@ -1,8 +1,51 @@
 namespace bx
 
 /// How lines become rows on screen. `hints` are cells shown before a character that are not in
-/// the text, as (position, cells), in order.
-pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool, pub hints: Vec<(u64, u64)> = [] }
+/// the text, as (position, cells), in order. `folds` are formulas shown as pictures, in order too,
+/// `blocks` those that have lines to themselves, and `open` those of both that show their source for now but keep
+/// the height of the picture.
+pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool, pub hints: Vec<(u64, u64)> = [], pub folds: Vec<Fold> = [], pub blocks: Vec<Fold> = [], pub open: Vec<Fold> = [] }
+
+/// Whether every line has one row.
+fn Wrap.flat(w: Wrap) -> bool { !w.on && w.blocks.is_empty() && !w.folds.any { f => f.above + f.below > 0 } && !w.open.any { f => f.above + f.below > 0 } }
+/// What a line shows of the block it is in.
+pub fn Wrap.part_of(w: Wrap, t: Text, line: u64) -> Option<Part> {
+    if w.blocks.is_empty() { return .None }
+    let (from, end) = (t.line_start(line), t.line_end(line))
+    let lo: u64 = 0
+    let hi = w.blocks.len()
+    while lo < hi { let mid = (lo + hi) / 2; if w.blocks[mid].from <= end { lo = mid + 1 } else { hi = mid } }
+    if lo > 0 && w.blocks[lo - 1].to >= from { .Some(w.blocks[lo - 1].part(t, line)) } else { .None }
+}
+
+/// The first fold that starts at or after `p`, in `folds`.
+priv fn Wrap.fold_from(w: Wrap, p: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = w.folds.len()
+    while lo < hi { let mid = (lo + hi) / 2; if w.folds[mid].from < p { lo = mid + 1 } else { hi = mid } }
+    lo
+}
+/// The fold that starts at `p`.
+pub fn Wrap.fold_at(w: Wrap, p: u64) -> Option<Fold> {
+    let i = w.fold_from(p)
+    if i < w.folds.len() && w.folds[i].from == p { .Some(w.folds[i]) } else { .None }
+}
+priv fn Wrap.has_fold(w: Wrap, from: u64, to: u64) -> bool { let i = w.fold_from(from); i < w.folds.len() && w.folds[i].from < to }
+/// Cells from `from` to `to`, as `width_between` but with folds. A place inside a fold counts as its start.
+pub fn Wrap.wide(w: Wrap, t: Text, from: u64, to: u64, col: u64) -> u64 {
+    let c = col
+    let p = from
+    let i = w.fold_from(from)
+    while i < w.folds.len() && w.folds[i].from < to {
+        let f = w.folds[i]
+        c += width_between(t, p, f.from, c, w.tab)
+        if f.to > to { return c - col }
+        c += f.cols
+        p = f.to
+        i += 1
+    }
+    c + width_between(t, p, to, c, w.tab) - col
+}
 
 /// Cells of hints in front of the character at `p`.
 pub fn Wrap.before(w: Wrap, p: u64) -> u64 {
@@ -16,7 +59,12 @@ priv fn Wrap.hint_from(w: Wrap, p: u64) -> u64 {
     while lo < hi { let mid = (lo + hi) / 2; if w.hints[mid].0 < p { lo = mid + 1 } else { hi = mid } }
     lo
 }
-priv fn Wrap.next_hint(w: Wrap, p: u64) -> u64 { let i = w.hint_from(p); if i < w.hints.len() { w.hints[i].0 } else { std.u64.MAX } }
+/// The next hint or fold at or after `p`.
+priv fn Wrap.next_stop(w: Wrap, p: u64) -> u64 {
+    let i = w.hint_from(p)
+    let k = w.fold_from(p)
+    std.num.min(if i < w.hints.len() { w.hints[i].0 } else { std.u64.MAX }, if k < w.folds.len() { w.folds[k].from } else { std.u64.MAX })
+}
 /// Cells of hints in front of the characters in `from..to`.
 pub fn Wrap.within(w: Wrap, from: u64, to: u64) -> u64 {
     let n: u64 = 0
@@ -25,12 +73,13 @@ pub fn Wrap.within(w: Wrap, from: u64, to: u64) -> u64 {
     n
 }
 /// The column in a row, its padding included, of the character at `at`.
-pub fn Wrap.cell_of(w: Wrap, t: Text, r: Row, at: u64) -> u64 { r.pad + width_between(t, r.from, at, r.col, w.tab) + w.within(r.from, at + 1) }
+pub fn Wrap.cell_of(w: Wrap, t: Text, r: Row, at: u64) -> u64 { r.pad + w.wide(t, r.from, at, r.col) + w.within(r.from, at + 1) }
 
 /// The part of a line one row shows. `col` is the line's column where it starts, `pad` the
-/// empty cells in front of it.
+/// empty cells in front of it. Formulas that are taller than a row need more of them: those have the same
+/// text, and `at` says how far below the row with the text they are.
 @derive(Copy, Eq)
-pub struct Row { pub from: u64, pub to: u64, pub col: u64 = 0, pub pad: u64 = 0 }
+pub struct Row { pub from: u64, pub to: u64, pub col: u64 = 0, pub pad: u64 = 0, pub at: i64 = 0 }
 
 /// A row on screen: the line, and which of its rows.
 @derive(Copy, Eq)
@@ -44,10 +93,37 @@ const DEEPEST_PAD: u64 = 40
 pub const WRAP_MARK: u64 = 2
 
 pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
+    if w.part_of(t, line) is .Some(p) {
+        let rows: Vec<Row> = []
+        for i in 0..p.rows { rows.push(Row { from: t.line_start(line), to: t.line_end(line), at: i.to_i64() }) }
+        return rows
+    }
+    let rows = break_line(t, line, w)
+    let (start, end) = (t.line_start(line), t.line_end(line))
+    let open = w.open.filter { f => f.from <= end && f.to >= start }
+    if !open.is_empty() && open[0].block {
+        let last = rows[rows.len() - 1]
+        for i in 1..open[0].part(t, line).rows { rows.push(Row { at: i.to_i64(), ..last }) }
+        return rows
+    }
+    if open.is_empty() && !w.has_fold(start, end) { return rows }
+    let out: Vec<Row> = []
+    for r in rows {
+        let above: u64 = 0
+        let below: u64 = 0
+        let i = w.fold_from(r.from)
+        while i < w.folds.len() && w.folds[i].from < r.to { above = std.num.max(above, w.folds[i].above); below = std.num.max(below, w.folds[i].below); i += 1 }
+        for f in open { if f.from >= r.from && f.from < r.to { above = std.num.max(above, f.above); below = std.num.max(below, f.below) } }
+        for k in 0..above + 1 + below { out.push(Row { at: k.to_i64() - above.to_i64(), ..r }) }
+    }
+    out
+}
+/// The rows with text on them.
+priv fn break_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
     let from = t.line_start(line)
     let end = t.line_end(line)
     // A character never takes more cells than bytes, tabs aside.
-    if !w.on || end - from <= w.width && std.bytes.find_byte(t.bytes.view_of(), from, end, '\t') == end && w.within(from, end) == 0 { return [Row { from, to: end }] }
+    if !w.on || end - from <= w.width && std.bytes.find_byte(t.bytes.view_of(), from, end, '\t') == end && w.within(from, end) == 0 && !w.has_fold(from, end) { return [Row { from, to: end }] }
     let rows: Vec<Row> = []
     let pad = column_of(t, text_start(t, line), w.tab)
     pad = if pad > DEEPEST_PAD || pad + WRAP_MARK + 10 > w.width { WRAP_MARK } else { pad + WRAP_MARK }
@@ -63,7 +139,7 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
         // Plain characters that fit in the row and have no hint before them, all at once.
         let used = row.pad + col + hinted - row.col
         if used < w.width {
-            let q = t.plain(p, std.num.min(std.num.min(end, p + w.width - used), w.next_hint(p)))
+            let q = t.plain(p, std.num.min(std.num.min(end, p + w.width - used), w.next_stop(p)))
             col += q - p
             // A word is looked for no further back than one may be long.
             let k = q
@@ -71,11 +147,13 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
             p = q
             if p == end { break }
         }
-        let next = t.next(p)
-        let cells = width_between(t, p, next, col, w.tab)
+        let fold = w.fold_at(p)
+        let next = if fold is .Some(f) { f.to } else { t.next(p) }
+        let cells = if fold is .Some(f) { f.cols } else { width_between(t, p, next, col, w.tab) }
         hinted += w.before(p)
         if row.pad + col + cells + hinted - row.col > w.width && p > row.from {
-            let at_word = word > row.from && col - word_col <= LONGEST_WORD
+            // The word goes along to the next row, if there is room for it there.
+            let at_word = word > row.from && col - word_col <= LONGEST_WORD && pad + col - word_col + cells + w.within(word, next) <= w.width
             let cut = if at_word { word } else { p }
             rows.push(Row { from: row.from, to: cut, col: row.col, pad: row.pad })
             row = Row { from: cut, to: end, col: if at_word { word_col } else { col }, pad }
@@ -89,21 +167,22 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
     rows
 }
 
+/// The row with the text at `at`.
 pub fn row_with(rows: Vec<Row>, at: u64) -> u64 {
     let lo: u64 = 0
     let hi = rows.len()
     while lo + 1 < hi { let mid = (lo + hi) / 2; if rows[mid].from <= at { lo = mid } else { hi = mid } }
-    lo
+    if rows[lo].at > 0 { lo - rows[lo].at.to_u64() } else { lo }
 }
 
 pub fn spot_of(t: Text, at: u64, w: Wrap) -> Spot {
     let line = t.line_of(at)
-    Spot { line, row: if w.on { row_with(wrap_line(t, line, w), at) } else { 0 } }
+    Spot { line, row: if w.flat() { 0 } else { row_with(wrap_line(t, line, w), at) } }
 }
 
 /// The row `n` rows below or above, as far as the text goes.
 pub fn Spot.step(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
-    if !w.on { return Spot { line: if down { std.num.min(s.line + n, t.line_count() - 1) } else { s.line - std.num.min(s.line, n) } } }
+    if w.flat() { return Spot { line: if down { std.num.min(s.line + n, t.line_count() - 1) } else { s.line - std.num.min(s.line, n) } } }
     let line = s.line
     // Rows from the start of `line` to where we want to be.
     if down {
@@ -127,10 +206,28 @@ pub fn Spot.step(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
     Spot { line, row: row - left }
 }
 
+/// The `n`th row with text on it below or above, as far as the text goes.
+pub fn Spot.along(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
+    if w.flat() { return s.step(t, w, n, down) }
+    let here = s
+    let rows = wrap_line(t, here.line, w)
+    for _ in 0..n {
+        let next = here
+        loop {
+            if down {
+                if next.row + 1 < rows.len() { next.row += 1 } else if next.line + 1 < t.line_count() { next = Spot { line: next.line + 1 }; rows = wrap_line(t, next.line, w) } else { return here }
+            } else if next.row > 0 { next.row -= 1 } else if next.line > 0 { rows = wrap_line(t, next.line - 1, w); next = Spot { line: next.line - 1, row: rows.len() - 1 } } else { return here }
+            if rows[next.row].at == 0 { break }
+        }
+        here = next
+    }
+    here
+}
+
 /// Rows from `a` down to `b`, counting no further than `cap`.
 pub fn rows_between(t: Text, a: Spot, b: Spot, w: Wrap, cap: u64) -> u64 {
     if b.line - a.line >= cap { return cap }
-    if !w.on { return b.line - a.line }
+    if w.flat() { return b.line - a.line }
     let n = b.row
     for l in a.line..b.line { n += wrap_line(t, l, w).len(); if n > cap + a.row { return cap } }
     n - a.row
@@ -144,9 +241,10 @@ pub fn at_cell(t: Text, r: Row, last: bool, col: u64, w: Wrap) -> u64 {
     let hinted: u64 = 0
     let p = r.from
     while p < r.to {
-        if c + hinted < col { let q = t.plain(p, std.num.min(std.num.min(r.to, p + col - c - hinted), w.next_hint(p))); c += q - p; p = q; if p == r.to { break } }
-        let next = t.next(p)
-        c += width_between(t, p, next, r.col + c - r.pad, w.tab)
+        if c + hinted < col { let q = t.plain(p, std.num.min(std.num.min(r.to, p + col - c - hinted), w.next_stop(p))); c += q - p; p = q; if p == r.to { break } }
+        let fold = w.fold_at(p)
+        let next = if fold is .Some(f) { f.to } else { t.next(p) }
+        c += if fold is .Some(f) { f.cols } else { width_between(t, p, next, r.col + c - r.pad, w.tab) }
         hinted += w.before(p)
         if c + hinted > col { return p }
         p = next
@@ -162,7 +260,9 @@ pub fn Editor.text_area(e: Editor, v: u64, r: Rect) -> Rect {
 
 /// Columns for the marks and line numbers beside the text.
 pub fn Editor.gutter(e: Editor, v: u64) -> u64 {
-    let n = e.docs[e.doc_at(e.views[v].doc) ?? 0].text.line_count()
+    let d = e.doc_at(e.views[v].doc) ?? 0
+    if e.docs[d].guide { let w = e.rect_of(v).w; return std.num.max((w - std.num.min(w, GUIDE_WIDTH)) / 2, 3) }
+    let n = e.docs[d].text.line_count()
     let digits: u64 = 1
     while n >= 10 { n /= 10; digits += 1 }
     std.num.max(digits, 3) + 4
@@ -178,7 +278,9 @@ pub fn Editor.wrap_in(e: Editor, v: u64, a: Rect) -> Wrap {
     let hints: Vec<(u64, u64)> = []
     if e.opts.inlay_hints { for h in e.docs[d].hints { let n = hints.len(); if n > 0 && hints[n - 1].0 == h.at { hints[n - 1].1 += cells(h.text) } else { hints.push((h.at, cells(h.text))) } } }
     // One column stays free for a cursor on the line's end.
-    Wrap { width: std.num.max(a.w, 2) - 1, tab: e.docs[d].tab_width, on: e.opts.soft_wrap, hints: move hints }
+    let width = std.num.max(a.w, 2) - 1
+    let (folds, open) = e.folds_in(v, d, width)
+    Wrap { width, tab: e.docs[d].tab_width, on: e.opts.soft_wrap || e.docs[d].guide, hints: move hints, folds: folds.filter { f => !f.block }, blocks: folds.filter { f => f.block }, open: move open }
 }
 
 pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {
@@ -226,7 +328,7 @@ pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
     {
         let t = e.docs[d].text
         if top.line >= t.line_count() { top = Spot { line: t.line_count() - 1 } }
-        top.row = if w.on { std.num.min(top.row, wrap_line(t, top.line, w).len() - 1) } else { 0 }
+        top.row = std.num.min(top.row, wrap_line(t, top.line, w).len() - 1)
         let cursor = e.sel_of(v).lead().cursor(t)
         let at = spot_of(t, cursor, w)
         // At the very top the cursor may stay in the margin.
@@ -238,7 +340,7 @@ pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
             let down = rows_between(t, top, at, w, a.h * 2)
             if down + off >= a.h { top = at.step(t, w, if down >= a.h * 2 { a.h / 2 } else { a.h - 1 - off }, false) }
         }
-        let col = column_of(t, cursor, w.tab) + w.within(t.line_start(at.line), cursor + 1)
+        let col = w.wide(t, t.line_start(at.line), cursor, 0) + w.within(t.line_start(at.line), cursor + 1)
         // Less than half the width, or each draw would scroll back what the last one did.
         let side = std.num.min(5, (w.width - 1) / 2)
         if w.on { left = 0 }

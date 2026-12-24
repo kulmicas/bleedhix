@@ -68,6 +68,9 @@ pub fn main() -> u8 {
 fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, std.sys.Env, terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
     let h = terminal.Host.open()
     let size = h.size()
+    e.maths.fit(size)
+    // Another program in this terminal may have pictures too.
+    e.maths.next = (std.perf.now_ns() >> 8).to_u32() & 0xFF_FFFF | 1
     let u = terminal.Screen.from_caps(terminal.caps_from_env(), ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
     let flags = e.key_flags()
     if u.modes.kitty != 0 { u.modes.kitty = flags }
@@ -87,10 +90,19 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
     while !e.quit {
         if themed != e.syntaxes.themes { skin = Skin.of(e.syntaxes.theme.clone()); themed = e.syntaxes.themes }
         e.now_ns = std.perf.now_ns()
-        if e.suspend { e.suspend = false; Sys.pause(); e.redraw = true }
+        if e.suspend { e.suspend = false; e.maths.forget(); let _ = h.write(e.maths.wire); e.maths.wire.clear(); Sys.pause(); e.redraw = true }
+        if e.maths.rest_at > 0 && e.now_ns >= e.maths.rest_at { dirty = true }
         if e.redraw { e.redraw = false; dirty = true; terminal.redraw(mut u.grid, mut u.enc) }
         if dirty && (typed || e.now_ns - drawn >= FRAME_NS) {
+            if e.maths.asked_ns == 0 && e.wants_math() {
+                e.maths.asked_ns = e.now_ns
+                // A picture's number is a color, so it takes all of them.
+                if u.caps.color == terminal.ColorDepth.Truecolor { tex.send_question(mut e.maths.wire) }
+            }
+            e.prepare_math()
             e.draw(mut u.grid, skin, u.cols.to_u64(), u.rows.to_u64())
+            e.maths.sweep()
+            if e.maths.wire.len() > 0 { let _ = h.write(e.maths.wire); e.maths.wire.clear() }
             frames += 1
             let n = u.present(frames)
             if !h.show(mut u, n) { break }
@@ -151,7 +163,11 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
                     typed = true
                  }
                 .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
-                .Resize { .. } => { let s = h.size(); u.fit(s.ws_col, s.ws_row); e.redraw = true; typed = true }
+                .Resize { .. } => { let s = h.size(); u.fit(s.ws_col, s.ws_row); e.maths.fit(s); e.redraw = true; typed = true }
+                .Unknown { span } => {
+                    let from = span.off.to_u64()
+                    if e.maths.asked_ns > 0 && std.sys.decode_utf8_lossy(u.rx.view_range(from, from + span.len.to_u64()).to_vec()).contains("Gi=31;OK") { e.maths.able = true; typed = true }
+                }
                 _ => {}
             }
             // Keys and their jobs in order, so `:w` then `:q` works however fast they come.
@@ -171,6 +187,8 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         if typed { dirty = true }
     }
     for i in 0..io.kids.len() { io.kids[i].stop() }
+    e.maths.forget()
+    if e.maths.wire.len() > 0 { let _ = h.write(e.maths.wire) }
     let _ = h.close()
     end_shells(move shells, mut output)
     e.stop_servers()

@@ -1,10 +1,10 @@
 namespace bx
 
 /// Every setting `:set` knows. `auto-pairs` is a table too, and `shell` a list, in the config file.
-const OPTIONS: [str; 24] = [
+const OPTIONS: [str; 25] = [
     "auto-completion", "auto-format", "auto-pairs", "completion-timeout", "completion-trigger-len", "end-of-line-diagnostics", "idle-timeout", "inline-diagnostics.cursor-line",
     "insert-final-newline", "line-number", "lsp.auto-signature-help", "lsp.display-inlay-hints", "lsp.display-messages", "lsp.display-progress-messages", "lsp.display-signature-help-docs",
-    "lsp.enable", "lsp.goto-reference-include-declaration", "lsp.snippets", "scrolloff", "shell", "soft-wrap.enable", "text-width", "trim-final-newlines", "trim-trailing-whitespace",
+    "lsp.enable", "lsp.goto-reference-include-declaration", "lsp.snippets", "math", "scrolloff", "shell", "soft-wrap.enable", "text-width", "trim-final-newlines", "trim-trailing-whitespace",
 ]
 
 /// A setting's value, written as in the config file.
@@ -23,6 +23,7 @@ fn Editor.option(e: Editor, name: str) -> Option<str> {
         "lsp.enable" => o.lsp
         "lsp.goto-reference-include-declaration" => o.with_declaration
         "lsp.snippets" => o.snippets
+        "math" => o.math
         "soft-wrap.enable" => o.soft_wrap
         "trim-final-newlines" => o.trim_newlines
         "trim-trailing-whitespace" => o.trim_spaces
@@ -96,7 +97,7 @@ fn ex_config_reload(mut e: Editor, a: Args) { e.jobs.push([Job.Config]) }
 /// :config-open - Open the config file.
 fn ex_config_open(mut e: Editor, a: Args) { let path = e.config_path.clone(); e.jobs.push([Job.Open { path, how: Where.Here, line: 0, col: 0 }]) }
 /// :redraw - Draw the whole screen again, after another program wrote over it.
-fn ex_redraw(mut e: Editor, a: Args) { e.redraw = true }
+fn ex_redraw(mut e: Editor, a: Args) { e.redraw = true; e.maths.forget() }
 
 test "every setting can be read and set back" {
     provide { Ts } {
