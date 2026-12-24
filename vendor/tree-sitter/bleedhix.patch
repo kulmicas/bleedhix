@@ -1,0 +1,290 @@
+diff --git a/src/language.h b/src/language.h
+index 518c06b..d1195b1 100644
+--- a/src/language.h
++++ b/src/language.h
+@@ -21,13 +21,8 @@ typedef struct {
+ 
+ typedef struct {
+   const TSLanguage *language;
+-  const uint16_t *data;
+-  const uint16_t *group_end;
+   TSStateId state;
+   uint16_t table_value;
+-  uint16_t section_index;
+-  uint16_t group_count;
+-  bool is_small_state;
+ 
+   const TSParseAction *actions;
+   TSSymbol symbol;
+@@ -67,29 +62,47 @@ static inline bool ts_language_has_reduce_action(
+ //
+ // For non-terminal symbols, the table value represents a successor state.
+ // For terminal symbols, it represents an index in the actions table.
+-// For 'large' parse states, this is a direct lookup. For 'small' parse
+-// states, this requires searching through the symbol groups to find
+-// the given symbol.
++//
++// Bleedhix: the tables are not as tree-sitter writes them, but packed by tools/pack_tables.py, in the
++// same fields. `parse_table` says which column a symbol has. `small_parse_table` holds a row for each
++// state, which names a piece for each 32 columns; then the pieces, which name 8 blocks each; then the
++// blocks of 4 values. `small_parse_table_map` has the length of a row, and where pieces and blocks begin.
++// Piece 0 and block 0 are empty.
+ static inline uint16_t ts_language_lookup(
+   const TSLanguage *self,
+   TSStateId state,
+   TSSymbol symbol
+ ) {
+-  if (state >= self->large_state_count) {
+-    uint32_t index = self->small_parse_table_map[state - self->large_state_count];
+-    const uint16_t *data = &self->small_parse_table[index];
+-    uint16_t group_count = *(data++);
+-    for (unsigned i = 0; i < group_count; i++) {
+-      uint16_t section_value = *(data++);
+-      uint16_t symbol_count = *(data++);
+-      for (unsigned j = 0; j < symbol_count; j++) {
+-        if (*(data++) == symbol) return section_value;
+-      }
+-    }
+-    return 0;
+-  } else {
+-    return self->parse_table[state * self->symbol_count + symbol];
++  const uint16_t *table = self->small_parse_table;
++  const uint32_t *shape = self->small_parse_table_map;
++  unsigned column = self->parse_table[symbol];
++  unsigned piece = table[state * shape[0] + (column >> 5)];
++  unsigned block = table[shape[1] + piece * 8 + (column >> 2 & 7)];
++  return table[shape[2] + block * 4 + (column & 3)];
++}
++
++// Bleedhix: what `ts_language_lookup` gives for every token in one state, written to `room`, which has
++// `ts_language_row_room` places.
++static inline uint32_t ts_language_row_room(const TSLanguage *self) {
++  return self->token_count + self->small_parse_table_map[0] * 32;
++}
++static inline const uint16_t *ts_language_token_row(
++  const TSLanguage *self,
++  TSStateId state,
++  uint16_t *room
++) {
++  const uint16_t *table = self->small_parse_table;
++  const uint32_t *shape = self->small_parse_table_map;
++  const uint16_t *row = &table[state * shape[0]];
++  // By column first, then by symbol.
++  uint16_t *values = room + self->token_count, *to = values;
++  for (uint32_t i = 0; i < shape[0]; i++, to += 32) {
++    if (!row[i]) { memset(to, 0, 32 * sizeof *to); continue; }
++    const uint16_t *piece = &table[shape[1] + row[i] * 8];
++    for (unsigned j = 0; j < 8; j++) memcpy(to + j * 4, &table[shape[2] + piece[j] * 4], 4 * sizeof *to);
+   }
++  for (uint32_t i = 0; i < self->token_count; i++) room[i] = values[self->parse_table[i]];
++  return room;
+ }
+ 
+ static inline bool ts_language_has_actions(
+@@ -97,71 +110,29 @@ static inline bool ts_language_has_actions(
+   TSStateId state,
+   TSSymbol symbol
+ ) {
+-  return ts_language_lookup(self, state, symbol) != 0;
++  // Bleedhix: an error node can be asked about here, and has no column.
++  return symbol < self->symbol_count && ts_language_lookup(self, state, symbol) != 0;
+ }
+ 
+ // Iterate over all of the symbols that are valid in the given state.
+-//
+-// For 'large' parse states, this just requires iterating through
+-// all possible symbols and checking the parse table for each one.
+-// For 'small' parse states, this exploits the structure of the
+-// table to only visit the valid symbols.
+ static inline LookaheadIterator ts_language_lookaheads(
+   const TSLanguage *self,
+   TSStateId state
+ ) {
+-  bool is_small_state = state >= self->large_state_count;
+-  const uint16_t *data;
+-  const uint16_t *group_end = NULL;
+-  uint16_t group_count = 0;
+-  if (is_small_state) {
+-    uint32_t index = self->small_parse_table_map[state - self->large_state_count];
+-    data = &self->small_parse_table[index];
+-    group_end = data + 1;
+-    group_count = *data;
+-  } else {
+-    data = &self->parse_table[state * self->symbol_count] - 1;
+-  }
+   return (LookaheadIterator) {
+     .language = self,
+-    .data = data,
+-    .group_end = group_end,
+-    .group_count = group_count,
+-    .is_small_state = is_small_state,
++    .state = state,
+     .symbol = UINT16_MAX,
+     .next_state = 0,
+   };
+ }
+ 
+ static inline bool ts_lookahead_iterator__next(LookaheadIterator *self) {
+-  // For small parse states, valid symbols are listed explicitly,
+-  // grouped by their value. There's no need to look up the actions
+-  // again until moving to the next group.
+-  if (self->is_small_state) {
+-    self->data++;
+-    if (self->data == self->group_end) {
+-      if (self->group_count == 0) return false;
+-      self->group_count--;
+-      self->table_value = *(self->data++);
+-      unsigned symbol_count = *(self->data++);
+-      self->group_end = self->data + symbol_count;
+-      self->symbol = *self->data;
+-    } else {
+-      self->symbol = *self->data;
+-      return true;
+-    }
+-  }
+-
+-  // For large parse states, iterate through every symbol until one
+-  // is found that has valid actions.
+-  else {
+-    do {
+-      self->data++;
+-      self->symbol++;
+-      if (self->symbol >= self->language->symbol_count) return false;
+-      self->table_value = *self->data;
+-    } while (!self->table_value);
+-  }
++  do {
++    self->symbol++;
++    if (self->symbol >= self->language->symbol_count) return false;
++    self->table_value = ts_language_lookup(self->language, self->state, self->symbol);
++  } while (!self->table_value);
+ 
+   // Depending on if the symbols is terminal or non-terminal, the table value either
+   // represents a list of actions or a successor state.
+diff --git a/src/parser.c b/src/parser.c
+index 714c2a1..180ca1b 100644
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -1125,17 +1125,29 @@ static bool ts_parser__do_all_potential_reductions(
+     array_clear(&self->reduce_actions);
+ 
+     TSSymbol first_symbol, end_symbol;
++    const uint16_t *row = NULL;
++    uint16_t room[ts_language_row_room(self->language)], last_value = 0;
+     if (lookahead_symbol != 0) {
+       first_symbol = lookahead_symbol;
+       end_symbol = lookahead_symbol + 1;
+     } else {
+       first_symbol = 1;
+       end_symbol = self->language->token_count;
++      row = ts_language_token_row(self->language, state, room);
+     }
+ 
+     for (TSSymbol symbol = first_symbol; symbol < end_symbol; symbol++) {
++      // The same table value stands for the same actions, which were taken in already.
++      if (row) {
++        if (row[symbol] == 0 || row[symbol] == last_value) continue;
++        last_value = row[symbol];
++      }
+       TableEntry entry;
+-      ts_language_table_entry(self->language, state, symbol, &entry);
++      if (row) {
++        const TSParseActionEntry *actions = &self->language->parse_actions[row[symbol]];
++        entry.action_count = actions->entry.count;
++        entry.actions = (const TSParseAction *)(actions + 1);
++      } else ts_language_table_entry(self->language, state, symbol, &entry);
+       for (uint32_t j = 0; j < entry.action_count; j++) {
+         TSParseAction action = entry.actions[j];
+         switch (action.type) {
+@@ -1456,14 +1468,19 @@ static void ts_parser__handle_error(
+   for (StackVersion v = version; v < version_count;) {
+     if (!did_insert_missing_token) {
+       TSStateId state = ts_stack_state(self->stack, v);
++      uint16_t room[ts_language_row_room(self->language)];
++      const uint16_t *row = ts_language_token_row(self->language, state, room);
+       for (
+         TSSymbol missing_symbol = 1;
+         missing_symbol < (uint16_t)self->language->token_count;
+         missing_symbol++
+       ) {
+-        TSStateId state_after_missing_symbol = ts_language_next_state(
+-          self->language, state, missing_symbol
+-        );
++        // As `ts_language_next_state` finds it.
++        const TSParseActionEntry *entry = &self->language->parse_actions[row[missing_symbol]];
++        if (entry->entry.count == 0) continue;
++        TSParseAction action = ((const TSParseAction *)(entry + 1))[entry->entry.count - 1];
++        if (action.type != TSParseActionTypeShift || action.shift.extra) continue;
++        TSStateId state_after_missing_symbol = action.shift.state;
+         if (state_after_missing_symbol == 0 || state_after_missing_symbol == state) {
+           continue;
+         }
+diff --git a/src/query.c b/src/query.c
+index cdc3876..b85f020 100644
+--- a/src/query.c
++++ b/src/query.c
+@@ -1601,6 +1601,55 @@ static void ts_query__perform_analysis(
+   }
+ }
+ 
++// Bleedhix: what `ts_query__analyze_patterns` finds out about a query is always the same, and takes most of
++// the time of opening a file. So it is worked out beforehand by tools/query_facts.py, which writes down what
++// `ts_query_facts` gives. When `ts_query_known` is set and knows the key of a query, its answer is used.
++const uint8_t *(*ts_query_known)(uint64_t key, uint32_t *size) = NULL;
++
++uint64_t ts_query_key(const TSLanguage *language, const char *source, uint32_t source_len) {
++  uint64_t key = 14695981039346656037u;
++  for (uint32_t i = 0; i < source_len; i++) key = (key ^ (uint8_t)source[i]) * 1099511628211u;
++  const uint32_t shape[] = {language->symbol_count, language->state_count, language->production_id_count, language->field_count};
++  for (unsigned i = 0; i < 4; i++) key = (key ^ shape[i]) * 1099511628211u;
++  return key;
++}
++
++// A byte for each step, a byte for each pattern, then the repeat symbols, two bytes each. Returns the size.
++uint32_t ts_query_facts(const TSQuery *self, uint8_t *out, uint32_t room) {
++  uint32_t size = self->steps.size + self->patterns.size + 2 * self->repeat_symbols_with_rootless_patterns.size;
++  if (size > room) return size;
++  for (unsigned i = 0; i < self->steps.size; i++) {
++    const QueryStep *step = array_get(&self->steps, i);
++    *out++ = step->contains_captures | step->root_pattern_guaranteed << 1 | step->parent_pattern_guaranteed << 2;
++  }
++  for (unsigned i = 0; i < self->patterns.size; i++) *out++ = array_get(&self->patterns, i)->is_non_local;
++  for (unsigned i = 0; i < self->repeat_symbols_with_rootless_patterns.size; i++) {
++    TSSymbol symbol = *array_get(&self->repeat_symbols_with_rootless_patterns, i);
++    *out++ = symbol & 0xff;
++    *out++ = symbol >> 8;
++  }
++  return size;
++}
++
++static bool ts_query__recall(TSQuery *self, const char *source, uint32_t source_len) {
++  if (!ts_query_known) return false;
++  uint32_t size = 0, fixed = self->steps.size + self->patterns.size;
++  const uint8_t *facts = ts_query_known(ts_query_key(self->language, source, source_len), &size);
++  if (!facts || size < fixed || (size - fixed) % 2) return false;
++  for (unsigned i = 0; i < self->steps.size; i++, facts++) {
++    QueryStep *step = array_get(&self->steps, i);
++    step->contains_captures = *facts & 1;
++    step->root_pattern_guaranteed = *facts >> 1 & 1;
++    step->parent_pattern_guaranteed = *facts >> 2 & 1;
++  }
++  for (unsigned i = 0; i < self->patterns.size; i++) array_get(&self->patterns, i)->is_non_local = *facts++;
++  for (uint32_t i = fixed; i < size; i += 2, facts += 2) {
++    TSSymbol symbol = (TSSymbol)(facts[0] | facts[1] << 8);
++    array_push(&self->repeat_symbols_with_rootless_patterns, symbol);
++  }
++  return true;
++}
++
+ static bool ts_query__analyze_patterns(TSQuery *self, unsigned *error_offset) {
+   Array(uint16_t) non_rooted_pattern_start_steps = array_new();
+   for (unsigned i = 0; i < self->pattern_map.size; i++) {
+@@ -3148,7 +3197,7 @@ TSQuery *ts_query_new(
+     }
+   }
+ 
+-  if (!ts_query__analyze_patterns(self, error_offset)) {
++  if (!ts_query__recall(self, source, source_len) && !ts_query__analyze_patterns(self, error_offset)) {
+     *error_type = TSQueryErrorStructure;
+     ts_query_delete(self);
+     return NULL;

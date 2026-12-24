@@ -4,7 +4,14 @@
 usage: vendor.py LIBRARY_DIR GRAMMARS_DIR BLOOD_GRAMMAR_DIR
 
 LIBRARY_DIR holds tree-sitter's include/ and src/ (the copy in the tree-house-bindings
-crate), GRAMMARS_DIR one checkout per grammar (hx2's runtime/grammars/sources)."""
+crate), GRAMMARS_DIR one checkout per grammar (hx2's runtime/grammars/sources).
+
+Then it applies vendor/tree-sitter/bleedhix.patch, packs the parse tables and works out the
+facts about each query. After changing the copy of tree-sitter, write the patch anew:
+
+    git diff --relative=vendor/tree-sitter UNCHANGED -- vendor/tree-sitter/src > vendor/tree-sitter/bleedhix.patch
+
+UNCHANGED is a commit with the library as it came, such as 07cc587."""
 import os, re, shutil, subprocess, sys
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 lib, grammars, blood = sys.argv[1:]
@@ -22,6 +29,8 @@ for d, _, fs in os.walk(lib):
     for f in fs:
         p = os.path.join(d, f)
         if 'wasm/' not in p and f.endswith(('.c', '.h', 'LICENSE')): copy(p, os.path.join(out, os.path.relpath(p, lib)))
+
+subprocess.run(['patch', '-p1', '--batch', '-d', out, '-i', 'bleedhix.patch'], check=True)
 
 pins = []
 def grammar(name, top, sub):
@@ -87,3 +96,4 @@ template <typename T> struct vector {
 };
 ''')
 open(os.path.join(root, 'vendor/grammars/PINS.tsv'), 'w').write('\n'.join(sorted(pins)) + '\n')
+for tool in 'pack_tables.py', 'query_facts.py': subprocess.run([sys.executable, os.path.join(root, 'tools', tool)], check=True)

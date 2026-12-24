@@ -8,6 +8,7 @@ Package {
                 "src/c/sys.c",
                 "src/c/assets.c",
                 "src/c/syntax.c",
+                "src/c/query_facts.c",
                 "vendor/tree-sitter/src/lib.c",
                 "vendor/grammars/bash/parser.c",
                 "vendor/grammars/bash/scanner.c",

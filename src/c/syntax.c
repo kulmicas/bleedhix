@@ -35,7 +35,16 @@ static bool out_of_time(TSParseState *p) {
   return now.tv_sec > s->end.tv_sec || (now.tv_sec == s->end.tv_sec && now.tv_nsec > s->end.tv_nsec);
 }
 
-TSParser *bx_parser(void) { return ts_parser_new(); }
+// In query_facts.c and tree-sitter's query.c.
+const uint8_t *bx_query_known(uint64_t key, uint32_t *size);
+extern const uint8_t *(*ts_query_known)(uint64_t key, uint32_t *size);
+uint64_t ts_query_key(const TSLanguage *l, const char *src, uint32_t n);
+uint32_t ts_query_facts(const TSQuery *q, uint8_t *out, uint32_t room);
+
+TSParser *bx_parser(void) {
+  ts_query_known = bx_query_known;
+  return ts_parser_new();
+}
 
 // Parse the text, or the given ranges of it. NULL when `budget_us` ran out: call again with the
 // same text to go on. `fresh` drops what an unfinished call left.
@@ -93,6 +102,22 @@ void bx_tree_edit(TSTree *t, TSInputEdit e) { ts_tree_edit(t, &e); }
 TSQuery *bx_query_new(const TSLanguage *l, const char *src, size_t n, uint32_t *at) {
   TSQueryError e;
   return ts_query_new(l, src, (uint32_t)n, at, &e);
+}
+
+// For the tests: whether what is known beforehand about a query is what tree-sitter finds.
+bool bx_query_foreseen(const TSLanguage *l, const char *src, size_t n) {
+  uint32_t at, size = 0;
+  TSQueryError e;
+  const uint8_t *known = bx_query_known(ts_query_key(l, src, (uint32_t)n), &size);
+  ts_query_known = NULL;
+  TSQuery *q = ts_query_new(l, src, (uint32_t)n, &at, &e);
+  ts_query_known = bx_query_known;
+  if (!q) return false;
+  uint8_t *found = malloc(size + 1);
+  bool same = known && ts_query_facts(q, found, size) == size && !memcmp(found, known, size);
+  free(found);
+  ts_query_delete(q);
+  return same;
 }
 
 static size_t say(char *out, size_t room, size_t at, const char *s, size_t n) {

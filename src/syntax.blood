@@ -19,6 +19,7 @@ pub extern service Ts {
     fn has_error(tree: u64) -> bool = "bx_has_error";
     fn edit(tree: u64, move e: TsEdit) = "bx_tree_edit";
     fn query_new(lang: u64, src: [u8], mut at: u32) -> u64 = "bx_query_new";
+    fn query_foreseen(lang: u64, src: [u8]) -> bool = "bx_query_foreseen";
     fn query_text(q: u64, mut out: [u8]) -> u64 = "bx_query_text";
     fn matches(q: u64, tree: u64, from: u32, to: u32, mut out: [u32]) -> u64 = "bx_matches";
     fn step(tree: u64, from: u32, to: u32, how: i32, mut out: Bit) = "bx_step";

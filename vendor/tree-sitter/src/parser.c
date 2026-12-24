@@ -1125,17 +1125,29 @@ static bool ts_parser__do_all_potential_reductions(
     array_clear(&self->reduce_actions);
 
     TSSymbol first_symbol, end_symbol;
+    const uint16_t *row = NULL;
+    uint16_t room[ts_language_row_room(self->language)], last_value = 0;
     if (lookahead_symbol != 0) {
       first_symbol = lookahead_symbol;
       end_symbol = lookahead_symbol + 1;
     } else {
       first_symbol = 1;
       end_symbol = self->language->token_count;
+      row = ts_language_token_row(self->language, state, room);
     }
 
     for (TSSymbol symbol = first_symbol; symbol < end_symbol; symbol++) {
+      // The same table value stands for the same actions, which were taken in already.
+      if (row) {
+        if (row[symbol] == 0 || row[symbol] == last_value) continue;
+        last_value = row[symbol];
+      }
       TableEntry entry;
-      ts_language_table_entry(self->language, state, symbol, &entry);
+      if (row) {
+        const TSParseActionEntry *actions = &self->language->parse_actions[row[symbol]];
+        entry.action_count = actions->entry.count;
+        entry.actions = (const TSParseAction *)(actions + 1);
+      } else ts_language_table_entry(self->language, state, symbol, &entry);
       for (uint32_t j = 0; j < entry.action_count; j++) {
         TSParseAction action = entry.actions[j];
         switch (action.type) {
@@ -1456,14 +1468,19 @@ static void ts_parser__handle_error(
   for (StackVersion v = version; v < version_count;) {
     if (!did_insert_missing_token) {
       TSStateId state = ts_stack_state(self->stack, v);
+      uint16_t room[ts_language_row_room(self->language)];
+      const uint16_t *row = ts_language_token_row(self->language, state, room);
       for (
         TSSymbol missing_symbol = 1;
         missing_symbol < (uint16_t)self->language->token_count;
         missing_symbol++
       ) {
-        TSStateId state_after_missing_symbol = ts_language_next_state(
-          self->language, state, missing_symbol
-        );
+        // As `ts_language_next_state` finds it.
+        const TSParseActionEntry *entry = &self->language->parse_actions[row[missing_symbol]];
+        if (entry->entry.count == 0) continue;
+        TSParseAction action = ((const TSParseAction *)(entry + 1))[entry->entry.count - 1];
+        if (action.type != TSParseActionTypeShift || action.shift.extra) continue;
+        TSStateId state_after_missing_symbol = action.shift.state;
         if (state_after_missing_symbol == 0 || state_after_missing_symbol == state) {
           continue;
         }

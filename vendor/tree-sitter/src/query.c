@@ -1601,6 +1601,55 @@ static void ts_query__perform_analysis(
   }
 }
 
+// Bleedhix: what `ts_query__analyze_patterns` finds out about a query is always the same, and takes most of
+// the time of opening a file. So it is worked out beforehand by tools/query_facts.py, which writes down what
+// `ts_query_facts` gives. When `ts_query_known` is set and knows the key of a query, its answer is used.
+const uint8_t *(*ts_query_known)(uint64_t key, uint32_t *size) = NULL;
+
+uint64_t ts_query_key(const TSLanguage *language, const char *source, uint32_t source_len) {
+  uint64_t key = 14695981039346656037u;
+  for (uint32_t i = 0; i < source_len; i++) key = (key ^ (uint8_t)source[i]) * 1099511628211u;
+  const uint32_t shape[] = {language->symbol_count, language->state_count, language->production_id_count, language->field_count};
+  for (unsigned i = 0; i < 4; i++) key = (key ^ shape[i]) * 1099511628211u;
+  return key;
+}
+
+// A byte for each step, a byte for each pattern, then the repeat symbols, two bytes each. Returns the size.
+uint32_t ts_query_facts(const TSQuery *self, uint8_t *out, uint32_t room) {
+  uint32_t size = self->steps.size + self->patterns.size + 2 * self->repeat_symbols_with_rootless_patterns.size;
+  if (size > room) return size;
+  for (unsigned i = 0; i < self->steps.size; i++) {
+    const QueryStep *step = array_get(&self->steps, i);
+    *out++ = step->contains_captures | step->root_pattern_guaranteed << 1 | step->parent_pattern_guaranteed << 2;
+  }
+  for (unsigned i = 0; i < self->patterns.size; i++) *out++ = array_get(&self->patterns, i)->is_non_local;
+  for (unsigned i = 0; i < self->repeat_symbols_with_rootless_patterns.size; i++) {
+    TSSymbol symbol = *array_get(&self->repeat_symbols_with_rootless_patterns, i);
+    *out++ = symbol & 0xff;
+    *out++ = symbol >> 8;
+  }
+  return size;
+}
+
+static bool ts_query__recall(TSQuery *self, const char *source, uint32_t source_len) {
+  if (!ts_query_known) return false;
+  uint32_t size = 0, fixed = self->steps.size + self->patterns.size;
+  const uint8_t *facts = ts_query_known(ts_query_key(self->language, source, source_len), &size);
+  if (!facts || size < fixed || (size - fixed) % 2) return false;
+  for (unsigned i = 0; i < self->steps.size; i++, facts++) {
+    QueryStep *step = array_get(&self->steps, i);
+    step->contains_captures = *facts & 1;
+    step->root_pattern_guaranteed = *facts >> 1 & 1;
+    step->parent_pattern_guaranteed = *facts >> 2 & 1;
+  }
+  for (unsigned i = 0; i < self->patterns.size; i++) array_get(&self->patterns, i)->is_non_local = *facts++;
+  for (uint32_t i = fixed; i < size; i += 2, facts += 2) {
+    TSSymbol symbol = (TSSymbol)(facts[0] | facts[1] << 8);
+    array_push(&self->repeat_symbols_with_rootless_patterns, symbol);
+  }
+  return true;
+}
+
 static bool ts_query__analyze_patterns(TSQuery *self, unsigned *error_offset) {
   Array(uint16_t) non_rooted_pattern_start_steps = array_new();
   for (unsigned i = 0; i < self->pattern_map.size; i++) {
@@ -3148,7 +3197,7 @@ TSQuery *ts_query_new(
     }
   }
 
-  if (!ts_query__analyze_patterns(self, error_offset)) {
+  if (!ts_query__recall(self, source, source_len) && !ts_query__analyze_patterns(self, error_offset)) {
     *error_type = TSQueryErrorStructure;
     ts_query_delete(self);
     return NULL;
