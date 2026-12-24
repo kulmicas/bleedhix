@@ -79,7 +79,16 @@ priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
     let next = scalar_at(t, at)
     let last = if at > 0 { scalar_at(t, t.prev(at)) } else { 0 }
     let c = std.text.from_scalar(code)
-    if code == ' ' && is_pair(e, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
+    if code == '$' && e.has_math() {
+        if next == '$' {
+            // A second one makes room for a formula of its own: `$|$` and `$$|$$`.
+            let fresh = last == '$' && math_at(t.bytes.view_of(), at - 1).is_none() && !(at > 1 && t.byte(at - 2) == '$') && scalar_at(t, at + 1) != '$'
+            return .Some(if fresh { Typed { from: at, to: at, text: ['$', '$'], ahead: 1 } } else { Typed { from: at, to: at, ahead: 1 } })
+        }
+        if last == '\\' || last == '$' || class_at(t, at) == Class.Word || at > 0 && class_at(t, t.prev(at)) == Class.Word { return .None }
+        return .Some(Typed { from: at, to: at, text: ['$', '$'], ahead: 1 })
+    }
+    if code == ' ' && last != '$' && is_pair(e, last, next) { return .Some(Typed { from: at, to: at, text: [' ', ' '], ahead: 1 }) }
     for (open, close) in e.opts.pairs {
         if code == close && next == close { return .Some(Typed { from: at, to: at, ahead: c.len() }) }
         // Past the space that spread the pair too, unless one was typed here: `{ a| }` and `{ a | }`.
@@ -96,6 +105,7 @@ priv fn pair_typed(e: Editor, at: u64, code: u32) -> Option<Typed> {
 
 priv fn is_pair(e: Editor, open: u32, close: u32) -> bool {
     if !e.opts.auto_pairs { return false }
+    if open == '$' && close == '$' && e.has_math() { return true }
     for p in e.opts.pairs { if p.0 == open && p.1 == close { return true } }
     false
 }
@@ -565,9 +575,9 @@ fn insert_newline(mut e: Editor) needs { Ts } {
         if !signs[i].is_empty() { let text = "$nl${lead_of(t, line)}${signs[i]} "; return Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() } }
         let text = "$nl${indent_after(e, line, at)}"
         // Between a pair, the closing one goes to a line of its own.
-        if e.opts.auto_pairs && at > start && at < t.len() && e.opts.pairs.contains((t.byte(at - 1).to_u32(), t.byte(at).to_u32())) {
+        if at > start && at < t.len() && is_pair(e, t.byte(at - 1).to_u32(), t.byte(at).to_u32()) {
             let base = lead_of(t, line)
-            let inner = "$nl$base${e.docs[e.here()].indent}"
+            let inner = "$nl$base${if t.byte(at) == '$' { "" } else { e.docs[e.here()].indent }}"
             return Typed { from, to: at, text: std.bytes.of_str("$inner$nl$base"), ahead: inner.len() }
         }
         Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() }

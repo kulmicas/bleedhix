@@ -12,7 +12,8 @@ fn goto_word(mut e: Editor) {
     let from = t.line_start(v.top)
     let end = t.line_start(std.num.min(v.top + e.rect_of(e.focus).h, t.line_count()))
     let at = e.sel().lead().cursor(t)
-    let folds = e.folds_in(e.focus, e.here(), e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))).width).filter { f => f.to > from && f.from < end }
+    let (shut, _) = e.folds_in(e.focus, e.here(), e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))).width)
+    let folds = shut.filter { f => f.to > from && f.from < end }
     let ahead: Vec<Range> = []
     let behind: Vec<Range> = []
     let p = from

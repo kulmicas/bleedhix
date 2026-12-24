@@ -84,14 +84,16 @@ priv fn math_page(text: str, wrap: bool, tall: bool) -> Editor {
     e
 }
 
-test "only the lines with a cursor show their source" {
-    let e = math_page("a $$x+y$$ b\nc $$z^2$$ d\ne $$w$$ f\n", true, false)
-    let a = e.text_area(e.focus, e.rect_of(e.focus))
-    assert e.wrap_in(e.focus, a).folds.map({ f => f.from }) == [12, 22]
-    e.set_sel(Sel.one(Range.at(13)))
-    assert e.wrap_in(e.focus, a).folds.map({ f => f.from }) == [2, 22]
-    e.set_sel(Sel.one(Range { anchor: 0, head: 14 }))
-    assert e.wrap_in(e.focus, a).folds.map({ f => f.from }) == [22]
+priv fn shut(e: Editor) -> Vec<u64> { let w = e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))); w.folds.map { f => f.from } }
+
+test "only the formulas with a cursor show their source" {
+    let e = math_page("a $$x+y$$ $$b$$\nc $$z^2$$ d\ne $$w$$ f\n", true, false)
+    assert shut(e) == [2, 8, 14, 24]
+    for at in 2..7 { e.set_sel(Sel.one(Range.at(at))); assert shut(e) == [8, 14, 24] }
+    e.set_sel(Sel.one(Range.at(7)))
+    assert shut(e) == [2, 8, 14, 24]
+    e.set_sel(Sel.one(Range { anchor: 0, head: 15 }))
+    assert shut(e) == [24]
 }
 
 test "an edit moves the folds after it and drops the one it touches" {
@@ -160,7 +162,10 @@ test "a block has every line of its source and every row of its picture once" {
             }
             assert seen == below + 1 && rows == std.num.max(lines, below + 1)
             assert rows_between(t, Spot { line: 0 }, Spot { line: lines + 1 }, w, 100) == rows + 1
-            assert w.opened(t, lines).blocks.is_empty()
+            // Open, it takes as many rows, with those it does not need after its source.
+            let open = Wrap { width: 40, tab: 4, on: false, open: w.blocks.clone() }
+            for line in 1..lines { assert wrap_line(t, line, open).len() == 1 }
+            assert wrap_line(t, lines, open).len() == rows - lines + 1
         }
     }
 }

@@ -9,6 +9,8 @@ pub struct Doc {
     pub path: str = ""
     /// What runs, or ran, in the terminal whose text this is. Such a text is not edited, and is no file's.
     pub term: str = ""
+    /// Whether it is the guide, which is there to be changed and never saved.
+    pub guide: bool = false
     pub text: Text
     pub history: History
     /// The revision on disk.
@@ -290,6 +292,7 @@ pub fn Editor.set_sel(mut e: Editor, sel: Sel) {
     let id = e.views[e.focus].id
     let d = e.here()
     let next = sel.whole(e.docs[d].text)
+    if e.docs[d].guide { next = off_fences(e.docs[d].text, next, e.sel()) }
     for i in 0..e.docs[d].sels.len() { if e.docs[d].sels[i].0 == id { e.docs[d].sels[i].1 = move next; return } }
     e.docs[d].sels.push((id, move next))
 }

@@ -11,7 +11,7 @@ pub fn pair_of(code: u32) -> (u32, u32) {
     (code, code)
 }
 pub fn is_bracket(b: u8) -> bool { b != '<' && b != '>' && BRACKETS.contains(std.text.from_scalar(b.to_u32())) }
-priv fn is_opener(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+pub fn is_opener(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
 
 /// The closing bracket for the opener at `at`.
 priv fn close_of(t: Text, at: u64, open: u32, close: u32) -> Option<u64> {

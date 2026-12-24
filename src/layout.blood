@@ -2,11 +2,12 @@ namespace bx
 
 /// How lines become rows on screen. `hints` are cells shown before a character that are not in
 /// the text, as (position, cells), in order. `folds` are formulas shown as pictures, in order too,
-/// and `blocks` those that have lines to themselves.
-pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool, pub hints: Vec<(u64, u64)> = [], pub folds: Vec<Fold> = [], pub blocks: Vec<Fold> = [] }
+/// `blocks` those that have lines to themselves, and `open` those of both that show their source for now but keep
+/// the height of the picture.
+pub struct Wrap { pub width: u64, pub tab: u64, pub on: bool, pub hints: Vec<(u64, u64)> = [], pub folds: Vec<Fold> = [], pub blocks: Vec<Fold> = [], pub open: Vec<Fold> = [] }
 
 /// Whether every line has one row.
-fn Wrap.flat(w: Wrap) -> bool { !w.on && w.blocks.is_empty() && !w.folds.any { f => f.above + f.below > 0 } }
+fn Wrap.flat(w: Wrap) -> bool { !w.on && w.blocks.is_empty() && !w.folds.any { f => f.above + f.below > 0 } && !w.open.any { f => f.above + f.below > 0 } }
 /// What a line shows of the block it is in.
 pub fn Wrap.part_of(w: Wrap, t: Text, line: u64) -> Option<Part> {
     if w.blocks.is_empty() { return .None }
@@ -44,11 +45,6 @@ pub fn Wrap.wide(w: Wrap, t: Text, from: u64, to: u64, col: u64) -> u64 {
         i += 1
     }
     c + width_between(t, p, to, c, w.tab) - col
-}
-/// The same, but with the source of `line` shown, as when a cursor gets there.
-pub fn Wrap.opened(w: Wrap, t: Text, line: u64) -> Wrap {
-    let (from, to) = (t.line_start(line), t.line_end(line))
-    Wrap { width: w.width, tab: w.tab, on: w.on, hints: w.hints.clone(), folds: w.folds.filter { f => f.to < from || f.from > to }, blocks: w.blocks.filter { f => f.to < from || f.from > to } }
 }
 
 /// Cells of hints in front of the character at `p`.
@@ -103,13 +99,21 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
         return rows
     }
     let rows = break_line(t, line, w)
-    if !w.has_fold(t.line_start(line), t.line_end(line)) { return rows }
+    let (start, end) = (t.line_start(line), t.line_end(line))
+    let open = w.open.filter { f => f.from <= end && f.to >= start }
+    if !open.is_empty() && open[0].block {
+        let last = rows[rows.len() - 1]
+        for i in 1..open[0].part(t, line).rows { rows.push(Row { at: i.to_i64(), ..last }) }
+        return rows
+    }
+    if open.is_empty() && !w.has_fold(start, end) { return rows }
     let out: Vec<Row> = []
     for r in rows {
         let above: u64 = 0
         let below: u64 = 0
         let i = w.fold_from(r.from)
         while i < w.folds.len() && w.folds[i].from < r.to { above = std.num.max(above, w.folds[i].above); below = std.num.max(below, w.folds[i].below); i += 1 }
+        for f in open { if f.from >= r.from && f.from < r.to { above = std.num.max(above, f.above); below = std.num.max(below, f.below) } }
         for k in 0..above + 1 + below { out.push(Row { at: k.to_i64() - above.to_i64(), ..r }) }
     }
     out
@@ -202,6 +206,24 @@ pub fn Spot.step(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
     Spot { line, row: row - left }
 }
 
+/// The `n`th row with text on it below or above, as far as the text goes.
+pub fn Spot.along(s: Spot, t: Text, w: Wrap, n: u64, down: bool) -> Spot {
+    if w.flat() { return s.step(t, w, n, down) }
+    let here = s
+    let rows = wrap_line(t, here.line, w)
+    for _ in 0..n {
+        let next = here
+        loop {
+            if down {
+                if next.row + 1 < rows.len() { next.row += 1 } else if next.line + 1 < t.line_count() { next = Spot { line: next.line + 1 }; rows = wrap_line(t, next.line, w) } else { return here }
+            } else if next.row > 0 { next.row -= 1 } else if next.line > 0 { rows = wrap_line(t, next.line - 1, w); next = Spot { line: next.line - 1, row: rows.len() - 1 } } else { return here }
+            if rows[next.row].at == 0 { break }
+        }
+        here = next
+    }
+    here
+}
+
 /// Rows from `a` down to `b`, counting no further than `cap`.
 pub fn rows_between(t: Text, a: Spot, b: Spot, w: Wrap, cap: u64) -> u64 {
     if b.line - a.line >= cap { return cap }
@@ -238,7 +260,9 @@ pub fn Editor.text_area(e: Editor, v: u64, r: Rect) -> Rect {
 
 /// Columns for the marks and line numbers beside the text.
 pub fn Editor.gutter(e: Editor, v: u64) -> u64 {
-    let n = e.docs[e.doc_at(e.views[v].doc) ?? 0].text.line_count()
+    let d = e.doc_at(e.views[v].doc) ?? 0
+    if e.docs[d].guide { let w = e.rect_of(v).w; return std.num.max((w - std.num.min(w, GUIDE_WIDTH)) / 2, 3) }
+    let n = e.docs[d].text.line_count()
     let digits: u64 = 1
     while n >= 10 { n /= 10; digits += 1 }
     std.num.max(digits, 3) + 4
@@ -255,8 +279,8 @@ pub fn Editor.wrap_in(e: Editor, v: u64, a: Rect) -> Wrap {
     if e.opts.inlay_hints { for h in e.docs[d].hints { let n = hints.len(); if n > 0 && hints[n - 1].0 == h.at { hints[n - 1].1 += cells(h.text) } else { hints.push((h.at, cells(h.text))) } } }
     // One column stays free for a cursor on the line's end.
     let width = std.num.max(a.w, 2) - 1
-    let folds = e.folds_in(v, d, width)
-    Wrap { width, tab: e.docs[d].tab_width, on: e.opts.soft_wrap, hints: move hints, folds: folds.filter { f => !f.block }, blocks: folds.filter { f => f.block } }
+    let (folds, open) = e.folds_in(v, d, width)
+    Wrap { width, tab: e.docs[d].tab_width, on: e.opts.soft_wrap || e.docs[d].guide, hints: move hints, folds: folds.filter { f => !f.block }, blocks: folds.filter { f => f.block }, open: move open }
 }
 
 pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {

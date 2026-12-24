@@ -180,7 +180,7 @@ fn hover(mut e: Editor) { ask_here(mut e, Want.Hover, "hoverProvider", "textDocu
 /// Show the parameters of the call being typed.
 fn signature_help(mut e: Editor) { ask_here(mut e, Want.Signature, "signatureHelpProvider", "textDocument/signatureHelp", "help on calls") }
 /// Select every use of this in the file.
-fn select_references_to_symbol_under_cursor(mut e: Editor) { ask_here(mut e, Want.Highlights, "documentHighlightProvider", "textDocument/documentHighlight", "highlights") }
+fn select_references_to_symbol_under_cursor(mut e: Editor) { if e.select_same() { return }; ask_here(mut e, Want.Highlights, "documentHighlightProvider", "textDocument/documentHighlight", "highlights") }
 
 /// Rename this everywhere.
 fn rename_symbol(mut e: Editor) {

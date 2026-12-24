@@ -1,0 +1,139 @@
+namespace bx
+
+priv fn on_math(text: str, at: u64) -> Editor {
+    let e = Editor.new()
+    let d = e.add_doc(Text.from_str(text))
+    e.show(d)
+    let k = e.here()
+    e.docs[k].lang = "markdown"
+    e.opts.math = true
+    e.area = Rect { x: 0, y: 0, w: 80, h: 24 }
+    e.set_sel(Sel.one(Range.at(at)))
+    e
+}
+/// What is selected, with `|` between selections.
+priv fn picked(e: Editor) -> str {
+    let out: Vec<str> = []
+    for r in e.sel().ranges { out.push(std.sys.decode_utf8_lossy(e.text().bytes.view_range(r.from(), r.to()).to_vec())) }
+    std.text.join(out, " | ")
+}
+priv fn spot_in(text: str, mark: str) -> u64 { text.find(mark) catch { NotFound => 0 } }
+
+/// Grow from `mark` until nothing changes.
+priv fn growth(text: str, mark: str) -> str needs { Ts } {
+    let e = on_math(text, spot_in(text, mark))
+    let out: Vec<str> = []
+    for _ in 0..12 {
+        let was = e.sel()
+        expand_selection(mut e)
+        if e.sel() == was || e.sel().lead().to() > text.len() - 2 { break }
+        out.push(picked(e))
+    }
+    std.text.join(out, " > ")
+}
+
+test "growing goes from a symbol to its term, its side and the formula" {
+    provide { Ts } {
+        assert growth("a $$y = 2x^3 + \\frac{a+b}{c}$$ b\n", "3") == "x^3 > 2x^3 > 2x^3 + \\frac{a+b}{c} > y = 2x^3 + \\frac{a+b}{c} > $$y = 2x^3 + \\frac{a+b}{c}$$"
+        assert growth("a $$y = 2x^3 + \\frac{a+b}{c}$$ b\n", "a+b").starts_with("a+b > \\frac{a+b}{c} > 2x^3 + \\frac{a+b}{c} > y = ")
+        assert growth("a $$12(x - \\alpha)^2 y$$ b\n", "\\alpha").starts_with("\\alpha > x - \\alpha > (x - \\alpha)^2 > 12(x - \\alpha)^2 y > $$12")
+        assert growth("a $$f(x, -y)$$ b\n", "y").starts_with("-y > x, -y > (x, -y) > f(x, -y) > $$f")
+    }
+}
+
+test "siblings, children and shrinking stay with the formula" {
+    provide { Ts } {
+        let text = "a $$y = 2x + \\frac{a}{c} - 5$$ b\n"
+        let e = on_math(text, spot_in(text, "2"))
+        select_next_sibling(mut e)
+        assert picked(e) == "x"
+        select_next_sibling(mut e)
+        assert picked(e) == "\\frac{a}{c}"
+        shrink_selection(mut e)
+        assert picked(e) == "a"
+        select_next_sibling(mut e)
+        assert picked(e) == "c"
+        select_next_sibling(mut e)
+        assert picked(e) == "5"
+        select_all_siblings(mut e)
+        assert picked(e) == "2x | \\frac{a}{c} | 5"
+        for _ in 0..9 { select_next_sibling(mut e) }
+        assert e.sel().lead().to() <= spot_in(text, " b")
+        let m = "$$$$\n\\begin{pmatrix} a & b+1 \\\\ c & d \\end{pmatrix}\n$$$$\n"
+        let e = on_math(m, spot_in(m, "b+1") + 1)
+        select_object(mut e, true, Key { code: 'e' })
+        assert picked(e) == "b+1"
+        expand_selection(mut e)
+        assert picked(e) == "a & b+1"
+        select_next_sibling(mut e)
+        assert picked(e) == "c & d"
+        select_all_children(mut e)
+        assert picked(e) == "c | d"
+    }
+}
+
+test "objects in a formula" {
+    provide { Ts } {
+        let text = "a $$y = \\frac{a+b}{c} f(x, z)^{2n}$$ b $$q$$\n"
+        let cases: Vec<(str, u32, bool, str)> = [
+            ("a+b", 'a', true, "a+b"), ("a+b", 'a', false, "{a+b}"), ("c}", 'a', true, "c"), ("x,", 'a', true, "x"), ("x,", 'a', false, "x, "),
+            ("z", 'a', true, "z"), ("2n", 'a', true, "2n"), ("a+b", 'f', true, "y = \\frac{a+b}{c} f(x, z)^{2n}"), ("q", 'f', false, "$$q$$"), ("x,", 'm', true, "x, z"),
+        ]
+        for (mark, key, inner, want) in cases {
+            let e = on_math(text, spot_in(text, mark))
+            select_object(mut e, inner, Key { code: key })
+            assert picked(e) == want
+        }
+        let e = on_math(text, 0)
+        goto_next_function(mut e)
+        assert picked(e).starts_with("$$y")
+        goto_next_function(mut e)
+        assert picked(e) == "$$q$$"
+        goto_prev_function(mut e)
+        assert picked(e).starts_with("$$y")
+        // Without the setting there are no formulas.
+        e.opts.math = false
+        assert e.pieces(3, 4).is_empty() && e.math_objects(3, "function", true).is_empty()
+    }
+}
+
+priv fn write(mut e: Editor, keys: str) needs { Ts } {
+    for c in keys.chars() { if c == '\t' { smart_tab(mut e) } else if c == '\n' { insert_newline(mut e) } else if c == '<' { delete_char_backward(mut e) } else { insert_char(mut e, c) } }
+}
+
+test "dollars pair up and Tab goes on to the next place" {
+    provide { Ts } {
+        for (keys, want) in [
+            ("$$x$$ y", "$$x$$ y"), ("$$x\t y", "$$x$$ y"), ("$$\\frac{a\t{b\t+1\t.", "$$\\frac{a}{b}+1$$."), ("$$x^{2\t+(a+b\ty", "$$x^{2}+(a+b)y$$"),
+            ("$$$$\nx\t", "$$$$\nx\n$$$$"), ("$$<a", "a"), ("$$$$x$$$$", "$$$$x$$$$"), ("a$$", "a$$"), ("\\$$5", "\\$$5"), ("$$ x", "$$ x$$"),
+        ] {
+            let e = on_math("\n", 0)
+            insert_mode(mut e)
+            write(mut e, keys)
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()).trim() == want
+        }
+        let e = on_math("a $$\\frac{}{}$$\n", 9)
+        insert_mode(mut e)
+        write(mut e, "x\ty\t!")
+        assert std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()).trim() == "a $$\\frac{x}{y}!$$"
+    }
+}
+
+test "any formula can be cut up" {
+    provide { Ts } {
+        let bits = ["x", "2", "+", "-", "=", ",", "(", ")", "[", "{", "}", "^", "_", "\\frac", "\\left(", "\\right)", "&", "\\\\", "\\begin{matrix}", "\\end{matrix}", "\\text{a b}", "'", " ", "\n", "\\sqrt[3]", "é", "\\quad", "\\over", "\\foo", "\\def\\foo{x+#1}"]
+        for seed in 0..4000 {
+            let z = seed * 7919 + 1
+            let text = "$$$$x"
+            for _ in 0..z % 14 { z = (z * 48271) % 2147483647; text.push(bits[z % bits.len()]) }
+            text.push("$$$$ ")
+            let e = on_math(text, 0)
+            let p = e.pieces(0, 0)
+            for i in 1..p.len() {
+                assert p[i].up < i && p[i].from < p[i].to
+                let up = p[p[i].up]
+                assert up.from <= p[i].from && p[i].to <= up.to && up.to - up.from > p[i].to - p[i].from
+            }
+        }
+    }
+}

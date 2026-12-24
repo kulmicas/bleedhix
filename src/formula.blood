@@ -1,0 +1,320 @@
+namespace bx
+
+// The parts of a formula, for the commands that go by syntax.
+
+@derive(Copy, Eq)
+pub enum Role { Plain, Slot, Cell }
+
+/// A part of a formula: bytes of the text, and the part it is in. A slot is what a command, script or bracket
+/// holds, a cell what a matrix does.
+@derive(Copy, Eq)
+pub struct Clause { pub from: u64, pub to: u64, pub up: u64, pub role: Role }
+
+/// Cuts a formula up. A piece comes before what is in it.
+struct Cutter { t: tex.Tree, text: Vec<u8>, base: u64, out: Vec<Clause> }
+
+/// Add the part from `from` to `to`, in bytes of the formula. One as large as what it is in is the same part.
+priv fn Cutter.add(mut c: Cutter, from: u64, to: u64, up: u64, role: Role) -> u64 {
+    let (a, b) = (from, to)
+    while a < b && (is_blank(c.text[a]) || c.text[a] == '\n' || c.text[a] == '\r') { a += 1 }
+    while a < b && (is_blank(c.text[b - 1]) || c.text[b - 1] == '\n' || c.text[b - 1] == '\r') { b -= 1 }
+    let p = Clause { from: c.base + a, to: c.base + b, up, role }
+    let q = c.out[up]
+    // What a macro stands for need not lie in order.
+    if a == b || p.from < q.from || p.to > q.to { return up }
+    if p.from == q.from && p.to == q.to { if role != .Plain { c.out[up].role = role }; return up }
+    c.out.push(p)
+    c.out.len() - 1
+}
+
+priv fn Cutter.kids(c: Cutter, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..c.t.nodes[id].n.to_u64() { out.push(c.t.kid(id, i)) }
+    out
+}
+
+/// What a command or script works on, without its braces.
+priv fn Cutter.place(mut c: Cutter, id: u32, up: u64, role: Role) {
+    let n = c.t.nodes[id]
+    if n.kind is .Row | .Slot {
+        let (a, b) = (n.at.to_u64(), n.end.to_u64())
+        if a >= b { return }
+        // `\text{...}` is one thing.
+        if c.text[a] == '\\' && (n.n == 0 || c.t.nodes[c.t.kid(id, 0)].at > n.at) { let _ = c.add(a, b, up, role); return }
+        if c.text[a] == '{' && (n.n == 0 || c.t.nodes[c.t.kid(id, 0)].at > n.at) { a += 1; if b > a && c.text[b - 1] == '}' { b -= 1 } }
+        let k = c.add(a, b, up, role)
+        let v = c.kids(id)
+        c.split(v, 0, v.len(), k, 0)
+        return
+    }
+    let k = c.add(n.at.to_u64(), n.end.to_u64(), up, role)
+    c.item(id, k)
+}
+
+/// One thing in a row, and what it holds.
+priv fn Cutter.item(mut c: Cutter, id: u32, up: u64) {
+    let n = c.t.nodes[id]
+    let k = c.add(n.at.to_u64(), n.end.to_u64(), up, .Plain)
+    match n.kind {
+        .Row => c.place(id, k, .Plain)
+        .Scripts => { c.item(c.t.kid(id, 0), k); c.scripts(id, k) }
+        .Grid => {
+            let g = c.t.grids[n.a.to_u64()]
+            let (rows, cols) = (g.rows, g.cols)
+            for r in 0..rows {
+                let cells: Vec<u32> = []
+                for x in 0..cols { let cell = c.t.kid(id, r * cols + x); if cell != 0 { cells.push(cell) } }
+                if cells.is_empty() { continue }
+                let line = c.add(c.t.nodes[cells[0]].at.to_u64(), c.t.nodes[cells[cells.len() - 1]].end.to_u64(), k, .Plain)
+                for cell in cells { c.place(cell, line, .Cell) }
+            }
+        }
+        .Fence | .Frac | .Root | .Accent | .Bar | .Stack | .Arrow | .Boxed | .Phantom => for x in c.kids(id) { if x != 0 { c.place(x, k, .Slot) } }
+        _ => {}
+    }
+}
+priv fn Cutter.scripts(mut c: Cutter, id: u32, up: u64) {
+    if c.t.nodes[id].kind != .Scripts { return }
+    for i in 1..3 { let x = c.t.kid(id, i); if x != 0 { c.place(x, up, .Slot) } }
+}
+
+priv fn Cutter.is_room(c: Cutter, id: u32) -> bool { c.t.nodes[id].kind is .Space | .Style }
+priv fn Cutter.is_digit(c: Cutter, id: u32) -> bool {
+    let n = c.t.nodes[id]
+    if !(n.kind is .Char | .Scripts) || n.at >= n.end { return false }
+    let b = c.text[n.at]
+    b >= '0' && b <= '9' || b == '.'
+}
+/// From the first to the last of `v[lo..hi]` that shows.
+priv fn Cutter.span(c: Cutter, v: Vec<u32>, lo: u64, hi: u64) -> (u64, u64) {
+    let (a, b) = (lo, hi)
+    while a < b && c.is_room(v[a]) { a += 1 }
+    while a < b && c.is_room(v[b - 1]) { b -= 1 }
+    if a == b { (0, 0) } else { (c.t.nodes[v[a]].at.to_u64(), c.t.nodes[v[b - 1]].end.to_u64()) }
+}
+
+/// Whether a row is cut here at `level`: at commas, then relations, then plus and minus, then other operators.
+priv fn Cutter.cuts(c: Cutter, id: u32, level: u64) -> bool {
+    let n = c.t.nodes[id]
+    let sum = n.kind == .Char && (n.a is '+' | 0x2212 | 0xB1 | 0x2213)
+    match level { 0 => n.class == .Punct, 1 => n.class == .Rel, 2 => n.class == .Bin && sum, _ => n.class == .Bin && !sum }
+}
+
+/// Cut `v[lo..hi]` into sides, terms and factors. Brackets hold together.
+priv fn Cutter.split(mut c: Cutter, v: Vec<u32>, lo: u64, hi: u64, up: u64, level: u64) {
+    if level == 4 { c.factors(v, lo, hi, up); return }
+    let runs: Vec<(u64, u64)> = []
+    let start = lo
+    let depth: u64 = 0
+    for i in lo..hi {
+        let k = c.t.nodes[v[i]].class
+        if k == .Open { depth += 1 } else if k == .Close { if depth > 0 { depth -= 1 } }
+        else if depth == 0 && c.cuts(v[i], level) {
+            // A sign belongs to what it is in front of.
+            if level == 2 && c.span(v, start, i) == (0, 0) { continue }
+            runs.push((start, i))
+            start = i + 1
+        }
+    }
+    if runs.is_empty() { c.split(v, lo, hi, up, level + 1); return }
+    runs.push((start, hi))
+    let role: Role = if level == 0 && c.out[up].role == .Slot { .Slot } else { .Plain }
+    for (a, b) in runs {
+        let s = c.span(v, a, b)
+        if s.0 == s.1 { continue }
+        let k = c.add(s.0, s.1, up, role)
+        c.split(v, a, b, k, level + 1)
+    }
+}
+
+priv fn Cutter.factors(mut c: Cutter, v: Vec<u32>, lo: u64, hi: u64, up: u64) {
+    let i = lo
+    while i < hi {
+        let id = v[i]
+        if c.is_room(id) { i += 1; continue }
+        let last = i
+        let held = false
+        if c.t.nodes[id].class == .Open {
+            let depth: u64 = 0
+            for j in i..hi {
+                let k = c.t.nodes[v[j]].class
+                if k == .Open { depth += 1 } else if k == .Close { depth -= 1; if depth == 0 { last = j; held = true; break } }
+            }
+        } else if c.is_digit(id) { while last + 1 < hi && c.t.nodes[v[last]].kind == .Char && c.is_digit(v[last + 1]) { last += 1 } }
+        if last == i { c.item(id, up); i += 1; continue }
+        let k = c.add(c.t.nodes[id].at.to_u64(), c.t.nodes[v[last]].end.to_u64(), up, .Plain)
+        if held {
+            let s = c.span(v, i + 1, last)
+            if s.0 < s.1 { let q = c.add(s.0, s.1, k, .Slot); c.split(v, i + 1, last, q, 0) }
+        }
+        c.scripts(v[last], k)
+        i = last + 1
+    }
+}
+
+/// The formula at `at`, dollars and all.
+pub fn math_at(text: [u8], at: u64) -> Option<tex.Found> {
+    let i: u64 = 0
+    while tex.find_math(text, i) is .Some(x) {
+        if x.end > at { return if x.at <= at { .Some(x) } else { .None } }
+        i = x.end
+    }
+    .None
+}
+/// Whether dollars mean math in the text at hand.
+pub fn Editor.has_math(e: Editor) -> bool { e.opts.math && e.docs[e.here()].may_fold() }
+/// The formula around `from..to`.
+pub fn Editor.formula_around(e: Editor, from: u64, to: u64) -> Option<tex.Found> {
+    if !e.has_math() { return .None }
+    let x = math_at(e.text().bytes.view_of(), from) ?? { return .None }
+    if to <= x.end { .Some(x) } else { .None }
+}
+
+/// The parts of the formula around `from..to`, the whole of it first, or nothing.
+pub fn Editor.pieces(e: Editor, from: u64, to: u64) -> Vec<Clause> {
+    let x = e.formula_around(from, to) ?? { return [] }
+    let page = e.text().bytes.view_of()
+    cut_up(page, tex.Macros.read_page(page), x)
+}
+priv fn cut_up(page: [u8], macros: tex.Macros, x: tex.Found) -> Vec<Clause> {
+    let source = page[x.from..x.to].to_vec()
+    let c = Cutter { t: tex.parse_with(macros, source, x.display), text: source.clone(), base: x.from, out: [Clause { from: x.at, to: x.end, up: 0, role: .Plain }] }
+    let k = c.add(0, source.len(), 0, .Plain)
+    let root = c.t.root
+    if c.t.nodes[root].kind == .Row { let v = c.kids(root); c.split(v, 0, v.len(), k, 0) } else { c.item(root, k) }
+    c.out
+}
+
+/// The smallest part around `from..to`.
+priv fn part_around(p: Vec<Clause>, from: u64, to: u64) -> u64 {
+    let best: u64 = 0
+    for i in 0..p.len() { if p[i].from <= from && p[i].to >= to && p[i].to - p[i].from <= p[best].to - p[best].from { best = i } }
+    best
+}
+priv fn inside(p: Vec<Clause>, up: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 1..p.len() { if p[i].up == up { out.push(i) } }
+    out
+}
+
+/// What `node_from` does, in a formula. Nothing where the text around it goes on.
+pub fn step_in(p: Vec<Clause>, how: i32, from: u64, to: u64) -> Option<(u64, u64)> {
+    let i = part_around(p, from, to)
+    if how == EXPAND {
+        while p[i].from == from && p[i].to == to { if i == 0 { return .None }; i = p[i].up }
+    } else if how == FIRST_CHILD {
+        let kids = inside(p, i)
+        if !kids.is_empty() { i = kids[0] }
+    } else if how == NEXT || how == PREVIOUS {
+        loop {
+            // The last way out is none at all.
+            if i == 0 { return .Some((from, to)) }
+            let near: Option<u64> = .None
+            for k in inside(p, p[i].up) { if how == NEXT { if k > i && near.is_none() { near = .Some(k) } } else if k < i { near = .Some(k) } }
+            if near is .Some(k) { i = k; break }
+            i = p[i].up
+        }
+    } else if how == TO_PARENT {
+        let at = p[i].from
+        while i > 0 && p[i].from == at { i = p[i].up }
+    }
+    .Some((p[i].from, p[i].to))
+}
+
+/// The parts in the one at `from..to`, or beside it.
+pub fn parts_in(p: Vec<Clause>, from: u64, to: u64, siblings: bool) -> Vec<(u64, u64)> {
+    let i = part_around(p, from, to)
+    let kids = inside(p, i)
+    if siblings { loop { if i == 0 { return [] }; i = p[i].up; kids = inside(p, i); if kids.len() > 1 { break } } }
+    kids.map { k => (p[k].from, p[k].to) }
+}
+
+/// Select every part of any formula that reads as the one selected does, or else the one at the cursor. Answers
+/// whether that is in a formula.
+pub fn Editor.select_same(mut e: Editor) -> bool {
+    let s = e.sel()
+    let r = s.lead()
+    let at = r.cursor(e.text())
+    let mine = e.pieces(at, at + 1)
+    if mine.is_empty() { return false }
+    let me = mine[part_around(mine, at, at + 1)]
+    for p in mine { if p.from == r.from() && p.to == r.to() { me = p } }
+    let out: Vec<Range> = []
+    let primary: u64 = 0
+    {
+        let page = e.text().bytes.view_of()
+        let macros = tex.Macros.read_page(page)
+        let i: u64 = 0
+        while tex.find_math(page, i) is .Some(x) {
+            i = x.end
+            for p in cut_up(page, macros, x) {
+                if page[p.from..p.to] != page[me.from..me.to] { continue }
+                if p.from == me.from { primary = out.len() }
+                out.push(Range { anchor: p.from, head: p.to })
+            }
+        }
+    }
+    e.set_sel(Sel.of(move out, primary))
+    true
+}
+
+/// Formulas as text objects: `f` is one, `a` what a command, script or bracket holds, `e` a cell of a matrix.
+pub fn Editor.math_objects(e: Editor, at: u64, name: str, inner: bool) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    if !e.has_math() { return out }
+    let text = e.text().bytes.view_of()
+    if name == "function" {
+        let i: u64 = 0
+        while tex.find_math(text, i) is .Some(x) {
+            i = x.end
+            let (a, b) = if inner { (x.from, x.to) } else { (x.at, x.end) }
+            while a < b && (is_blank(text[a]) || text[a] == '\n') { a += 1 }
+            while a < b && (is_blank(text[b - 1]) || text[b - 1] == '\n') { b -= 1 }
+            out.push(Bit { from: a.to_u32(), to: b.to_u32() })
+        }
+        return out
+    }
+    let role: Role = match name { "parameter" => .Slot, "entry" => .Cell, _ => return out }
+    for p in e.pieces(at, at + 1) {
+        if p.role != role { continue }
+        let (a, b) = (p.from, p.to)
+        if !inner {
+            // With its braces, or what divides it from the next.
+            if a > 0 && b < text.len() && text[a - 1] == '{' && text[b] == '}' { a -= 1; b += 1 }
+            else {
+                let k = b
+                while k < text.len() && is_blank(text[k]) { k += 1 }
+                if k < text.len() && (text[k] == ',' || text[k] == '&') { b = k + 1; while b < text.len() && is_blank(text[b]) { b += 1 } }
+            }
+        }
+        out.push(Bit { from: a.to_u32(), to: b.to_u32() })
+    }
+    out
+}
+
+/// Where Tab goes while a formula is typed: out of the braces or brackets around `at` and into those that follow,
+/// then to the formula's end, then past it.
+pub fn Editor.tab_out(e: Editor, at: u64) -> Option<u64> {
+    let x = e.formula_around(at, at) ?? { return .None }
+    if at < x.from || at > x.to { return .None }
+    let s = e.text().bytes.view_of()
+    let depth: u64 = 0
+    let p = at
+    while p < x.to {
+        let b = s[p]
+        if b == '\\' { p += 2; continue }
+        if is_opener(b) { depth += 1 }
+        else if is_bracket(b) {
+            if depth == 0 {
+                p += 1
+                let q = if p < x.to && (s[p] == '^' || s[p] == '_') { p + 1 } else { p }
+                return .Some(if q < x.to && s[q] == '{' { q + 1 } else { p })
+            }
+            depth -= 1
+        }
+        p += 1
+    }
+    let end = x.to
+    while end > x.from && (is_blank(s[end - 1]) || s[end - 1] == '\n' || s[end - 1] == '\r') { end -= 1 }
+    .Some(if at < end { end } else { x.end })
+}

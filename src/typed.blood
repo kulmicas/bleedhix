@@ -61,6 +61,18 @@ fn ex_hsplit_new(mut e: Editor, a: Args) { hsplit_new(mut e) }
 fn ex_vsplit_new(mut e: Editor, a: Args) { vsplit_new(mut e) }
 /// :new|n - Open a new scratch buffer.
 fn ex_new(mut e: Editor, a: Args) { let d = e.add_doc(Text.from_str("\n")); e.push_jump(); let v = e.focus; e.views[v].doc = d; e.docs[e.here()].seen = e.tick(); e.set_sel(Sel.one(Range.at(0))) }
+/// :guide|tutor - Learn the best of bx by trying it out.
+fn ex_guide(mut e: Editor, a: Args) needs { Ts } {
+    for d in e.docs { if d.guide { let id = d.id; e.show(id); return } }
+    let page = asset("guide.md") ?? ""
+    // The name in large letters needs the whole width.
+    if (e.rect_of(e.focus)).w < GUIDE_WIDTH { page = page[(page.find_from("\n\n", 1) ?? 0)..page.len()].clone() }
+    let id = e.add_doc(Text.from_str(page))
+    e.show(id)
+    let d = e.here()
+    e.docs[d].guide = true
+    e.set_language(d, "markdown")
+}
 
 /// Take `path:12:3` apart. The numbers count from 1; 0 stands for none.
 pub fn split_place(text: str) -> (str, u64, u64) {
