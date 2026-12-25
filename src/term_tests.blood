@@ -72,7 +72,7 @@ test "a terminal that closes gives its view back" {
 
 /// All that has to be as it was: the panes and their sizes, the focus, and each view's text, selections and scroll.
 priv fn drawn(mut e: Editor) -> str {
-    for v in 0..e.views.len() { e.follow_cursor(v) }
+    for v in 0..e.views.len() { let r = e.rect_of(v); e.follow_cursor_in(v, r) }
     e.fit_terminals()
     let out = "keys in ${e.views[e.focus].id}, ${e.docs.len()} documents"
     for p in e.places() {

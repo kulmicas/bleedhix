@@ -27,14 +27,12 @@ pub const KEY_F0: u32 = 0x110020
 
 pub struct BadKey { pub text: str }
 
-priv fn key_names() -> Vec<(str, u32)> {
-    [
-        ("esc", KEY_ESC), ("ret", KEY_RET), ("tab", KEY_TAB), ("backspace", KEY_BACKSPACE), ("del", KEY_DEL),
-        ("up", KEY_UP), ("down", KEY_DOWN), ("left", KEY_LEFT), ("right", KEY_RIGHT), ("home", KEY_HOME),
-        ("end", KEY_END), ("pageup", KEY_PAGEUP), ("pagedown", KEY_PAGEDOWN), ("ins", KEY_INS),
-        ("space", ' '), ("lt", '<'), ("gt", '>'), ("minus", '-'), ("plus", '+'), ("percent", '%'),
-    ]
-}
+const KEY_NAMES: [(str, u32); 20] = [
+    ("esc", KEY_ESC), ("ret", KEY_RET), ("tab", KEY_TAB), ("backspace", KEY_BACKSPACE), ("del", KEY_DEL),
+    ("up", KEY_UP), ("down", KEY_DOWN), ("left", KEY_LEFT), ("right", KEY_RIGHT), ("home", KEY_HOME),
+    ("end", KEY_END), ("pageup", KEY_PAGEUP), ("pagedown", KEY_PAGEDOWN), ("ins", KEY_INS),
+    ("space", ' '), ("lt", '<'), ("gt", '>'), ("minus", '-'), ("plus", '+'), ("percent", '%'),
+]
 
 /// One key as a config names it: `a`, `esc`, `C-w`, `A-minus`, `F5`.
 pub fn Key.parse(name: str) -> Key fails { BadKey } {
@@ -45,9 +43,10 @@ pub fn Key.parse(name: str) -> Key fails { BadKey } {
         at += 2
     }
     let rest = name[at..name.len()].clone()
-    for (n, code) in key_names() { if n == rest { return Key { code, mods } } }
+    for (n, code) in KEY_NAMES { if n == rest { return Key { code, mods } } }
     if rest.len() >= 2 && rest.byte(0) == 'F' {
         let n = std.num.parse_u64(rest[1..rest.len()]) catch { _ => fail BadKey { text: name.clone() } }
+        if n == 0 || n > 35 { fail BadKey { text: name.clone() } }
         return Key { code: KEY_F0 + n.to_u32(), mods }
     }
     if rest.is_empty() { fail BadKey { text: name.clone() } }
@@ -80,7 +79,7 @@ pub fn Key.show(k: Key) -> str {
     if k.mods & ALT != 0 { s.push("A-") }
     if k.mods & SHIFT != 0 { s.push("S-") }
     if k.code > KEY_F0 { s.push("F${k.code - KEY_F0}"); return s }
-    for (n, code) in key_names() { if code == k.code { s.push(n); return s } }
+    for (n, code) in KEY_NAMES { if code == k.code { s.push(n); return s } }
     s.push(std.text.from_scalar(k.code))
     s
 }

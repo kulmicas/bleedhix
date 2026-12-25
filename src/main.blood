@@ -30,18 +30,21 @@ pub fn main() -> u8 {
         let at: u64 = 0
         let args = std.os.args()
         let i: u64 = 0
+        let raw_files = false
         while i < args.len() {
             let a = args[i].clone()
             i += 1
+            if raw_files { files.push(a); continue }
             match a {
+                "--" => raw_files = true
                 "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(USAGE)); return 0 }
                 "--version" | "-V" => { let _ = try std.sys.Stdio.write_out(b"bx 0.1.0\n"); return 0 }
                 "--vsplit" => split = .Some(Where.Right)
                 "--hsplit" => split = .Some(Where.Below)
-                "-c" | "--config" => { if i < args.len() { config = e.full_path(args[i]); i += 1 } }
-                "-w" | "--working-dir" => { if i < args.len() { e.cwd = e.full_path(args[i]); i += 1 } }
+                "-c" | "--config" => { if i >= args.len() { std.sys.Stdio.eprintln("bx: $a needs a file"); return 2 }; config = e.full_path(args[i]); i += 1 }
+                "-w" | "--working-dir" => { if i >= args.len() { std.sys.Stdio.eprintln("bx: $a needs a directory"); return 2 }; e.cwd = e.full_path(args[i]); i += 1 }
                 "+" => at = std.u64.MAX
-                _ => if a.starts_with("+") && number(a[1..a.len()]) is .Some(n) { at = n } else if a.len() > 1 && a.starts_with("-") && a != "--" { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else if a != "--" { files.push(a) }
+                _ => if a.starts_with("+") && number(a[1..a.len()]) is .Some(n) { at = n } else if a.len() > 1 && a.starts_with("-") { std.sys.Stdio.eprintln("bx: unknown option $a; see bx --help"); return 2 } else { files.push(a) }
             }
         }
         e.root = project_of(e.cwd)
@@ -86,11 +89,11 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
     let gathering = false
     let skin = Skin.of(e.syntaxes.theme.clone())
     let themed = e.syntaxes.themes
-    work(mut io, mut e)
+    let _ = work(mut io, mut e)
     while !e.quit {
         if themed != e.syntaxes.themes { skin = Skin.of(e.syntaxes.theme.clone()); themed = e.syntaxes.themes }
         e.now_ns = std.perf.now_ns()
-        if e.suspend { e.suspend = false; e.maths.forget(); let _ = h.write(e.maths.wire); e.maths.wire.clear(); Sys.pause(); e.redraw = true }
+        if e.suspend { e.suspend = false; e.maths.forget(); let _ = h.write(e.maths.wire); e.maths.wire.clear(); Sys.pause(); let s = h.size(); u.fit(s.ws_col, s.ws_row); e.maths.fit(s); e.redraw = true }
         if e.maths.rest_at > 0 && e.now_ns >= e.maths.rest_at { dirty = true }
         if e.redraw { e.redraw = false; dirty = true; terminal.redraw(mut u.grid, mut u.enc) }
         if dirty && (typed || e.now_ns - drawn >= FRAME_NS) {
@@ -109,10 +112,12 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             // A parse that ran out of time goes on in the next frame.
             dirty = e.syntaxes.parsing.is_some()
             typed = false
+            e.now_ns = std.perf.now_ns()
             drawn = e.now_ns
         }
         if u.modes.kitty != 0 && flags != e.key_flags() {
             flags = e.key_flags()
+            u.modes.kitty = flags
             // Set, not pushed, so that nothing piles up and leaving takes all of it back.
             let _ = h.write(std.bytes.of_str("\x1b[=$flags;1u"))
         }
@@ -121,12 +126,16 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         // Whether something needs a look though `poll` will not say so.
         let watch = false
         for k in 0..shells.len() {
-            if e.term_of(shells[k].doc) is .Some(i) { if e.terms[i].sent < e.terms[i].out.len() { watch = true } } else { watch = true }
-            if shells[k].closed { watch = true } else if used < 16 { fds.items[used] = std.os.PollFd { fd: shells[k].fd, events: std.os.POLLIN, revents: 0 }; used += 1 } else { watch = true }
+            let need_out = false
+            if e.term_of(shells[k].doc) is .Some(i) { if e.terms[i].sent < e.terms[i].out.len() { need_out = true } } else { watch = true }
+            if shells[k].closed { watch = true }
+            else if used < 16 { fds.items[used] = std.os.PollFd { fd: shells[k].fd, events: if need_out { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN }, revents: 0 }; used += 1 }
+            else { watch = true }
         }
-        for c in io.kids { used = c.watch(mut fds, used) }
-        for b in io.bases { used = b.child.watch(mut fds, used) }
-        for l in e.servers { if !l.is_gone() { used = l.child.watch(mut fds, used) } }
+        for c in io.kids { used = c.watch(mut fds, used, mut watch) }
+        for b in io.bases { used = b.child.watch(mut fds, used, mut watch) }
+        if io.gather.git is .Some(c) { used = c.watch(mut fds, used, mut watch) }
+        for l in e.servers { if !l.is_gone() { used = l.child.watch(mut fds, used, mut watch) } }
         let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { ((FRAME_NS - std.num.min(e.now_ns - drawn, FRAME_NS)) / 1_000_000 + 1).to_i32() } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
         if watch { nap = std.num.min(nap, 10) }
         let due = u.wait_deadline(0)
@@ -165,13 +174,15 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
                 .Mouse { kind, button, col, row, mods, .. } => { if e.mouse_event(mut mouse, kind, button, col.to_u64(), row.to_u64(), mods) { typed = true } }
                 .Resize { .. } => { let s = h.size(); u.fit(s.ws_col, s.ws_row); e.maths.fit(s); e.redraw = true; typed = true }
                 .Unknown { span } => {
-                    let from = span.off.to_u64()
-                    if e.maths.asked_ns > 0 && std.sys.decode_utf8_lossy(u.rx.view_range(from, from + span.len.to_u64()).to_vec()).contains("Gi=31;OK") { e.maths.able = true; typed = true }
+                    if !e.maths.able && e.maths.asked_ns > 0 {
+                        let from = span.off.to_u64()
+                        if std.sys.decode_utf8_lossy(u.rx.view_range(from, from + span.len.to_u64()).to_vec()).contains("Gi=31;OK") { e.maths.able = true; typed = true }
+                    }
                 }
                 _ => {}
             }
             // Keys and their jobs in order, so `:w` then `:q` works however fast they come.
-            work(mut io, mut e)
+            let _ = work(mut io, mut e)
             start_shells(mut shells, mut e)
             if e.quit { break }
         }
@@ -180,13 +191,15 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         if e.serve() { dirty = true }
         if e.look_at_files() { dirty = true }
         if io.read_bases(mut e) { dirty = true }
-        let busy = io.feed(mut e)
-        if busy || gathering { dirty = true }
+        let (busy, fed) = io.feed(mut e)
+        if fed || gathering { dirty = true }
         gathering = busy
-        if !e.jobs.is_empty() || !io.kids.is_empty() { work(mut io, mut e); dirty = true }
+        if (!e.jobs.is_empty() || !io.kids.is_empty()) && work(mut io, mut e) { dirty = true }
         if typed { dirty = true }
     }
     for i in 0..io.kids.len() { io.kids[i].stop() }
+    for i in 0..io.bases.len() { io.bases[i].child.stop() }
+    if std.mem.take(mut io.gather.git) is .Some(c) { c.stop() }
     e.maths.forget()
     if e.maths.wire.len() > 0 { let _ = h.write(e.maths.wire) }
     let _ = h.close()
@@ -194,13 +207,15 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
     e.stop_servers()
 }
 
-/// Handle keys and jobs until there are none, or a program has to finish first.
-fn work(mut io: Io, mut e: Editor) needs { Sys, std.sys.Fs, Ts } {
+/// Handle keys and jobs until there are none, or a program has to finish first. Answers whether anything changed.
+fn work(mut io: Io, mut e: Editor) -> bool needs { Sys, std.sys.Fs, Ts } {
+    let did = false
     loop {
-        io.run_jobs(mut e)
+        if io.run_jobs(mut e) { did = true }
         e.read_listing()
-        if !e.jobs.is_empty() || e.quit || e.todo.is_empty() { return }
+        if !e.jobs.is_empty() || e.quit || e.todo.is_empty() { return did }
         e.run_todo()
+        did = true
     }
 }
 
@@ -220,10 +235,15 @@ const KEYPAD: str = "0123456789./*-+\n=,"
 fn key_of(code: u32, mods: u8) -> Option<Key> {
     if mods & terminal.MOD_SUPER != 0 { return .None }
     let named = code
-    if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 { named = KEY_F0 + 1 + code - terminal.KEY_F1 }
-    else if code >= 57399 && code < 57399 + KEYPAD.len().to_u32() { named = KEYPAD.byte((code - 57399).to_u64()).to_u32() }
-    else if code >= 57358 && code <= 57454 { return .None }
-    for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours } }
+    if code >= 128 {
+        if code >= terminal.KEY_F1 && code < terminal.KEY_F1 + 35 { named = KEY_F0 + 1 + code - terminal.KEY_F1 }
+        else if code == 57414 { named = KEY_RET }
+        else if code >= 57399 && code < 57399 + KEYPAD.len().to_u32() { named = KEYPAD.byte((code - 57399).to_u64()).to_u32() }
+        else if code >= 57358 && code <= 57454 { return .None }
+        else { for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours; break } } }
+    } else if code < 32 {
+        for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours; break } }
+    }
     let m: u8 = 0
     // Shift is part of the character, except on keys that type none.
     if mods & terminal.MOD_SHIFT != 0 && named >= KEY_ESC { m |= SHIFT }

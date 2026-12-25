@@ -68,16 +68,29 @@ int bx_spawn(const char *args, size_t len, const char *cwd, size_t cwd_len, int 
 }
 // -1: would block. 0: closed. Else bytes moved.
 long bx_read(int fd, void *p, size_t n) { long r = read(fd, p, n); return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? -1 : 0; }
+// Single-threaded scratch buffer so non-blocking reads on idle pipes do zero memset/alloc.
+static uint8_t bx_rx[65536];
+long bx_read_peek(int fd) { return bx_read(fd, bx_rx, sizeof bx_rx); }
+void bx_read_copy(void *p, size_t n) { if (n <= sizeof bx_rx) memcpy(p, bx_rx, n); }
 long bx_write(int fd, const void *p, size_t n) { long r = write(fd, p, n); return r >= 0 ? r : errno == EAGAIN || errno == EINTR ? -1 : 0; }
 void bx_close(int fd) { close(fd); }
 // Stop as Ctrl-Z would. A session leader has no shell to come back to.
 void bx_pause(void) { if (getsid(0) != getpid()) kill(0, SIGTSTP); }
-void bx_kill(int pid) { kill(-pid, SIGKILL); }
+void bx_kill(int pid) { if (pid > 1) kill(-pid, SIGKILL); }
 // The exit status, 128 + the signal, or -1 while it runs.
 int bx_wait(int pid) {
+  if (pid <= 0) return 0;
   int s;
-  if (waitpid(pid, &s, WNOHANG) != pid) return -1;
+  pid_t r = waitpid(pid, &s, WNOHANG);
+  if (r == 0) return -1;
+  if (r < 0) return 128;
   return WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s);
+}
+void bx_reap(int pid) {
+  if (pid <= 1) return;
+  kill(-pid, SIGKILL);
+  int s;
+  waitpid(pid, &s, WNOHANG);
 }
 
 static int zpath(char *out, const char *p, size_t n) { if (n >= 4096) return -1; memcpy(out, p, n); out[n] = 0; return 0; }
@@ -103,3 +116,4 @@ int bx_dress(const char *from, size_t fn, const char *to, size_t tn) {
 
 // The working directory: its length, or -1.
 int64_t bx_cwd(char *into, uint64_t room) { return getcwd(into, room) ? (int64_t)strlen(into) : -1; }
+int bx_pid(void) { return (int)getpid(); }

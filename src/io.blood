@@ -5,23 +5,26 @@ namespace bx
 pub struct Io { pub kids: Vec<Child> = [], pub trouble: str = "", pub bases: Vec<Base> = [], pub gather: Gather = Gather {} }
 
 /// Do the waiting jobs. Files are done at once; a job that runs programs stays at the front
-/// until they finish, and keys wait behind it.
-pub fn Io.run_jobs(mut io: Io, mut e: Editor) needs { std.sys.Fs, Sys, Ts } {
+/// until they finish, and keys wait behind it. Answers whether any job progressed.
+pub fn Io.run_jobs(mut io: Io, mut e: Editor) -> bool needs { std.sys.Fs, Sys, Ts } {
+    let did = false
     while !e.jobs.is_empty() && !e.quit {
         if !io.kids.is_empty() {
             let left = false
-            for i in 0..io.kids.len() { let _ = io.kids[i].step(); if !io.kids[i].is_done() { left = true } }
-            if left { return }
+            for i in 0..io.kids.len() { if io.kids[i].step() { did = true }; if !io.kids[i].is_done() { left = true } }
+            if left { return did }
         }
         let good = io.run_job(mut e)
         if good is .Some(ok) {
+            did = true
             io.kids = []
             if ok { take_at(mut e.jobs[0], 0) } else if e.failed && io.trouble.is_empty() { io.trouble = e.status.clone() }
             if !ok { e.drop_steps() }
             if !ok || e.jobs[0].is_empty() { take_at(mut e.jobs, 0) }
-        } else if io.kids.is_empty() { return }
+        } else if io.kids.is_empty() { return did } else { did = true }
     }
-    if !io.trouble.is_empty() { e.fail(std.mem.take(mut io.trouble)) }
+    if !io.trouble.is_empty() { e.fail(std.mem.take(mut io.trouble)); did = true }
+    did
 }
 
 priv fn Io.stop_kids(mut io: Io) needs { Sys } {
@@ -33,7 +36,9 @@ pub fn Io.cancel(mut io: Io, mut e: Editor) needs { Sys } {
     io.stop_kids()
     io.trouble = ""
     e.jobs = []
-    e.drop_steps()
+    e.outputs = Map.new()
+    e.todo = []
+    e.replaying = []
     // An answer that still comes must not change the text.
     let id = e.format_question
     e.questions.retain { q => q.id != id }
@@ -45,6 +50,11 @@ priv fn Io.start(mut io: Io, e: Editor, cmd: str, move input: Vec<u8>, merge: bo
     let args = e.opts.shell.clone()
     args.push(cmd.clone())
     let c = Child.start(args, e.cwd, move input, merge) ?? { return false }
+    io.kids.push(move c)
+    true
+}
+priv fn Io.start_sh(mut io: Io, e: Editor, cmd: str, move input: Vec<u8>, merge: bool) -> bool needs { Sys } {
+    let c = Child.start(["sh", "-c", cmd.clone()], e.cwd, move input, merge) ?? { return false }
     io.kids.push(move c)
     true
 }
@@ -61,7 +71,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
     let ran = !io.kids.is_empty()
     let job = e.jobs[0][0].clone()
     match job {
-        .Config => { e.load_config(); if e.status.is_empty() { e.say("Config read again") } }
+        .Config => { e.status = ""; e.failed = false; e.load_config(); if !e.failed { e.say("Config read again") } }
         .Theme { name } => { if !e.load_theme(name) { e.fail("cannot use the theme $name"); return .Some(false) } }
         .Open { path, how, line, col } => return .Some(e.open_file(path, how, line, col))
         .Show { path, doc, how, from, to } => {
@@ -138,7 +148,7 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
                         std.sys.Fs.rename(path, to)?
                         for d in 0..e.docs.len() { if e.docs[d].path == path { e.set_path(d, to) } }
                     }
-                    _ => e.fail("$path was not deleted; the language server asked for that")
+                    _ => { e.fail("$path was not deleted; the language server asked for that"); return .Some(false) }
                 }
                 true
             } catch { std.sys.IoError { kind, .. } => { e.fail("cannot $op $path: ${io_message(kind)}"); false } }
@@ -191,8 +201,8 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             if ok { e.say("Command run") } else { e.fail("Command failed") }
         }
         .Expand { cmd, line } => {
-            if !ran { return if io.start(e, cmd, [], false) { .None } else { .Some(false) } }
-            if io.failed(mut e, 0) { return .Some(false) }
+            if !ran { return if io.start(e, cmd, [], false) { .None } else { e.outputs = Map.new(); .Some(false) } }
+            if io.failed(mut e, 0) { e.outputs = Map.new(); return .Some(false) }
             let out = std.sys.decode_utf8_lossy(io.kids[0].got.view_of().to_vec())
             e.outputs.insert(cmd, if out.ends_with("\n") { out[0..out.len() - 1].clone() } else { out })
             e.run_line(line)
@@ -244,17 +254,22 @@ priv fn Io.run_job(mut io: Io, mut e: Editor) -> Option<bool> needs { std.sys.Fs
             }
         }
         .CopyOut { text } => {
-            if !ran { return if io.start(e, COPY, text, true) { .None } else { .Some(true) } }
+            if !ran { return if io.start_sh(e, COPY, text, true) { .None } else { .Some(true) } }
         }
         .CopyIn { then } => {
-            if !ran { return if io.start(e, PASTE, [], false) { .None } else { .Some(false) } }
+            if !ran { return if io.start_sh(e, PASTE, [], false) { .None } else { .Some(false) } }
             if io.kids[0].status == .Some(0) {
                 let got = io.kids[0].got.view_of().to_vec()
                 // Our own yank, with its selections still apart, if the clipboard still holds it.
                 let own = std.bytes.Bytes.new()
                 let have = e.regs.lookup('+') ?? []
                 for i in 0..have.len() { if i > 0 { own.push_str("\n") }; own.push_bytes(have[i]) }
-                if own.view_of() != got.view_of() { e.regs.insert('+', [move got]) }
+                if own.view_of() != got.view_of() {
+                    e.regs.insert('*', [got.clone()])
+                    e.regs.insert('+', [move got])
+                } else {
+                    e.regs.insert('*', have)
+                }
             }
             if then != NO_CMD { e.register = '+'; run_command(mut e, then); e.finish_command() }
         }

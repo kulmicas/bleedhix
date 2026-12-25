@@ -15,18 +15,24 @@ priv fn walk_of(dir: str) -> walk.Walk {
     walk.Walk.new(o)
 }
 
-/// Do a turn's worth of work for the open picker. Answers whether there is more to do.
-pub fn Io.feed(mut io: Io, mut e: Editor) -> bool needs { std.sys.Fs, std.sys.Env, Sys } {
+/// Do a turn's worth of work for the open picker. Answers `(needs_immediate_tick, changed)`.
+pub fn Io.feed(mut io: Io, mut e: Editor) -> (bool, bool) needs { std.sys.Fs, std.sys.Env, Sys } {
     let .Some(p) = std.mem.take(mut e.picker) else {
         if io.gather.git is .Some(_) { io.stop_git() }
-        return false
+        return (false, false)
     }
+    let before_n = p.texts.len()
+    let before_seen = p.seen
+    let before_shown = p.shown.clone()
+    let before_feeding = p.feeding
     if p.feeding { io.gather_some(mut e, mut p) }
     if p.is_behind() { p.step() }
     io.show_chosen(e, mut p)
-    let more = p.feeding || p.is_behind()
+    let waiting_git = p.feeding && io.gather.git.is_some() && !p.is_behind()
+    let more = (p.feeding && !waiting_git) || p.is_behind()
+    let changed = p.texts.len() != before_n || p.seen != before_seen || p.shown != before_shown || p.feeding != before_feeding
     e.picker = .Some(move p)
-    more
+    (more, changed)
 }
 
 priv fn Io.stop_git(mut io: Io) needs { Sys } {
@@ -79,9 +85,9 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
                 i += 1
                 if x.len() < 4 { continue }
                 let code = x[0..2].clone()
-                // A rename is followed by its old name.
-                if code.contains("R") { i += 1 }
-                let what = if code == "??" { "new     " } else if code.contains("U") { "conflict" } else if code.contains("D") { "deleted " } else if code.contains("R") { "renamed " } else { "changed " }
+                // A rename or copy is followed by its old name.
+                if code.contains("R") || code.contains("C") { i += 1 }
+                let what = if code == "??" { "new     " } else if code.contains("U") { "conflict" } else if code.contains("D") { "deleted " } else if code.contains("R") { "renamed " } else if code.contains("C") { "copied  " } else { "changed " }
                 // git names files from the repository's top.
                 let name = x[3..x.len()].clone()
                 p.add("$what  $name", Go.File { path: std.path.join(e.root, name).clone(), line: 0, col: 0 })
@@ -108,28 +114,51 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
 
 /// Add a file's matches, one per line. An open file is searched as it is in the editor.
 priv fn Editor.search_file(e: Editor, mut r: Regex, mut p: Picker, path: str, hide: str) needs { std.sys.Fs } {
-    let open = e.doc_of_path(path)
-    let t = if open is .Some(d) { e.docs[d].text.clone() } else { read_text_file(path) ?? { return } }
-    let d = t.bytes.view_of()
-    let at: u64 = 0
     let name = if path.starts_with(hide) { path[hide.len()..path.len()].clone() } else { path.clone() }
-    while at <= d.len() {
-        let (lo, hi) = r.find(d, at) ?? { return }
+    if e.doc_of_path(path) is .Some(idx) {
+        let t = e.docs[idx].text
+        let d = t.bytes.view_of()
+        let at: u64 = 0
+        while at <= d.len() {
+            let (lo, hi) = r.find(d, at) ?? { return }
+            if lo >= d.len() && lo > 0 { return }
+            let line = t.line_of(lo)
+            p.add("$name:${line + 1}  ${line_text(t, line)}", Go.Place { path: path.clone(), doc: 0, from: lo, to: hi })
+            at = t.line_start(line + 1)
+            if at <= lo { return }
+        }
+        return
+    }
+    let bytes = read_file_bytes(path) ?? { return }
+    // Fast pre-check before building a Text line-start index: 99% of files in project grep do not match.
+    let first = r.find(bytes, 0) ?? { return }
+    let t = Text.from_bytes(move bytes)
+    let d = t.bytes.view_of()
+    let (lo, hi) = first
+    loop {
         if lo >= d.len() && lo > 0 { return }
         let line = t.line_of(lo)
         p.add("$name:${line + 1}  ${line_text(t, line)}", Go.Place { path: path.clone(), doc: 0, from: lo, to: hi })
-        at = t.line_start(line + 1)
+        let at = t.line_start(line + 1)
         if at <= lo { return }
+        let next = r.find(d, at) ?? { return }
+        lo = next.0
+        hi = next.1
     }
 }
 
-/// A file's text, unless it is huge or not text.
-pub fn read_text_file(path: str) -> Option<Text> needs { std.sys.Fs } {
+priv fn read_file_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
     if !(st.kind is .File) || st.len > LARGEST { return .None }
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return .None }
     let head = std.num.min(bytes.len(), 8000)
     if std.bytes.find_byte(bytes, 0, head, 0) < head { return .None }
+    .Some(move bytes)
+}
+
+/// A file's text, unless it is huge or not text.
+pub fn read_text_file(path: str) -> Option<Text> needs { std.sys.Fs } {
+    let bytes = read_file_bytes(path) ?? { return .None }
     .Some(Text.from_bytes(move bytes))
 }
 
@@ -141,7 +170,15 @@ pub fn Editor.doc_of_path(e: Editor, path: str) -> Option<u64> {
 /// Read the file the chosen entry is about, to show it beside the list.
 priv fn Io.show_chosen(io: Io, e: Editor, mut p: Picker) needs { std.sys.Fs } {
     if !p.show_file { return }
-    let path = match p.chosen() ?? { p.shown = ""; return } { .File { path, .. } => path, .Place { path, .. } => path, .Land { path, .. } => path, .Doc { id } => if e.doc_at(id) is .Some(d) { e.docs[d].path.clone() } else { "" }, _ => "" }
+    let go = p.chosen() ?? { p.shown = ""; return }
+    if go is .Doc { id } {
+        let key = "#doc:$id"
+        if key == p.shown { return }
+        p.shown = key
+        p.text = if e.doc_at(id) is .Some(d) { e.docs[d].text.clone() } else { Text.from_str("") }
+        return
+    }
+    let path = match go { .File { path, .. } => path, .Place { path, .. } => path, .Land { path, .. } => path, _ => "" }
     if path == p.shown { return }
     p.shown = path.clone()
     p.text = if e.doc_of_path(path) is .Some(d) && !path.is_empty() { e.docs[d].text.clone() } else if path.is_empty() { Text.from_str("") } else { read_text_file(path) ?? Text.from_str("(not a text file)") }

@@ -26,11 +26,12 @@ pub fn stamp_of(path: str) -> Option<Stamp> needs { std.sys.Fs } {
 pub fn write_safely(path: str, bytes: [u8], backup: str) needs { std.sys.Fs, Sys } fails { std.sys.IoError } {
     let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => path.clone() }
     let facts = Sys.facts(std.bytes.of_str(real))
-    let temp = "$real.bx-tmp"
+    let temp = "$real.bx-${Sys.pid()}.tmp"
     if facts < 0 {
         // Nothing to lose yet, but a half-written new file should not look like a whole one.
         put_new(temp, bytes)?
         std.sys.Fs.rename(temp, real) catch { e => { drop_file(temp); fail e } }
+        sync_parent(real)
         return
     }
     // Renaming a new file into place is safest, but it would cut the other names of a file with
@@ -95,7 +96,7 @@ pub fn Doc.fill(mut d: Doc, move bytes: Vec<u8>) {
 
 /// The indentation most lines step by, from the first thousand.
 pub fn guess_indent(t: Text) -> Option<str> {
-    let votes: Vec<u64> = Vec.filled(9, 0)
+    let votes: [u64; 9] = [0, 0, 0, 0, 0, 0, 0, 0, 0]
     let last: u64 = 0
     for l in 0..std.num.min(t.line_count(), 1000) {
         let from = t.line_start(l)
@@ -124,9 +125,9 @@ pub fn Editor.load_file(mut e: Editor, path: str) -> Option<u64> needs { std.sys
     let _ = e.add_doc(Text.from_str("\n"))
     let d = e.docs.len() - 1
     e.docs[d].path = full.clone()
+    if bytes is .Some(b) { e.docs[d].fill(move b); e.docs[d].stamp = stamp }
     let lang = e.language_of(full, e.docs[d].text)
     e.set_language(d, lang)
-    if bytes is .Some(b) { e.docs[d].fill(b); e.docs[d].stamp = stamp }
     let backup = e.backup_of(full)
     if is_there(backup) { e.fail("a save of this file was cut short; the text from before it is in $backup") }
     .Some(d)
@@ -163,9 +164,9 @@ priv fn Editor.tidy(mut e: Editor, d: u64) {
         if t.len() == 0 { return }
         let end = t.len()
         if e.opts.trim_newlines {
-            // Leave one newline of those at the end.
+            // Leave one newline of those at the end (ignoring whitespace-only lines when trim_spaces is also on).
             let l = t.line_count() - 1
-            while l > 1 && t.line_start(l) == end && t.line_start(l - 1) == t.line_end(l - 1) { l -= 1; end = t.line_start(l) }
+            while l > 1 && t.line_start(l) == end && (if e.opts.trim_spaces { text_start(t, l - 1) == t.line_end(l - 1) } else { t.line_start(l - 1) == t.line_end(l - 1) }) { l -= 1; end = t.line_start(l) }
         }
         if e.opts.trim_spaces {
             for l in 0..t.line_count() {
@@ -193,8 +194,8 @@ pub fn Editor.save_file(mut e: Editor, id: u64, path: str, force: bool) -> bool 
     let now = stamp_of(to)
     let moved = to != e.docs[d].path
     if !force {
-        if now is .Some(s) {
-            if moved && s.size > 0 { e.fail("$to already exists, use :w! to overwrite"); return false }
+        if now is .Some(_) {
+            if moved { e.fail("$to already exists, use :w! to overwrite"); return false }
             if !moved && e.docs[d].stamp != now { e.fail("file modified by an external process, use :w! to overwrite"); return false }
         }
     }
@@ -244,12 +245,16 @@ pub fn Editor.reload_file(mut e: Editor, id: u64) -> bool needs { std.sys.Fs } {
     let stamp = stamp_of(path)
     let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => { e.fail("cannot read $path: ${io_message(kind)}"); return false } }
     e.checkpoint_doc(d)
-    let fresh = Doc { id: 0, base: Text.from_str(""), text: Text.from_str(""), history: History.new() }
-    fresh.fill(move bytes)
-    e.docs[d].bom = fresh.bom
-    e.docs[d].crlf = fresh.crlf
-    e.replace_text(d, fresh.text.bytes.view_of())
+    let bom = bytes.len() >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf
+    let body = if bom { bytes.slice(3, bytes.len()) } else { move bytes }
+    let fresh = Text.from_bytes(move body)
+    let end = fresh.line_end(0)
+    e.docs[d].bom = bom
+    e.docs[d].crlf = end < fresh.len() && fresh.byte(end) == '\r'
+    e.replace_with_text(d, fresh)
     e.docs[d].stamp = stamp
+    e.docs[d].other = .None
+    e.docs[d].noticed = false
     e.docs[d].saved = e.docs[d].history.at
     true
 }
@@ -285,8 +290,9 @@ pub fn Editor.look_at_files(mut e: Editor) -> bool needs { std.sys.Fs } {
 }
 
 /// Make a document's text `want`, touching only the lines that differ, so that cursors and views stay.
-pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) {
-    let edits = line_changes(e.docs[d].text, Text.from_bytes(want.to_vec()))
+pub fn Editor.replace_text(mut e: Editor, d: u64, want: [u8]) { e.replace_with_text(d, Text.from_bytes(want.to_vec())) }
+priv fn Editor.replace_with_text(mut e: Editor, d: u64, want: Text) {
+    let edits = line_changes(e.docs[d].text, want)
     if edits.is_empty() { return }
     let v = e.focus
     let top = if e.here() == d { follow(edits, e.docs[d].text.line_start(e.views[v].top)) } else { 0 }
@@ -317,5 +323,12 @@ pub fn difference(have: [u8], want: [u8]) -> Vec<Edit> {
     if a < have.len() - b || a < want.len() - b { [Edit { from: a, to: have.len() - b, text: want[a..want.len() - b].to_vec() }] } else { [] }
 }
 
+@overflow(wrap)
+priv fn path_hash(path: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..path.len() { h = (h ^ path.byte(i).to_u64()) * 1099511628211 }
+    h
+}
+
 /// Where the old text of a file goes while the file is written in place.
-fn Editor.backup_of(e: Editor, path: str) -> str { "${e.home}/.local/state/bleedhix/${std.text.replace(path, "/", "%")}.backup" }
+fn Editor.backup_of(e: Editor, path: str) -> str { "${e.home}/.local/state/bleedhix/${to_hex(path_hash(path), 16)}.backup" }

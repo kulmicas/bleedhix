@@ -58,11 +58,13 @@ fn vterminal(mut e: Editor) { e.open_terminal("", Where.Right) }
 
 /// Give each terminal the size of its view: of the focused one, when several show it.
 pub fn Editor.fit_terminals(mut e: Editor) {
+    if e.terms.is_empty() { return }
+    let focus_doc = e.views[e.focus].doc
     for p in e.places() {
         let v = e.view_at(p.0) ?? { continue }
         let i = e.live_in(v) ?? { continue }
         let doc = e.views[v].doc
-        if v != e.focus && e.views.any({ x => x.doc == doc && x.id != p.0 }) { continue }
+        if v != e.focus && focus_doc == doc { continue }
         let (h, w) = (std.num.max(p.1.h, 2) - 1, std.num.max(p.1.w, 1))
         if e.terms[i].vt.rows() != h || e.terms[i].vt.cols() != w { e.terms[i].vt.resize(h, w) }
     }
@@ -182,7 +184,7 @@ const PAD: [vt.KeypadKey; 29] = [
 pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
     let down = p.kind != terminal.KEY_RELEASE
     if p.mods == terminal.MOD_CTRL && p.code == '\\' { if down { e.browse(i) }; return }
-    if p.mods == terminal.MOD_ALT && "hjkl".contains(std.text.from_scalar(p.code)) {
+    if p.mods == terminal.MOD_ALT && (p.code == 'h' || p.code == 'j' || p.code == 'k' || p.code == 'l') {
         if down { match p.code { 'h' => jump_view_left(mut e), 'j' => jump_view_down(mut e), 'k' => jump_view_up(mut e), _ => jump_view_right(mut e) } }
         return
     }
@@ -285,7 +287,8 @@ pub fn start_shells(mut shells: Vec<Shell>, mut e: Editor) needs { pty.PtySys, s
         let has = false
         for k in 0..shells.len() { if shells[k].doc == doc { has = true } }
         if has { i += 1; continue }
-        let line: Vec<str> = [std.sys.Env.var("SHELL") ?? "/bin/sh"]
+        let sh = std.sys.Env.var("SHELL") ?? ""
+        let line: Vec<str> = [if sh.is_empty() { "/bin/sh" } else { sh }]
         if !e.terms[i].cmd.is_empty() { line = e.opts.shell.clone(); line.push(e.terms[i].cmd.clone()) }
         let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
         let made = try pty.Pty.spawn(line[0], line[1..line.len()], pty.SpawnOptions { cwd: e.cwd.clone(), env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]), size: pty.WinSize.new(size.0.to_u16(), size.1.to_u16()) })
@@ -324,6 +327,14 @@ pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>, mut
             e.terms[i].send(shells[k].fd)
             let end = if n > 0 { Option<pty.ExitStatus>.None } else { shells[k].pty.try_wait() }
             if end is .Some(st) {
+                // Drain any final bytes still buffered in the pty before closing.
+                if !shells[k].closed {
+                    for _ in 0..8 {
+                        let more = Sys.read(shells[k].fd, mut buf)
+                        if more <= 0 { break }
+                        e.terms[i].vt.feed(buf[0..more.to_u64()])
+                    }
+                }
                 let how = if st.signal() is .Some(x) { "ended by signal $x" } else if st.is_success() { "done" } else { "exit status ${st.code() ?? 0}" }
                 e.end_terminal(shells[k].doc, st.is_success(), how)
                 moved = true
@@ -338,8 +349,15 @@ pub fn serve_shells(mut shells: Vec<Shell>, mut e: Editor, mut buf: Vec<u8>, mut
 priv fn Tty.send(mut t: Tty, fd: i32) needs { Sys } {
     if t.sent == t.out.len() { return }
     let n = Sys.write(fd, t.out.view_range(t.sent, std.num.min(t.out.len(), t.sent + TURN)))
+    if n == 0 { t.out.clear(); t.sent = 0; return }
     if n > 0 { t.sent += n.to_u64() }
     if t.sent == t.out.len() { t.out.clear(); t.sent = 0 }
+    else if t.sent >= 4096 {
+        let rest = t.out.view_range(t.sent, t.out.len()).to_vec()
+        t.out.clear()
+        t.out.push_bytes(rest)
+        t.sent = 0
+    }
 }
 
 /// One step towards the end of a program whose terminal is gone: hang up, as a closed window does, and

@@ -58,7 +58,7 @@ fn ex_set(mut e: Editor, a: Args) {
     let old = e.option(name) ?? { e.fail("there is no option $name"); return }
     let text = std.text.join(a.words.slice(1, a.words.len()), " ")
     if !e.set_from(name, text) { e.fail("'$name' cannot be $text; it is $old"); return }
-    e.fit_options()
+    e.fit_option(name)
     e.say("'$name' is now ${e.option(name) ?? ""}")
 }
 /// :toggle-option|toggle [option] [value...] - Switch a setting on or off, or to the next of some values.
@@ -72,7 +72,7 @@ fn ex_toggle(mut e: Editor, a: Args) {
     }
     if next.is_empty() { e.fail("'$name' is $old; name the values to switch between"); return }
     if !e.set_from(name, next) { e.fail("'$name' cannot be $next"); return }
-    e.fit_options()
+    e.fit_option(name)
     e.say("'$name' is now ${e.option(name) ?? ""}")
 }
 /// :get-option|get [option] - Show a setting.
@@ -81,7 +81,14 @@ fn ex_get(mut e: Editor, a: Args) {
     let v = e.option(name) ?? { e.fail("there is no option $name"); return }
     e.say("$name = $v")
 }
-/// What a changed setting means for what is open.
+/// What one changed setting means for what is open (without cycling LSP servers for UI-only options).
+priv fn Editor.fit_option(mut e: Editor, name: str) {
+    if name == "lsp.enable" || name == "lsp.snippets" { for d in 0..e.docs.len() { e.docs[d].served_as = "" } }
+    if !e.opts.inlay_hints { for d in 0..e.docs.len() { e.docs[d].hints = [] } }
+    e.hinted = (0, 0, 0)
+    if name == "soft-wrap.enable" { for v in 0..e.views.len() { if e.opts.soft_wrap { e.views[v].left = 0 } else { e.views[v].top_row = 0 } } }
+}
+/// What a full config reload means for what is open.
 pub fn Editor.fit_options(mut e: Editor) {
     for d in 0..e.docs.len() { e.docs[d].served_as = ""; if !e.opts.inlay_hints { e.docs[d].hints = [] } }
     e.hinted = (0, 0, 0)
