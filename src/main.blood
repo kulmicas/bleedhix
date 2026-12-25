@@ -136,7 +136,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         for b in io.bases { used = b.child.watch(mut fds, used, mut watch) }
         if io.gather.git is .Some(c) { used = c.watch(mut fds, used, mut watch) }
         for l in e.servers { if !l.is_gone() { used = l.child.watch(mut fds, used, mut watch) } }
-        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { ((FRAME_NS - std.num.min(e.now_ns - drawn, FRAME_NS)) / 1_000_000 + 1).to_i32() } else if !io.kids.is_empty() || !io.bases.is_empty() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
+        let nap = if gathering || e.syntaxes.parsing.is_some() { 0 } else if dirty { ((FRAME_NS - std.num.min(e.now_ns - drawn, FRAME_NS)) / 1_000_000 + 1).to_i32() } else if !io.kids.is_empty() || !io.bases.is_empty() || io.gather.git.is_some() { 20 } else { (e.due_in(NAP_MS.to_u64() * 1_000_000) / 1_000_000 + 1).to_i32() }
         if watch { nap = std.num.min(nap, 10) }
         let due = u.wait_deadline(0)
         if due > 0 { nap = std.num.min(nap, (if due > e.now_ns { (due - e.now_ns) / 1_000_000 + 1 } else { 0 }).to_i32()) }
@@ -241,7 +241,7 @@ fn key_of(code: u32, mods: u8) -> Option<Key> {
         else if code >= 57399 && code < 57399 + KEYPAD.len().to_u32() { named = KEYPAD.byte((code - 57399).to_u64()).to_u32() }
         else if code >= 57358 && code <= 57454 { return .None }
         else { for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours; break } } }
-    } else if code < 32 {
+    } else if code < 32 || code == terminal.KEY_BACKSPACE {
         for (theirs, ours) in NAMED_KEYS { if code == theirs { named = ours; break } }
     }
     let m: u8 = 0

@@ -170,3 +170,23 @@ test "fixed bugs stay fixed" {
         assert (try Key.parse("F36")).is_err()
     }
 }
+
+test "every key without a character has its own name" {
+    for (theirs, ours) in NAMED_KEYS {
+        assert key_of(theirs, 0) == .Some(Key { code: ours, mods: 0 })
+        assert key_of(theirs, terminal.MOD_ALT) == .Some(Key { code: ours, mods: ALT })
+    }
+    assert key_of('a', 0) == .Some(Key { code: 'a', mods: 0 })
+}
+
+test "a picker's operators do not count as characters to find" {
+    let names = ["a.c", "main.c", "README"]
+    let cases: Vec<(str, u64)> = [("!README", 2), ("!zzzzzzzzzz", 3), ("^main.c$$", 1), ("^main.c", 1), ("main.c$$ ", 1), ("longer than any", 0)]
+    for (query, want) in cases {
+        let p = Picker.new("files")
+        for n in names { p.add(n, Go.File { path: n.clone(), line: 0, col: 0 }) }
+        p.search_for(query)
+        p.step()
+        assert p.hits.len() == want
+    }
+}

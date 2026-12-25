@@ -11,7 +11,7 @@ was asked for must do no harm either, so these come whatever the flags are.
 """
 import concurrent.futures, fcntl, os, pathlib, pty, re, select, shlex, shutil, struct, sys, tempfile, termios, time
 
-ESC, RET = "\x1b", "\r"
+ESC, RET, BACK = "\x1b", "\r", "\x7f"
 TEXT = "one two\nthree\n"
 # What is typed, with `~` where the silent keys go and `_` for a pause; then the file, and its text.
 SILENT = {
@@ -28,6 +28,8 @@ SILENT = {
     "register": ('x"~a~yd"~a~p', "a", "three\none two\n"),
     "select": ("v~l~l~d", "a", " two\nthree\n"),
     "insert C-r": ("eyi\x12~\"~" + ESC, "a", "oneone two\nthree\n"),
+    "backspace": ("i~a~b~" + BACK + "~" + ESC, "a", "aone two\nthree\n"),
+    "prompt backspace": (":~w c~x~" + BACK + "~.txt~" + RET + "_", "c.txt", TEXT),
     "macro": ("Q~A~b~" + ESC + "~Qq", "a", "one twobb\nthree\n"),
 }
 KEYS = {
@@ -51,6 +53,8 @@ TYPED = [
 def encode(c, flags):
     o = ord(c)
     if flags & 8:
+        if c == BACK:
+            return "\x1b[127u\x1b[127;1:3u"
         if c == RET or c == ESC:
             return f"\x1b[{o if c == ESC else 13}u\x1b[{o if c == ESC else 13};1:3u"
         if o < 32:
@@ -166,6 +170,7 @@ def main():
     d = ("\x1b[100;9u\x1b[100;9:3u", "\x1b[100;9u")
     jobs.append(("Command+d: normal", [d], None, "a", TEXT))
     jobs.append(("F25: insert", ["i", ("\x1b[57388u\x1b[57388;1:3u", "\x1b[57388u"), ESC], None, "a", TEXT))
+    jobs.append(("Alt+Backspace: insert", [*"iab cd", ("\x1b[127;3u\x1b[127;3:3u", "\x1b\x7f"), ESC], None, "a", "ab " + TEXT))
     jobs = [j for j in jobs if only in j[0]]
     begun = time.time()
     with concurrent.futures.ThreadPoolExecutor(6) as pool:

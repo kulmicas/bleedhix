@@ -72,32 +72,25 @@ pub fn Picker.step(mut p: Picker) {
     let to = std.num.min(p.texts.len(), p.seen + SLICE)
     if p.query.trim().is_empty() || p.feed is .Matches { .. } || p.feed is .Symbols { for i in p.seen..to { p.hits.push((i, 0)) } }
     else {
-        // Quick length bound: if the longest word in the query exceeds every candidate in this slice, nothing can match.
-        let need: u64 = 0
-        for w in p.query.split(" ") { if w.len() > need { need = w.len() } }
-        let any_long = false
-        for i in p.seen..to { if p.texts[i].len() >= need { any_long = true; break } }
-        if any_long {
-            let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
-            let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
-            if !got.is_empty() {
-                let batch: Vec<(u64, i64)> = []
-                for g in got { batch.push((p.seen + g.index, g.score)) }
-                let texts = p.texts.view_of()
-                batch.sort_by { a, b => hit_better(texts, a, b) }
-                if p.hits.is_empty() { p.hits = move batch }
-                else {
-                    let old = std.mem.take(mut p.hits)
-                    let merged: Vec<(u64, i64)> = Vec.with_capacity(old.len() + batch.len())
-                    let (i, j): (u64, u64) = (0, 0)
-                    while i < old.len() && j < batch.len() {
-                        if hit_better(texts, old[i], batch[j]) != std.Ordering.Greater { merged.push(old[i]); i += 1 }
-                        else { merged.push(batch[j]); j += 1 }
-                    }
-                    while i < old.len() { merged.push(old[i]); i += 1 }
-                    while j < batch.len() { merged.push(batch[j]); j += 1 }
-                    p.hits = move merged
+        let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+        let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
+        if !got.is_empty() {
+            let batch: Vec<(u64, i64)> = []
+            for g in got { batch.push((p.seen + g.index, g.score)) }
+            let texts = p.texts.view_of()
+            batch.sort_by { a, b => hit_better(texts, a, b) }
+            if p.hits.is_empty() { p.hits = move batch }
+            else {
+                let old = std.mem.take(mut p.hits)
+                let merged: Vec<(u64, i64)> = Vec.with_capacity(old.len() + batch.len())
+                let (i, j): (u64, u64) = (0, 0)
+                while i < old.len() && j < batch.len() {
+                    if hit_better(texts, old[i], batch[j]) != std.Ordering.Greater { merged.push(old[i]); i += 1 }
+                    else { merged.push(batch[j]); j += 1 }
                 }
+                while i < old.len() { merged.push(old[i]); i += 1 }
+                while j < batch.len() { merged.push(batch[j]); j += 1 }
+                p.hits = move merged
             }
         }
     }

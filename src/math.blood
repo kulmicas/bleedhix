@@ -68,10 +68,9 @@ pub struct Sheet {
     pub near: Option<Fold> = .None
     /// The file its mistakes were told for.
     pub path: str = ""
-    /// What is wrong with each source seen, and a hash of the page's macro-defining lines.
+    /// What is wrong with each source seen, and how many macros that was with.
     pub slips: Map<str, Vec<Slip>>
     pub macros: u64 = 0
-    pub macro_hash: u64 = 0
 }
 /// Something wrong with a formula, from `from` to `to` in its source.
 pub struct Slip { pub from: u64, pub to: u64, pub text: str }
@@ -179,36 +178,6 @@ pub fn Editor.prepare_math(mut e: Editor) needs { std.sys.Fs } {
     for v in 0..e.views.len() { if e.doc_at(e.views[v].doc) is .Some(d) { e.fold_math(d, ink, size) } }
 }
 
-@overflow(wrap)
-priv fn hash_macro_lines(text: [u8]) -> u64 {
-    let h: u64 = 14695981039346656037
-    let p: u64 = 0
-    let n = text.len()
-    while p < n {
-        let nl = std.bytes.find_byte(text, p, n, '\n')
-        let bs = std.bytes.find_byte(text, p, nl, '\\')
-        if bs < nl {
-            // Only lines containing a backslash can define TeX macros.
-            let line = text[p..nl]
-            let is_def = false
-            let q = bs
-            while q < nl {
-                if text[q] == '\\' && q + 3 <= nl {
-                    let b = text[q + 1]
-                    if b == 'n' || b == 'r' || b == 'p' || b == 'd' || b == 'g' || b == 'l' || b == 'D' { is_def = true; break }
-                }
-                q += 1
-            }
-            if is_def {
-                for b in line { h = (h ^ b.to_u64()) * 1099511628211 }
-                h = (h ^ 0xff) * 1099511628211
-            }
-        }
-        p = if nl < n { nl + 1 } else { n }
-    }
-    h
-}
-
 priv fn Maths.alloc_id(mut m: Maths) -> u32 {
     for _ in 0..16 {
         let base = m.next
@@ -260,15 +229,10 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     e.maths.sheets[k].cell = cell
     e.maths.sheets[k].room = room
     let text = e.docs[d].text.bytes.view_of()
-    let mhash = hash_macro_lines(text)
-    let macros_changed = mhash != e.maths.sheets[k].macro_hash
     let macros = tex.Macros.read_page(text)
-    if macros_changed || macros.len() != e.maths.sheets[k].macros || e.maths.sheets[k].slips.len() > MOST_SLIPS {
-        e.maths.sheets[k].slips = Map.new()
-        e.maths.sheets[k].macro_hash = mhash
-        e.maths.sheets[k].macros = macros.len()
-        e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
-    }
+    if macros.len() > 0 || e.maths.sheets[k].macros > 0 || e.maths.sheets[k].slips.len() > MOST_SLIPS { e.maths.sheets[k].slips = Map.new() }
+    e.maths.sheets[k].macros = macros.len()
+    e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
     let folds: Vec<Fold> = []
     let wrong: Vec<Diag> = []
     let at: u64 = 0

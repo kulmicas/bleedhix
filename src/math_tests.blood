@@ -294,3 +294,25 @@ test "a formula being typed stays one until the cursor leaves it" {
         assert e.sel().lead().cursor(e.text()) == 4
     }
 }
+
+test "a macro changed inside its definition changes the formulas that use it" {
+    provide { Ts, std.sys.Host } {
+        let page = "$$\\newcommand{\\foo}{\nx\n}$$ a $$\\foo$$\n"
+        let e = math_page(page, true, false)
+        if !typeset(mut e) { return }
+        assert said(e).is_empty()
+        let narrow = e.docs[e.here()].folds[1].cols
+        // The line that changes has no command on it.
+        let at = std.bytes.find_byte(e.text().bytes.view_of(), 0, page.len(), '\n') + 1
+        e.change([Edit { from: at, to: at + 1, text: b"x+y+z+x+y+z".to_vec() }], .None)
+        e.set_sel(Sel.one(Range.at(e.text().len())))
+        e.prepare_math()
+        assert e.docs[e.here()].folds[1].cols > narrow
+        e.change([Edit { from: at, to: at + 11, text: b"\\alhpa".to_vec() }], .None)
+        e.prepare_math()
+        assert !said(e).is_empty()
+        e.change([Edit { from: at, to: at + 6, text: b"x".to_vec() }], .None)
+        e.prepare_math()
+        assert said(e).is_empty() && e.docs[e.here()].folds[1].cols == narrow
+    }
+}
