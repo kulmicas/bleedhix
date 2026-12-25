@@ -51,7 +51,11 @@ priv fn snip(s: str, mut at: u64, set: Setting, mut out: Snippet) {
                     // A stop met again shows what it showed first.
                     for x in out.stops { if x.0 == k { let same = out.text.view_range(x.1, x.2).to_vec(); out.text.push_bytes(same); break } }
                 } else if name == "TM_FILENAME" { out.text.push_str(set.file) }
-                else if name == "TM_FILENAME_BASE" { out.text.push_str(set.file.split(".")[0]) }
+                else if name == "TM_FILENAME_BASE" {
+                    let dot: u64 = 0
+                    for i in 1..set.file.len() { if set.file.byte(i) == '.' { dot = i } }
+                    out.text.push_str(if dot > 0 { set.file[0..dot] } else { set.file })
+                }
                 if kind == ':' { at += 1; if out.text.len() == start { snip(s, mut at, set, mut out) } else { skip_part(s, mut at) } }
                 else if kind == '|' {
                     at += 1
@@ -92,7 +96,8 @@ pub fn Editor.insert_snippet(mut e: Editor, src: str, before: u64, after: u64) {
         let line = t.line_start(t.line_of(at))
         let from = std.num.max(at - std.num.min(at, before), if edits.is_empty() { 0 } else { edits[edits.len() - 1].to })
         let to = std.num.min(at + after, t.len())
-        let lead = std.sys.decode_utf8_lossy(t.bytes.view_range(line, std.num.min(text_start(t, t.line_of(at)), from)).to_vec())
+        let lead_end = std.num.max(line, std.num.min(text_start(t, t.line_of(at)), from))
+        let lead = std.sys.decode_utf8_lossy(t.bytes.view_range(line, lead_end).to_vec())
         let s = read_snippet(src, Setting { newline: "$nl$lead", tab: e.docs[d].indent.clone(), file: file.clone() })
         if !s.stops.any({ x => x.0 == 0 }) { let n = s.text.len(); s.stops.push((0, n, n)) }
         made.push((from + grown - shrunk, s.stops.clone()))
@@ -105,7 +110,7 @@ pub fn Editor.insert_snippet(mut e: Editor, src: str, before: u64, after: u64) {
     let numbers: Vec<u64> = []
     for m in made { for x in m.1 { if !numbers.contains(x.0) { numbers.push(x.0) } } }
     // 0 is where the cursor ends up.
-    numbers.sort_by { a, b => if a == 0 { std.Ordering.Greater } else if b == 0 { std.Ordering.Less } else { a.cmp(b) } }
+    numbers.sort_by { a, b => if a == b { std.Ordering.Equal } else if a == 0 { std.Ordering.Greater } else if b == 0 { std.Ordering.Less } else { a.cmp(b) } }
     let groups: Vec<Vec<(u64, u64)>> = []
     for n in numbers {
         let g: Vec<(u64, u64)> = []
@@ -138,20 +143,33 @@ pub fn Editor.stop_key(mut e: Editor, key: Key) -> bool {
     let fresh = s.fresh
     let typed = key.mods == 0 && key.code < KEY_ESC
     let back = key.code == KEY_BACKSPACE || key.code == KEY_DEL
-    if s.doc != e.docs[e.here()].id { return false }
+    if s.doc != e.docs[e.here()].id { e.stops = .Some(move s); return false }
     let group = s.groups[at].clone()
     s.fresh = false
     let going = at + 1 < n
-    if going || typed || back { e.stops = .Some(move s) }
     if key.code == KEY_TAB {
-        if key.mods == SHIFT { if at == 0 { return false }; e.to_stop(at - 1); return true }
+        if key.mods == SHIFT {
+            if at == 0 { if going { e.stops = .Some(move s) }; return false }
+            e.stops = .Some(move s)
+            e.to_stop(at - 1)
+            return true
+        }
         if !going { return false }
+        e.stops = .Some(move s)
         e.to_stop(at + 1)
         return true
     }
+    if going || typed || back { e.stops = .Some(move s) }
     if fresh && (typed || back) {
+        group.sort_by { a, b => a.0.cmp(b.0) }
         let edits: Vec<Edit> = []
-        for g in group { if g.1 > g.0 { edits.push(Edit { from: g.0, to: g.1, text: [] }) } }
+        let last: u64 = 0
+        for g in group {
+            if g.1 > g.0 && g.0 >= last {
+                edits.push(Edit { from: g.0, to: g.1, text: [] })
+                last = g.1
+            }
+        }
         e.change(move edits, .None)
         return back
     }

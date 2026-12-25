@@ -119,3 +119,54 @@ test "hx2's extend names select, and leave normal mode as it was" {
         assert !e.run_named("extend_nothing")
     }
 }
+
+test "fixed bugs stay fixed" {
+    // find_typed rejects empty string and resolves primary names and aliases.
+    assert find_typed("").is_none()
+    assert find_typed("w") == find_typed("write")
+    assert find_typed("|") == find_typed("pipe")
+    // Dates validate seconds and reject negative dates.
+    assert add_to_date("12:34:60", 1).is_none()
+    assert add_to_date("12:34:59", 1) == .Some("12:35:59")
+    assert add_to_date("0000-01-01", -1).is_none()
+    // Sel.of handles empty and out-of-bounds primary safely.
+    assert Sel.of([], 5).ranges == [Range.at(0)]
+    assert Sel.of([Range.at(1), Range.at(3)], 99).primary == 1
+    provide { Ts } {
+        let e = Editor.new()
+        // Backward search with zero-width regex at EOF terminates cleanly.
+        e.change([Edit { from: 0, to: 1, text: std.bytes.of_str("abc\ndef") }], .None)
+        e.set_sel(Sel.one(Range.at(e.text().len())))
+        let _ = e.search("^", true, false, 1)
+        let _ = e.search("a*", true, false, 1)
+        // Positional words matching usage placeholders are not eaten as flags.
+        e.run_line("echo text")
+        assert e.status == "text"
+        e.run_line("open path")
+        assert e.jobs.len() == 1
+        e.jobs = []
+        // :!ls does not gain a trailing space.
+        e.run_line("!ls")
+        assert e.jobs.len() == 1
+        if e.jobs[0][0] is .Shell { cmd } { assert cmd == "ls" } else { assert false }
+        e.jobs = []
+        // Invalid UTF-8 at EOF does not panic :character-info.
+        e.change([Edit { from: 0, to: 1, text: [0xff] }], .None)
+        e.set_sel(Sel.one(Range.at(0)))
+        e.run_line("char")
+        assert e.status.contains("ff")
+        // :earlier / :later validate unit, handle overflow, and reach rev 0.
+        e.run_line("earlier 999999999999999d")
+        assert e.failed
+        e.run_line("earlier 1x")
+        assert e.failed
+        e.run_line("earlier 1")
+        assert e.docs[e.here()].history.at == 0
+        // Empty %reg{} fails cleanly instead of panicking.
+        e.run_line("echo %reg{}")
+        assert e.failed
+        // Key.parse rejects F0 and F36.
+        assert (try Key.parse("F0")).is_err()
+        assert (try Key.parse("F36")).is_err()
+    }
+}

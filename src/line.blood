@@ -14,10 +14,13 @@ pub fn Editor.run_line(mut e: Editor, line: str) needs { Ts } {
     if text.is_empty() { return }
     if number(text).is_some() { text = "goto $text" }
     let end: u64 = 0
-    while end < text.len() && text.byte(end) != ' ' { end += 1 }
+    while end < text.len() && text.byte(end) != ' ' && text.byte(end) != '\t' { end += 1 }
     let name = text[0..end].clone()
     let rest = text[end..text.len()].trim()
-    if name.starts_with("!") && name.len() > 1 { rest = "${name[1..name.len()]} $rest"; name = "!" }
+    if name.starts_with("!") && name.len() > 1 {
+        rest = if rest.is_empty() { name[1..name.len()].clone() } else { "${name[1..name.len()]} $rest" }
+        name = "!"
+    }
     let force = name.len() > 1 && name.ends_with("!")
     if force { name = name[0..name.len() - 1].clone() }
     let id = find_typed(name) ?? {
@@ -34,7 +37,7 @@ pub fn Editor.run_line(mut e: Editor, line: str) needs { Ts } {
     } }
     e.outputs = Map.new()
     let a = Args { words: [], force }
-    for w in words { if t.2.contains("[$w") { a.flags.push(w.clone()) } else { a.words.push(w.clone()) } }
+    for w in words { if w.starts_with("-") && t.2.contains("[$w]") { a.flags.push(w.clone()) } else { a.words.push(w.clone()) } }
     run_typed(mut e, id, a)
 }
 
@@ -45,7 +48,7 @@ priv fn split_line(e: Editor, line: str, raw: bool) -> Vec<str> fails { Stop } {
     let at: u64 = 0
     while at < line.len() {
         let c = line.byte(at)
-        if c == ' ' { at += 1; continue }
+        if c == ' ' || c == '\t' { at += 1; continue }
         if c == '\'' || c == '"' || c == '`' {
             let word = ""
             let from = at + 1
@@ -63,8 +66,8 @@ priv fn split_line(e: Editor, line: str, raw: bool) -> Vec<str> fails { Stop } {
         }
         let from = at
         let word = ""
-        while at < line.len() && line.byte(at) != ' ' {
-            if line.byte(at) == '\\' && at + 1 < line.len() && line.byte(at + 1) == ' ' { word.push(line[from..at]); from = at + 1; at += 2; continue }
+        while at < line.len() && line.byte(at) != ' ' && line.byte(at) != '\t' {
+            if line.byte(at) == '\\' && at + 1 < line.len() && (line.byte(at + 1) == ' ' || line.byte(at + 1) == '\t') { word.push(line[from..at]); from = at + 1; at += 2; continue }
             if line.byte(at) == '%' { at = std.num.max(token_end(line, at) ?? at + 1, at + 1); continue }
             at += 1
         }
@@ -119,8 +122,11 @@ pub fn expand(e: Editor, text: str) -> str fails { Stop } {
                 e.outputs.lookup(cmd) ?? { fail Stop { why: "", shell: move cmd } }
             }
             "reg" => {
-                if std.text.decode_char(body, 0).len != body.len() { fail stop("Invalid register `$body`: should only be a single character") }
-                let values = e.reg(scalar_at(Text.from_str(body), 0))
+                if body.is_empty() { fail stop("Invalid register ``: should only be a single character") }
+                let dec = std.text.decode_char(body, 0)
+                if dec.len != body.len() { fail stop("Invalid register `$body`: should only be a single character") }
+                let ch: u32 = dec.c
+                let values = e.reg(ch)
                 if values.is_empty() { "" } else { std.sys.decode_utf8_lossy(values[0].clone()) }
             }
             "u" => {

@@ -155,7 +155,7 @@ priv fn rotate_contents(mut e: Editor, by: u64) {
     for i in 0..n { let r = s.ranges[(i + n - by % n) % n]; texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
     replace_each(mut e) { _, i, _ => texts[i].clone() }
     let now = e.sel()
-    now.primary = (now.primary + by) % n
+    if !now.ranges.is_empty() { now.primary = (now.primary + by) % now.ranges.len() }
     e.set_sel(now)
 }
 fn rotate_selection_contents_forward(mut e: Editor) { let n = e.times(); rotate_contents(mut e, n) }
@@ -172,7 +172,8 @@ fn reverse_selection_contents(mut e: Editor) {
     for i in 0..n { let r = s.ranges[n - 1 - i]; texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
     replace_each(mut e) { _, i, _ => texts[i].clone() }
     let now = e.sel()
-    now.primary = n - 1 - now.primary
+    let m = now.ranges.len()
+    if m > 0 { now.primary = m - 1 - std.num.min(now.primary, m - 1) }
     e.set_sel(now)
 }
 
@@ -182,22 +183,38 @@ fn align_selections(mut e: Editor) {
     let edits: Vec<Edit> = []
     {
         let t = e.text()
-        // The k-th selection of every line lines up with the widest k-th one.
-        let nth: Vec<u64> = []
+        // O(S): bucket selection indices by their per-line rank `k`, precomputing columns once.
+        let nth: Vec<u64> = Vec.with_capacity(s.ranges.len())
+        let cols: Vec<u64> = Vec.with_capacity(s.ranges.len())
+        let max_k: u64 = 0
         for i in 0..s.ranges.len() {
             let (a, b) = lines_of(t, s.ranges[i])
             if a != b { e.fail("align cannot work with multi line selections"); return }
-            nth.push(if i > 0 && t.line_of(s.ranges[i - 1].from()) == a { nth[i - 1] + 1 } else { 0 })
+            let k = if i > 0 && t.line_of(s.ranges[i - 1].from()) == a { nth[i - 1] + 1 } else { 0 }
+            nth.push(k)
+            if k + 1 > max_k { max_k = k + 1 }
+            // A forward selection ending at `\n` has `head == line_start(a + 1)` — measure against line `a`.
+            let h = s.ranges[i].head
+            let c = if h > t.line_end(a) { column_of(t, t.line_end(a), tab) } else { column_of(t, h, tab) }
+            cols.push(c)
         }
+        let by_k: Vec<Vec<u64>> = []
+        for _ in 0..max_k { by_k.push([]) }
+        for i in 0..nth.len() { by_k[nth[i]].push(i) }
         let pad: Vec<u64> = Vec.filled(s.ranges.len(), 0)
-        let k: u64 = 0
-        loop {
+        let shift: Vec<u64> = Vec.filled(s.ranges.len(), 0)
+        for k in 0..max_k {
             let want: u64 = 0
-            let any = false
-            for i in 0..nth.len() { if nth[i] == k { any = true; want = std.num.max(want, column_of(t, s.ranges[i].head, tab) + shift_before(nth, pad, i)) } }
-            if !any { break }
-            for i in 0..nth.len() { if nth[i] == k { pad[i] = want - column_of(t, s.ranges[i].head, tab) - shift_before(nth, pad, i) } }
-            k += 1
+            for i in by_k[k] {
+                let sh = if k == 0 { 0 } else { shift[i - 1] }
+                want = std.num.max(want, cols[i] + sh)
+            }
+            for i in by_k[k] {
+                let sh = if k == 0 { 0 } else { shift[i - 1] }
+                let p = want - (cols[i] + sh)
+                pad[i] = p
+                shift[i] = sh + p
+            }
         }
         for i in 0..s.ranges.len() {
             let at = s.ranges[i].from()
@@ -205,11 +222,6 @@ fn align_selections(mut e: Editor) {
         }
     }
     e.change(move edits, .None)
-}
-priv fn shift_before(nth: Vec<u64>, pad: Vec<u64>, i: u64) -> u64 {
-    let sum: u64 = 0
-    for k in 1..nth[i] + 1 { sum += pad[i - k] }
-    sum
 }
 
 /// The lines under every selection, once each and in order.
@@ -224,17 +236,18 @@ pub fn touched_lines(e: Editor) -> Vec<u64> {
 
 fn indent(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.docs[e.here()].tab_width
+    if unit.is_empty() { return }
+    let tab = std.num.max(e.docs[e.here()].tab_width, 1)
     let n = e.times()
     let edits: Vec<Edit> = []
+    let t = e.text()
     for l in touched_lines(e) {
-        let t = e.text()
         let at = text_start(t, l)
         if at == t.line_end(l) { continue }
         let text = std.bytes.Bytes.new()
         // Spaces round up to the next step, so uneven lines fall into place.
         let odd = if unit == "\t" { 0 } else { column_of(t, at, tab) % unit.len() }
-        for i in 0..n { text.push_str(if i == 0 { unit[odd..unit.len()].clone() } else { unit.clone() }) }
+        for i in 0..n { text.push_str(if i == 0 { unit[odd..unit.len()] } else { unit }) }
         let from = t.line_start(l)
         edits.push(Edit { from, to: from, text: std.bytes.Bytes.into_vec(move text) })
     }
@@ -243,14 +256,19 @@ fn indent(mut e: Editor) {
 }
 fn unindent(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.docs[e.here()].tab_width
+    let tab = std.num.max(e.docs[e.here()].tab_width, 1)
     let width = e.times() * (if unit == "\t" { tab } else { unit.len() })
     let edits: Vec<Edit> = []
+    let t = e.text()
     for l in touched_lines(e) {
-        let t = e.text()
         let from = t.line_start(l)
+        let stop = text_start(t, l)
         let to = from
-        while to < text_start(t, l) && width_between(t, from, to, 0, tab) < width { to += 1 }
+        let col: u64 = 0
+        while to < stop && col < width {
+            col += if t.byte(to) == '\t' { tab - col % tab } else { 1 }
+            to += 1
+        }
         if to > from { edits.push(Edit { from, to, text: [] }) }
     }
     e.change(move edits, .None)

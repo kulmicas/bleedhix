@@ -43,7 +43,7 @@ pub fn type_at_cursors(mut e: Editor, f: (Editor, u64, u64) -> Typed) {
         grown += one.text.len()
         shrunk += to - from
         floor = to
-        if to > from || !one.text.is_empty() { edits.push(Edit { from, to, text: one.text.clone() }) }
+        if to > from || !one.text.is_empty() { edits.push(Edit { from, to, text: move one.text }) }
     }
     let anchors: Vec<u64> = []
     let moved = ranges_moved(sel.ranges, edits)
@@ -179,11 +179,13 @@ priv fn start_insert(mut e: Editor) { if e.docs[e.here()].term.is_empty() { e.mo
 
 fn insert_mode(mut e: Editor) {
     if e.type_again() { return }
+    if !e.docs[e.here()].term.is_empty() { return }
     start_insert(mut e)
     e.map_sel { _, r => Range { anchor: r.to(), head: r.from() } }
 }
 fn append_mode(mut e: Editor) {
     if e.type_again() { return }
+    if !e.docs[e.here()].term.is_empty() { return }
     let sel = e.sel()
     let end = e.text().len()
     let last = sel.ranges[sel.ranges.len() - 1]
@@ -199,6 +201,7 @@ fn append_mode(mut e: Editor) {
 /// Put cursors at each line's text start or end; an empty line first gets its indentation.
 priv fn insert_at_line(mut e: Editor, end: bool) {
     if e.type_again() { return }
+    if !e.docs[e.here()].term.is_empty() { return }
     start_insert(mut e)
     let edits: Vec<Edit> = []
     e.map_sel { t, r => {
@@ -228,7 +231,12 @@ fn insert_at_line_end(mut e: Editor) { insert_at_line(mut e, true) }
 priv fn lead_of(t: Text, line: u64) -> str { std.sys.decode_utf8_lossy(t.bytes.view_range(t.line_start(line), text_start(t, line)).to_vec()) }
 
 /// Whether a line starts with a closing bracket.
-priv fn closes(t: Text, line: u64) -> bool { let at = text_start(t, line); at < t.line_end(line) && ")]}".contains(std.text.from_scalar(t.byte(at).to_u32())) }
+priv fn closes(t: Text, line: u64) -> bool {
+    let at = text_start(t, line)
+    if at >= t.line_end(line) { return false }
+    let b = t.byte(at)
+    b == ')' || b == ']' || b == '}'
+}
 
 priv fn open_line(mut e: Editor, below: bool, continue_comments: bool) needs { Ts } {
     let n = e.times()
@@ -341,7 +349,7 @@ fn replay_macro(mut e: Editor) {
     let keys = parse_keys(std.sys.decode_utf8_lossy(values[0].clone())) catch { BadKey { text } => { e.fail("Invalid macro: $text"); return } }
     e.replaying.push(reg)
     e.todo.push(Todo.Played)
-    for _ in 0..e.times() { for i in 0..keys.len() { e.todo.push(Todo.Press(keys[keys.len() - 1 - i])) } }
+    e.todo.push(Todo.Repeat { keys: move keys, left: e.times() })
 }
 
 fn yank(mut e: Editor) {
@@ -374,9 +382,8 @@ fn change_selection(mut e: Editor) needs { Ts } {
 }
 
 /// The register's value for selection `i`, `n` times over; the last value serves the rest.
-priv fn register_text(e: Editor, i: u64, n: u64) -> Vec<u8> {
+priv fn repeat_bytes(v: [Vec<u8>], i: u64, n: u64) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
-    let v = e.reg(e.register)
     if v.len() > 0 { for _ in 0..n { out.push_bytes(v[std.num.min(i, v.len() - 1)]) } }
     std.bytes.Bytes.into_vec(move out)
 }
@@ -391,13 +398,13 @@ priv fn paste(mut e: Editor, after: bool) {
     let edits: Vec<Edit> = []
     let ranges: Vec<Range> = []
     let grown: u64 = 0
+    let t = e.text()
     for i in 0..sel.ranges.len() {
-        let t = e.text()
         let r = sel.ranges[i]
         let at = if !lines { if after { r.to() } else { r.from() } }
             else if after { t.line_start(t.line_of(if r.len() > 0 { r.to() - 1 } else { r.to() }) + 1) }
             else { t.line_start(t.line_of(r.from())) }
-        let text = register_text(e, i, n)
+        let text = repeat_bytes(values, i, n)
         ranges.push(Range.facing(at + grown, at + grown + text.len(), r))
         grown += text.len()
         edits.push(Edit { from: at, to: at, text: move text })
@@ -417,9 +424,8 @@ pub fn Editor.paste_text(mut e: Editor, bytes: [u8]) {
         else if bytes[i] == '\n' { text.push_str(nl) } else { text.push_byte(bytes[i]) }
     }
     if text.len() == 0 { return }
-    if e.prompt is .Some(p) {
-        let q = p.clone()
-        q.put(std.sys.decode_utf8_lossy(text.view_of().to_vec()).trim().replace("\n", " "))
+    if std.mem.take(mut e.prompt) is .Some(q) {
+        q.put(std.sys.decode_utf8_lossy(text.view_of().to_vec()).trim().replace("\r\n", " ").replace("\n", " ").replace("\r", " "))
         e.prompt = .Some(move q)
         e.prompt_changed()
         return
@@ -432,8 +438,9 @@ pub fn Editor.paste_text(mut e: Editor, bytes: [u8]) {
 
 fn replace_with_yanked(mut e: Editor) {
     let n = e.times()
+    let values = e.reg(e.register)
     let texts: Vec<Vec<u8>> = []
-    for i in 0..e.sel().ranges.len() { texts.push(register_text(e, i, n)) }
+    for i in 0..e.sel().ranges.len() { texts.push(repeat_bytes(values, i, n)) }
     replace_each(mut e) { _, i, _ => texts[i].clone() }
     exit_select_mode(mut e)
 }
@@ -457,16 +464,25 @@ pub fn replace_with(mut e: Editor, key: Key) {
 
 priv fn change_case(mut e: Editor, how: u8) {
     replace_each(mut e) { t, _, r => {
-        let out = std.bytes.Bytes.new()
+        let out = std.bytes.Bytes.with_capacity(r.len())
         let p = r.from()
-        while p < r.to() {
+        let end = r.to()
+        while p < end {
+            let b = t.byte(p)
+            if b < 128 {
+                let nb = if b >= 'A' && b <= 'Z' { if how == 0 || how == 2 { b + 32 } else { b } }
+                    else if b >= 'a' && b <= 'z' { if how == 1 || how == 2 { b - 32 } else { b } }
+                    else { b }
+                out.push_byte(nb)
+                p += 1
+                continue
+            }
             let c = scalar_at(t, p)
-            let n = std.text.from_scalar(c).len()
             // Bytes that are not text stay as they are.
-            if c == 0xfffd { out.push_byte(t.byte(p)); p += 1; continue }
+            if c == 0xfffd { out.push_byte(b); p += 1; continue }
             let s = std.text.from_scalar(c)
-            let up = std.text.upper(s)
-            out.push_str(if how == 0 { std.text.lower(s) } else if how == 1 { up } else if up == s { std.text.lower(s) } else { up })
+            let n = s.len()
+            out.push_str(if how == 0 { std.text.lower(s) } else if how == 1 { std.text.upper(s) } else { let up = std.text.upper(s); if up == s { std.text.lower(s) } else { up } })
             p += n
         }
         std.bytes.Bytes.into_vec(move out)
@@ -489,11 +505,13 @@ fn redo(mut e: Editor) {
     }
 }
 fn earlier(mut e: Editor) {
+    e.checkpoint()
     let at = e.docs[e.here()].history.at
     let n = std.num.min(e.times(), at)
     if n == 0 { e.say("Already at oldest change") } else { e.go_to_revision(at - n) }
 }
 fn later(mut e: Editor) {
+    e.checkpoint()
     let at = e.docs[e.here()].history.at
     let n = std.num.min(e.times(), e.docs[e.here()].history.revs.len() - 1 - at)
     if n == 0 { e.say("Already at newest change") } else { e.go_to_revision(at + n) }
@@ -505,9 +523,11 @@ pub fn travel(mut e: Editor, by: str, back: bool) {
     let n = if by.is_empty() { 1 } else { number(by[0..digits]) ?? { e.fail("not a number of steps or a time: $by"); return } }
     let unit = by[digits..by.len()].trim().clone()
     if unit.is_empty() { e.count = n; if back { earlier(mut e) } else { later(mut e) }; e.count = 0; return }
-    let secs: u64 = match unit.byte(0) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => 0 }
+    let secs: u64 = match unit { "s" | "sec" | "secs" | "second" | "seconds" => 1, "m" | "min" | "mins" | "minute" | "minutes" => 60, "h" | "hr" | "hrs" | "hour" | "hours" => 3600, "d" | "day" | "days" => 86400, _ => 0 }
     if secs == 0 { e.fail("not a number of steps or a time: $by"); return }
-    let span = n * secs * 1_000_000_000
+    e.checkpoint()
+    let unit_ns = secs * 1_000_000_000
+    let span = if n > std.u64.MAX / unit_ns { std.u64.MAX } else { n * unit_ns }
     let h = e.docs[e.here()].history.at
     let revs = e.docs[e.here()].history.revs.len()
     let to = h
@@ -515,7 +535,8 @@ pub fn travel(mut e: Editor, by: str, back: bool) {
         let want = if e.now_ns > span { e.now_ns - span } else { 0 }
         while to > 0 && e.docs[e.here()].history.revs[to].time_ns > want { to -= 1 }
     } else {
-        let want = e.docs[e.here()].history.revs[h].time_ns + span
+        let base_ns = if h == 0 && revs > 1 { e.docs[e.here()].history.revs[1].time_ns } else { e.docs[e.here()].history.revs[h].time_ns }
+        let want = if span > std.u64.MAX - base_ns { std.u64.MAX } else { base_ns + span }
         while to + 1 < revs && e.docs[e.here()].history.revs[to + 1].time_ns <= want { to += 1 }
     }
     if to == h { e.say(if back { "Already at oldest change" } else { "Already at newest change" }) } else { e.go_to_revision(to) }
@@ -535,12 +556,14 @@ priv fn backspace(e: Editor, at: u64, n: u64) -> (u64, u64) {
     let line = t.line_of(at)
     let from = t.line_start(line)
     if at > from && at <= text_start(t, line) && t.byte(at - 1) == ' ' {
-        let tab = e.docs[e.here()].tab_width
+        let tab = std.num.max(e.docs[e.here()].tab_width, 1)
         let unit = e.docs[e.here()].indent
-        let width = if unit == "\t" { tab } else { unit.len() }
-        let want = (width_between(t, from, at, 0, tab) - 1) / width * width
+        let width = std.num.max(if unit == "\t" { tab } else { unit.len() }, 1)
+        let col = width_between(t, from, at, 0, tab)
+        let want = (col - 1) / width * width
         let p = at
-        while p > from && t.byte(p - 1) == ' ' && width_between(t, from, p, 0, tab) > want { p -= 1 }
+        let cur = col
+        while p > from && t.byte(p - 1) == ' ' && cur > want { p -= 1; cur -= 1 }
         return (p, at)
     }
     if n == 1 {
@@ -576,7 +599,8 @@ fn kill_to_line_end(mut e: Editor) {
 
 fn insert_tab(mut e: Editor) {
     let unit = e.docs[e.here()].indent.clone()
-    let tab = e.docs[e.here()].tab_width
+    if unit.is_empty() { return }
+    let tab = std.num.max(e.docs[e.here()].tab_width, 1)
     type_at_cursors(mut e) { e, _, at => {
         let n = if unit == "\t" { 1 } else { unit.len() - column_of(e.text(), at, tab) % unit.len() }
         Typed { from: at, to: at, text: Vec.filled(n, unit.byte(0)), ahead: n }
@@ -599,13 +623,13 @@ fn insert_newline(mut e: Editor) needs { Ts } {
         // On a line that is blank so far, the whitespace moves down with the cursor.
         if from == start { return Typed { from: start, to: start, text: std.bytes.of_str(nl), ahead: nl.len() + at - start } }
         if !signs[i].is_empty() { let text = "$nl${lead_of(t, line)}${signs[i]} "; return Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() } }
-        let text = "$nl${indent_after(e, line, at)}"
-        // Between a pair, the closing one goes to a line of its own.
-        if at > start && at < t.len() && is_pair(e, at, t.byte(at - 1).to_u32(), t.byte(at).to_u32()) {
+        // Between a pair, the closing one goes to a line of its own (skip computing indent_after first!).
+        if at > start && at < t.len() && is_pair(e, at, scalar_at(t, t.prev(at)), scalar_at(t, at)) {
             let base = lead_of(t, line)
             let inner = "$nl$base${if t.byte(at) == '$' { "" } else { e.docs[e.here()].indent }}"
             return Typed { from, to: at, text: std.bytes.of_str("$inner$nl$base"), ahead: inner.len() }
         }
+        let text = "$nl${indent_after(e, line, at)}"
         Typed { from, to: at, text: std.bytes.of_str(text), ahead: text.len() }
     } }
 }

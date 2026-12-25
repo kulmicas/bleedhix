@@ -3,22 +3,22 @@ namespace bx
 priv fn here_id(e: Editor) -> u64 { e.docs[e.here()].id }
 priv fn view_id(e: Editor) -> u64 { e.views[e.focus].id }
 /// What saving a document takes.
-priv fn saving(e: Editor, doc: u64, a: Args) -> Vec<Job> {
+priv fn saving(e: Editor, doc: u64, path: str, a: Args) -> Vec<Job> {
     let own = if e.doc_at(doc) is .Some(d) { e.docs[d].auto_format } else { false }
-    let save = Job.Save { doc, path: a.get(0), force: a.force }
+    let save = Job.Save { doc, path: path.clone(), force: a.force }
     if own && e.opts.auto_format && !a.has("--no-format") { [Job.Format { doc }, save] } else { [save] }
 }
 priv fn save_then(mut e: Editor, a: Args, move then: Job) {
-    let jobs = saving(e, here_id(e), a)
+    let jobs = saving(e, here_id(e), a.get(0), a)
     jobs.push(move then)
     e.jobs.push(move jobs)
 }
 priv fn save_changed(mut e: Editor, a: Args) {
-    for d in e.docs.map({ d => (d.id, d.is_changed()) }) { if d.1 { let jobs = saving(e, d.0, a); e.jobs.push(move jobs) } }
+    for d in e.docs.map({ d => (d.id, d.is_changed()) }) { if d.1 { let jobs = saving(e, d.0, "", a); e.jobs.push(move jobs) } }
 }
 
 /// :write|w ! [path] [--no-format] - Write the file.
-fn ex_write(mut e: Editor, a: Args) { let jobs = saving(e, here_id(e), a); e.jobs.push(move jobs) }
+fn ex_write(mut e: Editor, a: Args) { let jobs = saving(e, here_id(e), a.get(0), a); e.jobs.push(move jobs) }
 /// :write-quit|wq ! [path] [--no-format] - Write the file and close this view.
 fn ex_write_quit(mut e: Editor, a: Args) { let view = view_id(e); save_then(mut e, a, Job.Leave { view, force: false }) }
 /// :exit|x|xit ! [path] [--no-format] - Write the file if it changed, and close this view.
@@ -27,7 +27,7 @@ fn ex_exit(mut e: Editor, a: Args) {
     if !a.words.is_empty() || e.docs[e.here()].is_changed() && !e.docs[e.here()].path.is_empty() { save_then(mut e, a, leave) } else { e.jobs.push([leave]) }
 }
 /// :update|u ! [--no-format] - Write the file if it changed.
-fn ex_update(mut e: Editor, a: Args) { if e.docs[e.here()].is_changed() { ex_write(mut e, a) } }
+fn ex_update(mut e: Editor, a: Args) { if e.docs[e.here()].is_changed() { let jobs = saving(e, here_id(e), "", a); e.jobs.push(move jobs) } }
 /// :write-all|wa ! [--no-format] - Write every file that changed.
 fn ex_write_all(mut e: Editor, a: Args) { save_changed(mut e, a) }
 /// :write-quit-all|wqa|xa ! [--no-format] - Write every file that changed, and quit.
@@ -39,7 +39,14 @@ fn ex_quit(mut e: Editor, a: Args) { let view = view_id(e); e.jobs.push([Job.Lea
 /// :quit-all|qa ! - Quit.
 fn ex_quit_all(mut e: Editor, a: Args) { e.jobs.push([Job.Quit { force: a.force, code: 0 }]) }
 /// :cquit|cq ! [code] - Quit with an exit code, 1 unless given.
-fn ex_cquit(mut e: Editor, a: Args) { e.jobs.push([Job.Quit { force: a.force, code: (number(a.get(0)) ?? 1).to_u8() }]) }
+fn ex_cquit(mut e: Editor, a: Args) {
+    let code: u8 = if a.words.is_empty() { 1 } else {
+        let w = a.get(0)
+        let n = number(w) ?? { e.fail("'cquit': invalid exit code '$w'"); return }
+        std.num.min(n, 255).to_u8()
+    }
+    e.jobs.push([Job.Quit { force: a.force, code }])
+}
 
 /// :open|o|e|edit [path] - Open a file. `path:line:column` goes there.
 fn ex_open(mut e: Editor, a: Args) {
@@ -132,7 +139,7 @@ fn ex_yank_diagnostic(mut e: Editor, a: Args) {
     let out: Vec<str> = []
     for x in e.docs[d].diags { if x.from <= r.to() && x.to >= r.from() { out.push(x.text.clone()) } }
     if out.is_empty() { e.fail("no problem here"); return }
-    let reg = if a.words.is_empty() { '+' } else { scalar_at(Text.from_str(a.get(0)), 0) }
+    let reg: u32 = if a.words.is_empty() { '+' } else { let w = a.get(0); if w.is_empty() { '+' } else { let c: u32 = std.text.decode_char(w, 0).c; c } }
     e.set_reg(reg, [std.bytes.of_str(std.text.join(out, "\n"))])
     e.say("Yanked ${out.len()} problem${if out.len() == 1 { "" } else { "s" }}")
 }
@@ -184,6 +191,7 @@ fn ex_line_ending(mut e: Editor, a: Args) {
     let w = a.get(0)
     if w.is_empty() { let c = e.docs[d].crlf; e.say(if c { "crlf" } else { "line feed" }); return }
     if w != "lf" && w != "crlf" { e.fail("'line-ending': not a line ending: $w"); return }
+    if !e.docs[d].term.is_empty() { e.fail("cannot change a terminal"); return }
     e.docs[d].crlf = w == "crlf"
     let edits: Vec<Edit> = []
     {
@@ -209,7 +217,7 @@ fn ex_character_info(mut e: Editor, a: Args) {
     let p = at
     while p < to {
         let c = scalar_at(t, p)
-        let size = std.text.from_scalar(c).len()
+        let size = if c == 0xfffd && (to - p < 3 || t.byte(p) != 0xef || t.byte(p + 1) != 0xbf || t.byte(p + 2) != 0xbd) { 1 } else { std.num.min(std.text.from_scalar(c).len(), to - p) }
         shown.push(match c { '\r' => "\\r", '\n' => "\\n", '\t' => "\\t", 0 => "\\0", _ => std.text.from_scalar(c) })
         codes.push("${if codes.is_empty() { "" } else { " " }}U+${to_hex(c.to_u64(), 4)}")
         if !hex.is_empty() { hex.push(" +") }
@@ -232,10 +240,16 @@ fn ex_echo(mut e: Editor, a: Args) { e.say(std.text.join(a.words, " ")) }
 /// :set-register [register] [text] - Put text in a register.
 fn ex_set_register(mut e: Editor, a: Args) {
     if a.words.len() < 2 { e.fail("'set-register': needs a register and text"); return }
-    e.set_reg(scalar_at(Text.from_str(a.get(0)), 0), [std.bytes.of_str(std.text.join(a.words.slice(1, a.words.len()), " "))])
+    let w = a.get(0)
+    if w.is_empty() { e.fail("'set-register': needs a register"); return }
+    let ch: u32 = std.text.decode_char(w, 0).c
+    e.set_reg(ch, [std.bytes.of_str(std.text.join(a.words.slice(1, a.words.len()), " "))])
 }
 /// :clear-register [register] - Empty a register, or all of them.
-fn ex_clear_register(mut e: Editor, a: Args) { if a.words.is_empty() { e.regs = Map.new() } else { let _ = e.regs.remove(scalar_at(Text.from_str(a.get(0)), 0)) } }
+fn ex_clear_register(mut e: Editor, a: Args) {
+    if a.words.is_empty() { e.regs = Map.new() }
+    else { let w = a.get(0); if !w.is_empty() { let ch: u32 = std.text.decode_char(w, 0).c; let _ = e.regs.remove(ch) } }
+}
 /// :yank-join [separator] - Yank the selections as one, with a separator between them.
 fn ex_yank_join(mut e: Editor, a: Args) {
     let out = std.bytes.Bytes.new()
@@ -249,12 +263,23 @@ fn ex_yank_join(mut e: Editor, a: Args) {
 fn ex_sort(mut e: Editor, a: Args) {
     let s = e.sel()
     if s.ranges.len() < 2 { e.fail("'sort': Sorting requires multiple selections. Hint: split selection first"); return }
-    let texts: Vec<Vec<u8>> = []
-    for r in s.ranges { texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
     let fold = a.has("-i") || a.has("--insensitive")
     let back = a.has("-r") || a.has("--reverse")
-    texts.sort_by { a, b => { let o = if fold { lower(a).cmp(lower(b)) } else { a.cmp(b) }; if back { o.reverse() } else { o } } }
-    replace_each(mut e) { _, i, _ => texts[i].clone() }
+    if fold {
+        let pairs: Vec<(str, Vec<u8>)> = []
+        for r in s.ranges {
+            let raw = e.text().bytes.view_range(r.from(), r.to()).to_vec()
+            let key = lower(raw)
+            pairs.push((key, move raw))
+        }
+        pairs.sort_by { a, b => { let o = a.0.cmp(b.0); if back { o.reverse() } else { o } } }
+        replace_each(mut e) { _, i, _ => pairs[i].1.clone() }
+    } else {
+        let texts: Vec<Vec<u8>> = []
+        for r in s.ranges { texts.push(e.text().bytes.view_range(r.from(), r.to()).to_vec()) }
+        texts.sort_by { a, b => { let o = a.cmp(b); if back { o.reverse() } else { o } } }
+        replace_each(mut e) { _, i, _ => texts[i].clone() }
+    }
 }
 priv fn lower(b: Vec<u8>) -> str { std.text.lower(std.sys.decode_utf8_lossy(b)) }
 

@@ -18,8 +18,9 @@ pub fn Editor.comments_at(mut e: Editor, at: u64) -> Lang needs { Ts } {
 /// The comment sign a line starts with, or an empty string. The longest wins: `///` over `//`.
 pub fn sign_of(t: Text, line: u64, signs: [str]) -> str {
     let at = text_start(t, line)
+    let end = t.line_end(line)
     let best = ""
-    for s in signs { if s.len() > best.len() && at + s.len() <= t.line_end(line) && t.bytes.view_range(at, at + s.len()) == std.bytes.of_str(s) { best = s.clone() } }
+    for s in signs { if s.len() > best.len() && at + s.len() <= end && starts_with_str(t, at, s) { best = s.clone() } }
     best
 }
 
@@ -56,7 +57,7 @@ priv fn pieces(t: Text, parts: [(u64, u64)], b: Block) -> Vec<Piece> {
         if from == to { continue }
         let n = b.open.len()
         let m = b.close.len()
-        let on = to - from >= n + m && t.bytes.view_range(from, from + n) == std.bytes.of_str(b.open) && t.bytes.view_range(to - m, to) == std.bytes.of_str(b.close)
+        let on = to - from >= n + m && starts_with_str(t, from, b.open) && starts_with_str(t, to - m, b.close)
         out.push(Piece { from, to, on })
     }
     out
@@ -91,12 +92,13 @@ priv fn line_edits(t: Text, lines: [u64], sign: str) -> Vec<Edit> {
     let used: Vec<u64> = []
     for l in lines {
         let at = text_start(t, l)
-        if at == t.line_end(l) { continue }
+        let end = t.line_end(l)
+        if at == end { continue }
         used.push(l)
         col = std.num.min(col, at - t.line_start(l))
-        let has = !sign_of(t, l, [sign.clone()]).is_empty()
+        let has = at + sign.len() <= end && starts_with_str(t, at, sign)
         on = on && has
-        if !has || at + sign.len() >= t.line_end(l) || t.byte(at + sign.len()) != ' ' { gap = 0 }
+        if !has || at + sign.len() >= end || t.byte(at + sign.len()) != ' ' { gap = 0 }
     }
     let out: Vec<Edit> = []
     for l in used {
@@ -120,20 +122,28 @@ priv fn toggle(mut e: Editor, line: bool, block: bool) needs { Ts } {
     for r in e.sel().ranges { by_sel.push((r.from(), r.to())) }
     let has_block = !lang.block.open.is_empty()
     let has_line = !sign.is_empty()
-    let whole = pieces(t, by_sel, b)
-    let each = pieces(t, by_line, b)
     let hash = if has_line { sign.clone() } else { "#" }
-    let edits = if line { if has_line || !has_block { line_edits(t, lines, hash) } else { block_edits(t, each, b) } }
-        else if block { if has_line && !has_block { line_edits(t, lines, hash) } else { block_edits(t, whole, b) } }
-        else if has_line && !has_block { line_edits(t, lines, hash) }
-        else if all_on(each) { block_edits(t, each, b) }
-        else if all_on(whole) { block_edits(t, whole, b) }
-        else if !has_line && has_block { block_edits(t, each, b) }
+    let used_block = false
+    let edits = if line {
+        if has_line || !has_block { line_edits(t, lines, hash) }
+        else { used_block = true; block_edits(t, pieces(t, by_line, b), b) }
+    } else if block {
+        if has_line && !has_block { line_edits(t, lines, hash) }
+        else { used_block = true; block_edits(t, pieces(t, by_sel, b), b) }
+    } else if has_line && !has_block {
+        line_edits(t, lines, hash)
+    } else {
+        let each = pieces(t, by_line, b)
+        let whole = pieces(t, by_sel, b)
+        if all_on(each) { used_block = true; block_edits(t, each, b) }
+        else if all_on(whole) { used_block = true; block_edits(t, whole, b) }
+        else if !has_line && has_block { used_block = true; block_edits(t, each, b) }
         else { line_edits(t, lines, hash) }
+    }
     // A selection put in a block comment takes the comment signs in.
     let sel = e.sel()
     let next: Option<Sel> = .None
-    if block && edits.len() == 2 * sel.ranges.len() && edits[0].from == edits[0].to {
+    if block && used_block && edits.len() == 2 * sel.ranges.len() && edits[0].from == edits[0].to {
         let out: Vec<Range> = []
         let grown: u64 = 0
         for i in 0..sel.ranges.len() {
@@ -169,7 +179,7 @@ pub fn indent_after(e: Editor, line: u64, at: u64) -> str {
     while p < end {
         let c = t.byte(p)
         let comment = false
-        for s in l.comments { comment = comment || t.bytes.view_of()[p..std.num.min(p + s.len(), end)] == std.bytes.of_str(s) }
+        for s in l.comments { if p + s.len() <= end && starts_with_str(t, p, s) { comment = true; break } }
         if comment { break }
         if c == '"' || c == '`' || c == '\'' {
             let q = p + 1

@@ -66,6 +66,10 @@ fn add_to_date(s: str, by: i64) -> Option<str> {
         let h = number(time[0..2]) ?? { return .None }
         let m = number(time[3..5]) ?? { return .None }
         if h > 23 || m > 59 { return .None }
+        if time.len() == 8 {
+            let sec = number(time[6..8]) ?? { return .None }
+            if sec > 59 { return .None }
+        }
         let all = (h * 60 + m).to_i64() + by
         let day = if all >= 0 { all / 1440 } else { 0 - (1439 - all) / 1440 }
         days += day
@@ -73,6 +77,7 @@ fn add_to_date(s: str, by: i64) -> Option<str> {
         rest = "${two(all / 60)}:${two(all % 60)}${time[5..time.len()]}"
     } else { days += by }
     if !dated { return .Some(rest) }
+    if days < 0 { return .None }
     // The year this day is in, from a first guess below it.
     let y: i64 = std.num.max(days, 0) / 366
     while days_of(y + 1, 1, 1) <= days { y += 1 }

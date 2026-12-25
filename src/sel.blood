@@ -60,8 +60,12 @@ pub fn Sel.lead(s: Sel) -> Range { s.ranges[s.primary] }
 
 /// Sort, and merge ranges that overlap or are the same.
 pub fn Sel.of(move ranges: Vec<Range>, primary: u64) -> Sel {
+    if ranges.is_empty() { return Sel { ranges: [Range.at(0)], primary: 0 } }
+    let primary = std.num.min(primary, ranges.len() - 1)
     let sorted = true
-    for i in 1..ranges.len() { if ranges[i - 1].to() > ranges[i].from() || ranges[i - 1] == ranges[i] { sorted = false } }
+    for i in 1..ranges.len() {
+        if ranges[i - 1].to() > ranges[i].from() || ranges[i - 1].from() == ranges[i].from() { sorted = false; break }
+    }
     if sorted { return Sel { ranges: move ranges, primary } }
     let main = ranges[primary]
     ranges.sort_by { a, b => a.from().cmp(b.from()) }

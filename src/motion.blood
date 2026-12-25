@@ -38,7 +38,12 @@ pub fn width_between(t: Text, from: u64, to: u64, col: u64, tab: u64) -> u64 {
         p = q
         if p >= to { break }
         let next = t.next(p)
-        if t.byte(p) == '\t' { c += tab - c % tab } else { c += std.text.grapheme_width(std.sys.decode_utf8_lossy(t.bytes.view_range(p, next).to_vec())) }
+        if t.byte(p) == '\t' { c += tab - c % tab }
+        else {
+            let slice = t.bytes.view_range(p, next)
+            let gr = std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
+            c += std.text.grapheme_width(gr)
+        }
         p = next
     }
     c - col
@@ -141,7 +146,10 @@ fn goto_column(mut e: Editor) {
     let n = e.times()
     move_cursors(mut e) { t, r => {
         let line = t.line_of(r.cursor(t))
-        std.num.min(ahead_by(t, t.line_start(line), n - 1), t.line_end(line))
+        let end = t.line_end(line)
+        let p = t.line_start(line)
+        for _ in 0..n - 1 { if p >= end { break }; p = t.next(p) }
+        std.num.min(p, end)
     } }
 }
 
@@ -160,12 +168,40 @@ pub fn class_at(t: Text, at: u64) -> Class {
     if std.text.is_whitespace(c) { Class.Space } else if std.text.is_alphanumeric(c) { Class.Word } else { Class.Punct }
 }
 
+/// Fast zero-alloc UTF-8 scalar decoder (returns 0xfffd on invalid bytes, 0 at EOF).
 pub fn scalar_at(t: Text, at: u64) -> u32 {
-    if at >= t.len() { return 0 }
-    let b = t.byte(at)
-    if b < 128 { return b.to_u32() }
-    let s = std.sys.decode_utf8_lossy(t.bytes.view_range(at, std.num.min(at + 4, t.len())).to_vec())
-    std.text.decode_char(s, 0).c
+    let len = t.len()
+    if at >= len { return 0 }
+    let b0 = t.byte(at)
+    if b0 < 128 { return b0.to_u32() }
+    if b0 >= 0xc2 && b0 <= 0xdf && at + 1 < len {
+        let b1 = t.byte(at + 1)
+        if (b1 & 0xc0) == 0x80 { return ((b0 & 0x1f).to_u32() << 6) | (b1 & 0x3f).to_u32() }
+    } else if b0 >= 0xe0 && b0 <= 0xef && at + 2 < len {
+        let b1 = t.byte(at + 1)
+        let b2 = t.byte(at + 2)
+        if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 {
+            let cp = ((b0 & 0x0f).to_u32() << 12) | ((b1 & 0x3f).to_u32() << 6) | (b2 & 0x3f).to_u32()
+            if cp >= 0x800 && !(cp >= 0xd800 && cp <= 0xdfff) { return cp }
+        }
+    } else if b0 >= 0xf0 && b0 <= 0xf4 && at + 3 < len {
+        let b1 = t.byte(at + 1)
+        let b2 = t.byte(at + 2)
+        let b3 = t.byte(at + 3)
+        if (b1 & 0xc0) == 0x80 && (b2 & 0xc0) == 0x80 && (b3 & 0xc0) == 0x80 {
+            let cp = ((b0 & 0x07).to_u32() << 18) | ((b1 & 0x3f).to_u32() << 12) | ((b2 & 0x3f).to_u32() << 6) | (b3 & 0x3f).to_u32()
+            if cp >= 0x10000 && cp <= 0x10ffff { return cp }
+        }
+    }
+    0xfffd
+}
+
+/// Zero-alloc check whether `t` at byte `at` starts with `s`.
+pub fn starts_with_str(t: Text, at: u64, s: str) -> bool {
+    let n = s.len()
+    if at + n > t.len() { return false }
+    for i in 0..n { if t.byte(at + i) != s.byte(i) { return false } }
+    true
 }
 
 @derive(Copy)
@@ -269,7 +305,7 @@ priv fn find_nth(t: Text, c: u64, want: str, f: Find) -> Option<u64> {
 
 priv fn matches_at(t: Text, at: u64, want: str) -> bool {
     if want == "\n" { return class_at(t, at) == Class.Eol }
-    at + want.len() <= t.len() && t.bytes.view_range(at, at + want.len()) == std.bytes.of_str(want).view_of()
+    starts_with_str(t, at, want)
 }
 
 /// Where deleting `n` words back or ahead of a cursor reaches.

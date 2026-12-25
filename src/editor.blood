@@ -44,6 +44,7 @@ pub struct Doc {
     pub served_as: str = ""
     /// The committed text, whether there is one and git was asked, and what differs from it.
     pub base: Text
+    pub base_hashes: Vec<u64> = []
     pub tracked: bool = false
     pub base_asked: bool = false
     pub changes: Vec<Change> = []
@@ -108,8 +109,8 @@ pub enum Wait { Nothing, Find { till: bool, back: bool, extend: bool }, Replace,
 @derive(Copy, Eq)
 pub struct Find { pub key: Key, pub till: bool, pub back: bool, pub extend: bool, pub count: u64 }
 
-/// What waits for its turn: a key, the steps left of what a key is bound to, or the end of a macro.
-pub enum Todo { Press(Key), Steps(Vec<str>), Played }
+/// What waits for its turn: a key, the steps left of what a key is bound to, a repeating macro, or the end of a macro.
+pub enum Todo { Press(Key), Steps(Vec<str>), Repeat { keys: Vec<Key>, left: u64 }, Played }
 
 pub struct Options {
     pub auto_pairs: bool = true
@@ -211,6 +212,7 @@ pub struct Editor {
     /// Changes a server offered, while a picker shows them.
     pub actions: Vec<Answer> = []
     pub popup: Option<Popup> = .None
+    pub page_cache: Option<(str, u64, u64, Page)> = .None
     pub menu: Option<Menu> = .None
     pub stops: Option<Stops> = .None
     pub labels: Option<Labels> = .None
@@ -349,13 +351,35 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
     if e.docs[d].syntax.tree != 0 { for i in 0..edits.len() { let x = tree_edit(e.docs[d].text, edits[edits.len() - 1 - i]); e.docs[d].syntax.edits.push(x) } }
     if !e.docs[d].served.is_empty() { for i in 0..edits.len() { let x = told(e.docs[d].text, edits[edits.len() - 1 - i]); e.docs[d].told.push(x) } }
     let back = e.docs[d].text.apply(edits)
-    // What stood in text that is gone goes too.
-    if e.docs[d].hints.len() > 0 { let left = e.docs[d].hints.filter { h => !within(edits, h.at, h.at) }; e.docs[d].hints = left }
-    if e.docs[d].diags.len() > 0 { let left = e.docs[d].diags.filter { p => !within(edits, p.from, p.to) }; e.docs[d].diags = left }
-    for i in 0..e.docs[d].diags.len() { let x = e.docs[d].diags[i]; let to = follow(edits, x.to); e.docs[d].diags[i].from = std.num.min(follow(edits, x.from), to); e.docs[d].diags[i].to = to }
-    for i in 0..e.docs[d].hints.len() { e.docs[d].hints[i].at = follow(edits, e.docs[d].hints[i].at) }
+    // What stood in text that is gone goes too. Use in-place retain + advancing cursor over sorted edits.
+    if !e.docs[d].hints.is_empty() {
+        let hints = std.mem.take(mut e.docs[d].hints)
+        hints.retain { h => !within(edits, h.at, h.at) }
+        let (ei, eg, es): (u64, u64, u64) = (0, 0, 0)
+        for i in 0..hints.len() {
+            let at = hints[i].at
+            while ei < edits.len() && edits[ei].to <= at { eg += edits[ei].text.len(); es += edits[ei].to - edits[ei].from; ei += 1 }
+            hints[i].at = follow_by(edits[ei..edits.len()], at, eg, es)
+        }
+        e.docs[d].hints = move hints
+    }
+    if !e.docs[d].diags.is_empty() {
+        let diags = std.mem.take(mut e.docs[d].diags)
+        diags.retain { p => !within(edits, p.from, p.to) }
+        let (ei, eg, es): (u64, u64, u64) = (0, 0, 0)
+        for i in 0..diags.len() {
+            let from = diags[i].from
+            let to = diags[i].to
+            while ei < edits.len() && edits[ei].to <= from { eg += edits[ei].text.len(); es += edits[ei].to - edits[ei].from; ei += 1 }
+            let nf = follow_by(edits[ei..edits.len()], from, eg, es)
+            let nt = follow_by(edits[ei..edits.len()], to, eg, es)
+            diags[i].from = std.num.min(nf, nt)
+            diags[i].to = nt
+        }
+        e.docs[d].diags = move diags
+    }
     if !e.docs[d].folds.is_empty() { let left = move_folds(e.docs[d].folds, edits); e.docs[d].folds = left }
-    if e.stops is .Some(s) { if s.doc == id { let q = s.clone(); q.moved(edits); e.stops = .Some(move q) } }
+    if std.mem.take(mut e.stops) is .Some(q) { if q.doc == id { q.moved(edits) }; e.stops = .Some(move q) }
     for x in tops { e.views[x.0].top = e.docs[d].text.line_of(x.1) }
     e.docs[d].version += 1
     e.docs[d].changed_at = e.tick()
@@ -375,7 +399,13 @@ priv fn Editor.apply(mut e: Editor, d: u64, edits: Vec<Edit>) -> Vec<Edit> {
 
 /// Whether an edit removes `from..to`, or removes the text on both sides of that place.
 fn within(edits: [Edit], from: u64, to: u64) -> bool {
-    for x in edits { if x.from < to && x.from <= from && to <= x.to && x.to > from || x.from < from && from == to && to < x.to { return true } }
+    let lo: u64 = 0
+    let hi = edits.len()
+    while lo < hi { let mid = (lo + hi) / 2; if edits[mid].to <= from { lo = mid + 1 } else { hi = mid } }
+    if lo < edits.len() {
+        let x = edits[lo]
+        if x.from < to && x.from <= from && to <= x.to && x.to > from || x.from < from && from == to && to < x.to { return true }
+    }
     false
 }
 
@@ -423,6 +453,10 @@ pub fn Editor.run_todo(mut e: Editor) needs { Ts } {
         match next {
             .Press(key) => if e.typing_into() is .Some(i) { e.term_key(i, Press.of(key)) } else { e.press(key) }
             .Steps(steps) => { e.run_steps(steps); if e.mode != Mode.Insert { e.end_typing_help() } }
+            .Repeat { keys, left } => {
+                if left > 1 { e.todo.push(Todo.Repeat { keys: keys.clone(), left: left - 1 }) }
+                for i in 0..keys.len() { e.todo.push(Todo.Press(keys[keys.len() - 1 - i])) }
+            }
             .Played => { let _ = e.replaying.pop() ?? 0 }
         }
     }
@@ -432,13 +466,11 @@ pub fn Editor.drop_steps(mut e: Editor) { if !e.todo.is_empty() && e.todo[e.todo
 
 /// Help in a box goes away at the next key; Esc does only that, and C-u and C-d scroll it.
 priv fn Editor.popup_key(mut e: Editor, key: Key) -> bool {
-    let .Some(p) = e.popup else { return false }
-    if p.above { return false }
-    let q = p.clone()
+    let .Some(q) = std.mem.take(mut e.popup) else { return false }
+    if q.above { e.popup = .Some(move q); return false }
     let ctrl = key.mods == CTRL
     if ctrl && key.code == 'd' || key.code == KEY_PAGEDOWN { q.top += 5; e.popup = .Some(move q); return true }
     if ctrl && key.code == 'u' || key.code == KEY_PAGEUP { q.top -= std.num.min(q.top, 5); e.popup = .Some(move q); return true }
-    e.popup = .None
     key.code == KEY_ESC
 }
 
@@ -499,10 +531,13 @@ priv fn Editor.take_key(mut e: Editor, key: Key) needs { Ts } {
     let wait = e.wait
     e.wait = Wait.Nothing
     if key.code == KEY_ESC { e.finish_command(); return }
-    if e.prompt is .Some(p) {
+    if std.mem.take(mut e.prompt) is .Some(q) {
         // `C-r` in a prompt.
         let values = e.reg(key.code)
-        if !values.is_empty() { let q = p.clone(); q.put(std.sys.decode_utf8_lossy(values[0].clone())); e.prompt = .Some(move q); e.prompt_changed() }
+        let changed = !values.is_empty()
+        if changed { q.put(std.sys.decode_utf8_lossy(values[0].clone())) }
+        e.prompt = .Some(move q)
+        if changed { e.prompt_changed() }
         return
     }
     match wait {
