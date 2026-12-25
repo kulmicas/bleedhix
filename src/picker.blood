@@ -63,17 +63,42 @@ pub fn Picker.search_for(mut p: Picker, query: str) {
 
 pub fn Picker.is_behind(p: Picker) -> bool { p.seen < p.texts.len() }
 
+priv fn hit_better(texts: [str], a: (u64, i64), b: (u64, i64)) -> std.Ordering {
+    if a.1 != b.1 { b.1.cmp(a.1) } else if texts[a.0].len() != texts[b.0].len() { texts[a.0].len().cmp(texts[b.0].len()) } else { a.0.cmp(b.0) }
+}
+
 /// Match some more entries.
 pub fn Picker.step(mut p: Picker) {
     let to = std.num.min(p.texts.len(), p.seen + SLICE)
     if p.query.trim().is_empty() || p.feed is .Matches { .. } || p.feed is .Symbols { for i in p.seen..to { p.hits.push((i, 0)) } }
     else {
-        let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
-        let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
-        if !got.is_empty() {
-            for g in got { p.hits.push((p.seen + g.index, g.score)) }
-            let texts = p.texts
-            p.hits.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else if texts[a.0].len() != texts[b.0].len() { texts[a.0].len().cmp(texts[b.0].len()) } else { a.0.cmp(b.0) } }
+        // Quick length bound: if the longest word in the query exceeds every candidate in this slice, nothing can match.
+        let need: u64 = 0
+        for w in p.query.split(" ") { if w.len() > need { need = w.len() } }
+        let any_long = false
+        for i in p.seen..to { if p.texts[i].len() >= need { any_long = true; break } }
+        if any_long {
+            let m = fuzzy.Matcher.new(fuzzy.CaseMode.Smart)
+            let got = m.rank_lines(p.query, p.texts[p.seen..to], 0, fuzzy.QueryMode.Fuzzy)
+            if !got.is_empty() {
+                let batch: Vec<(u64, i64)> = []
+                for g in got { batch.push((p.seen + g.index, g.score)) }
+                let texts = p.texts.view_of()
+                batch.sort_by { a, b => hit_better(texts, a, b) }
+                if p.hits.is_empty() { p.hits = move batch }
+                else {
+                    let old = std.mem.take(mut p.hits)
+                    let merged: Vec<(u64, i64)> = Vec.with_capacity(old.len() + batch.len())
+                    let (i, j): (u64, u64) = (0, 0)
+                    while i < old.len() && j < batch.len() {
+                        if hit_better(texts, old[i], batch[j]) != std.Ordering.Greater { merged.push(old[i]); i += 1 }
+                        else { merged.push(batch[j]); j += 1 }
+                    }
+                    while i < old.len() { merged.push(old[i]); i += 1 }
+                    while j < batch.len() { merged.push(batch[j]); j += 1 }
+                    p.hits = move merged
+                }
+            }
         }
     }
     p.seen = to
@@ -185,7 +210,7 @@ fn buffer_picker(mut e: Editor) {
     let n = e.docs.len()
     e.choose(move p, "")
     // Enter alone goes back to the previous one.
-    if n > 1 { if e.picker is .Some(q) { let w = q.clone(); w.pick = 1; e.picker = .Some(move w) } }
+    if n > 1 { if std.mem.take(mut e.picker) is .Some(w) { w.pick = 1; e.picker = .Some(move w) } }
 }
 
 /// Pick a place from the jumplist.
@@ -205,7 +230,10 @@ fn jumplist_picker(mut e: Editor) {
 
 pub fn line_text(t: Text, line: u64) -> str {
     let from = text_start(t, line)
-    std.sys.decode_utf8_lossy(t.bytes.view_range(from, std.num.min(t.line_end(line), from + 300)).to_vec())
+    let end = std.num.min(t.line_end(line), from + 300)
+    while end > from && end < t.len() && (t.byte(end) & 0xc0) == 0x80 { end -= 1 }
+    let slice = t.bytes.view_range(from, end)
+    std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
 }
 
 /// Pick a file that git says has changed.

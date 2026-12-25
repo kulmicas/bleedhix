@@ -55,14 +55,17 @@ pub fn scroll(mut e: Editor, n: u64, down: bool) {
     if a.h == 0 { return }
     let v = e.focus
     let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
-    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(e.text(), w, n, down)
     let last = last_line(e.text())
-    if top.line > last { top = Spot { line: last } }
+    let cur_line = std.num.min(e.views[v].top, e.text().line_count() - 1)
+    let cur_row = std.num.min(e.views[v].top_row, wrap_line(e.text(), cur_line, w).len() - 1)
+    let top = Spot { line: cur_line, row: cur_row }.step(e.text(), w, n, down)
+    if top.line > last { top = Spot { line: last, row: wrap_line(e.text(), last, w).len() - 1 } }
     for _ in 0..4 {
         e.views[v].top = top.line
         e.views[v].top_row = top.row
-        let was = wrap_line(e.text(), top.line, w)[top.row]
-        if !keep_in(mut e, top, off, down) { return }
+        let top_rows = wrap_line(e.text(), top.line, w)
+        let was = top_rows[std.num.min(top.row, top_rows.len() - 1)]
+        if !keep_in(mut e, a, w, top, off, down) { return }
         // A formula that opens or closes for the cursor moves the rows after it; the same text stays on top.
         w = frame(e).1
         let rows = wrap_line(e.text(), top.line, w)
@@ -72,8 +75,7 @@ pub fn scroll(mut e: Editor, n: u64, down: bool) {
     }
 }
 /// Bring the cursor to where it may stay with `top` on top, or past a picture that is there. Answers whether it moved.
-priv fn keep_in(mut e: Editor, top: Spot, off: u64, down: bool) -> bool {
-    let (a, w) = frame(e)
+priv fn keep_in(mut e: Editor, a: Rect, w: Wrap, top: Spot, off: u64, down: bool) -> bool {
     let sel = e.sel()
     {
         let t = e.text()
@@ -105,7 +107,12 @@ priv fn half(mut e: Editor, down: bool) {
     move_rows(mut e, n, down)
     let (_, w) = frame(e)
     let v = e.focus
-    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }.step(e.text(), w, n, down)
+    let t = e.text()
+    let cur_line = std.num.min(e.views[v].top, t.line_count() - 1)
+    let cur_row = std.num.min(e.views[v].top_row, wrap_line(t, cur_line, w).len() - 1)
+    let top = Spot { line: cur_line, row: cur_row }.step(t, w, n, down)
+    let last = last_line(t)
+    if top.line > last { top = Spot { line: last, row: wrap_line(t, last, w).len() - 1 } }
     e.views[v].top = top.line
     e.views[v].top_row = top.row
 }
@@ -138,11 +145,16 @@ priv fn go_to_row(mut e: Editor, n: u64) {
     if a.h == 0 { return }
     let v = e.focus
     let off = std.num.min(e.opts.scrolloff, (a.h - 1) / 2)
-    let top = Spot { line: e.views[v].top, row: e.views[v].top_row }
+    let t = e.text()
+    let cur_line = std.num.min(e.views[v].top, t.line_count() - 1)
+    let cur_row = std.num.min(e.views[v].top_row, wrap_line(t, cur_line, w).len() - 1)
+    let top = Spot { line: cur_line, row: cur_row }
     let least = if top.line == 0 && top.row == 0 { 0 } else { off }
-    let to = top.step(e.text(), w, std.num.clamp(n, least, a.h - 1 - off), true)
+    let to = top.step(t, w, std.num.clamp(n, least, a.h - 1 - off), true)
+    let last = last_line(t)
+    let target = if to.line > last { let r = wrap_line(t, last, w); r[r.len() - 1].from } else { wrap_line(t, to.line, w)[to.row].from }
     e.push_jump()
-    move_cursors(mut e) { t, _ => wrap_line(t, std.num.min(to.line, last_line(t)), w)[if to.line > last_line(t) { 0 } else { to.row }].from }
+    move_cursors(mut e) { _, _ => target }
 }
 /// Go to the top of the screen.
 fn goto_window_top(mut e: Editor) { let n = e.times() - 1; go_to_row(mut e, n) }

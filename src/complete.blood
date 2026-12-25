@@ -22,7 +22,7 @@ pub fn Editor.complete_prompt(mut e: Editor) {
             p.from = last + 1
             let word = text[last + 1..text.len()].clone()
             if usage.contains("[path]") { e.complete_path(mut p, word) }
-            else { for o in e.choices(usage) { if o.contains(word) { p.items.push(Item { text: o.clone() }) } } }
+            else if space == last { for o in e.choices(usage) { if o.contains(word) { p.items.push(Item { text: o.clone() }) } } }
         }
     }
     e.prompt = .Some(move p)

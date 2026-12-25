@@ -35,6 +35,7 @@ pub struct Menu {
     pub pick: Option<u64> = .None
     /// Bytes of the picked choice's text before the cursor, there for a look until it is taken.
     pub shown: u64 = 0
+    pub shown_cells: u64 = 0
     /// What was there instead, at each cursor.
     pub under: Vec<Vec<u8>> = []
     /// Servers that want to be asked again as the word grows.
@@ -91,7 +92,7 @@ pub fn Editor.after_typing(mut e: Editor, key: Key) {
         for i in e.servers_of(d) { if ends_with_any(e, e.servers[i].offers("completionProvider.triggerCharacters")).is_some() { trigger = true } }
         let waiting = e.questions.any { q => q.want is .Items { .. } || q.want is .Names { .. } }
         if trigger { e.menu_at = e.now_ns + 5_000_000; e.drop_items() }
-        else if characters(Text.from_str(word), 0, word.len()) >= e.opts.complete_after { if e.menu_at == 0 && !waiting { e.menu_at = e.now_ns + e.opts.complete_ms * 1_000_000 } }
+        else if std.text.grapheme_count(word) >= e.opts.complete_after { if e.menu_at == 0 && !waiting { e.menu_at = e.now_ns + e.opts.complete_ms * 1_000_000 } }
         else { e.menu_at = 0; e.drop_items() }
     } else if !typed && !back { e.menu_at = 0; if key != (Key { code: 'x', mods: CTRL }) { e.drop_items() } }
     // Help on a call follows its arguments.
@@ -112,7 +113,7 @@ pub fn Editor.ask_items(mut e: Editor, asked: bool) {
     if e.mode != Mode.Insert || e.menu.is_some() { return }
     let d = e.here()
     let own = e.own_choices(asked)
-    if !own.is_empty() { let w = word_before(e); e.offer(w, own, NO_SERVER, false) }
+    if !own.is_empty() { let w = word_before(e); e.offer(w, move own, NO_SERVER, false) }
     e.drop_items()
     for i in e.servers_of(d) { e.ask_server(i, asked) }
 }
@@ -157,9 +158,10 @@ priv fn Editor.own_choices(mut e: Editor, asked: bool) -> Vec<Choice> {
         return out
     }
     let word = word_before(e)
-    let n = characters(Text.from_str(word), 0, word.len())
+    let n = std.text.grapheme_count(word)
     let served = e.servers_of(e.here()).any { i => !e.servers[i].is_ready() || e.servers[i].can("completionProvider") }
     if n == 0 || n < LONG_WORD && !asked && served { return out }
+    let wb = std.bytes.of_str(word)
     let seen: Set<str> = Set.new()
     let _ = seen.insert(word.clone())
     for d in e.docs {
@@ -169,8 +171,9 @@ priv fn Editor.own_choices(mut e: Editor, asked: bool) -> Vec<Choice> {
         while p < b.len() {
             let q = p
             while q < b.len() && (b[q] >= 128 || b[q] == '_' || b[q] >= '0' && b[q] <= '9' || b[q] >= 'a' && b[q] <= 'z' || b[q] >= 'A' && b[q] <= 'Z') { q += 1 }
-            if q - p > word.len() && b[p..p + word.len()] == std.bytes.of_str(word).view_of() {
-                let w = std.sys.decode_utf8_lossy(b[p..q].to_vec())
+            if q - p > word.len() && b[p..p + word.len()] == wb.view_of() {
+                let slice = b[p..q]
+                let w = std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
                 if seen.insert(w.clone()) { out.push(Choice { label: w.clone(), kind: "word", filter: w.clone(), order: "~$w", text: w, before: word.len() }) }
             }
             p = q + 1
@@ -216,24 +219,25 @@ pub fn Editor.take_items(mut e: Editor, d: u64, word: str, g: Answer) {
             label: label.trim().clone(), text, snippet: format == 2, before, after, server: g.server, raw: x.clone(), extra: dig(x, "additionalTextEdits")
         })
     }
-    e.offer(word, out, g.server, (dig(v, "isIncomplete")).as_bool() == .Some(true))
+    e.offer(word, move out, g.server, (dig(v, "isIncomplete")).as_bool() == .Some(true))
 }
 
 /// Take project names as completions.
 pub fn Editor.take_names(mut e: Editor, d: u64, word: str, g: Answer) {
     if e.mode != Mode.Insert || e.here() != d || !word_before(e).starts_with(word) { return }
     let out: Vec<Choice> = []
+    let seen: Set<str> = Set.new()
     for x in items_of(g.value) {
         let parts = (str_at(x, "name")).split(".")
         let label = parts[parts.len() - 1].clone()
-        if out.any({ c => c.label == label }) { continue }
+        if !seen.insert(label.clone()) { continue }
         out.push(Choice { kind: SYMBOLS[std.num.min(num_at(x, "kind"), 26)], detail: str_at(x, "name"), filter: label.clone(), order: label.clone(), text: label.clone(), before: word.len(), server: g.server, resolved: true, label })
     }
-    e.offer(word, out, g.server, true)
+    e.offer(word, move out, g.server, true)
 }
 
 /// Add choices to the menu, in place of the ones the same server gave before.
-priv fn Editor.offer(mut e: Editor, asked: str, choices: Vec<Choice>, from: u64, partial: bool) {
+priv fn Editor.offer(mut e: Editor, asked: str, move choices: Vec<Choice>, from: u64, partial: bool) {
     let word = word_before(e)
     let id = e.docs[e.here()].id
     let m = std.mem.take(mut e.menu) ?? Menu { doc: id, asked: asked.clone(), word: word.clone(), math: from == NO_SERVER && e.command_before().is_some() }
@@ -247,10 +251,9 @@ priv fn Editor.offer(mut e: Editor, asked: str, choices: Vec<Choice>, from: u64,
     for c in m.choices { let _ = named.insert(c.label.clone()) }
     m.partial.retain { i => i != from }
     if partial { m.partial.push(from) }
-    for c in choices {
-        let y = c.clone()
+    for y in move choices {
         // Counted from where the menu was first asked for.
-        if c.kind == "word" && named.contains(c.label) { continue }
+        if y.kind == "word" && named.contains(y.label) { continue }
         y.before = y.before + m.asked.len() - std.num.min(asked.len(), y.before + m.asked.len())
         m.choices.push(move y)
     }
@@ -263,6 +266,7 @@ priv fn Editor.offer(mut e: Editor, asked: str, choices: Vec<Choice>, from: u64,
 priv fn Menu.narrow(mut m: Menu) {
     m.pick = .None
     m.shown = 0
+    m.shown_cells = 0
     let hits: Vec<(u64, i64)> = []
     if m.math {
         // A whole command needs no menu, only a look at longer ones.
@@ -304,10 +308,23 @@ pub fn Editor.menu_key(mut e: Editor, key: Key) -> bool {
         if m.pick.is_some() { e.put_back(m) }
         let before = m.reach(x)
         m.under = []
-        for r in e.sel().ranges { let c = r.cursor(e.text()); m.under.push(e.text().bytes.view_range(c - std.num.min(c, before), c).to_vec()) }
-        type_at_cursors(mut e) { _, _, at => Typed { from: at - std.num.min(at, before), to: at, text: std.bytes.of_str(text), ahead: text.len() } }
+        let t = e.text()
+        for r in e.sel().ranges {
+            let c = r.cursor(t)
+            let from = c - std.num.min(c, before)
+            while from > 0 && from < t.len() && (t.byte(from) & 0xc0) == 0x80 { from -= 1 }
+            m.under.push(t.bytes.view_range(from, c).to_vec())
+        }
+        let tb = std.bytes.of_str(text)
+        type_at_cursors(mut e) { ed, _, at =>
+            let txt = ed.text()
+            let from = at - std.num.min(at, before)
+            while from > 0 && from < txt.len() && (txt.byte(from) & 0xc0) == 0x80 { from -= 1 }
+            Typed { from, to: at, text: tb.clone(), ahead: tb.len() }
+        }
         m.pick = .Some(at)
         m.shown = text.len()
+        m.shown_cells = cells(text)
         e.menu = .Some(move m)
         e.resolve_at = e.now_ns + e.opts.idle_ms * 1_000_000
         return true
@@ -337,9 +354,9 @@ priv fn Editor.take_choice(mut e: Editor, m: Menu, i: u64) {
     let x = m.choices[m.hits[i].0].clone()
     let line = e.text().line_of(e.sel().lead().cursor(e.text()))
     if x.snippet { e.put_back(m); e.insert_snippet(x.text, m.reach(x), x.after) }
-    else if x.after > 0 { let n = x.after; type_at_cursors(mut e) { _, _, at => Typed { from: at, to: at + n } } }
+    else if x.after > 0 { let n = x.after; type_at_cursors(mut e) { ed, _, at => Typed { from: at, to: std.num.min(at + n, ed.text().len()) } } }
     let s = e.server_at(x.server) ?? { return }
-    if !x.extra.is_null() { e.add_extra(x.extra, e.servers[s].utf16(), line) }
+    if !x.extra.is_null() { e.add_extra(e.here(), x.extra, e.servers[s].utf16(), line) }
     else if !x.resolved && e.servers[s].can("completionProvider.resolveProvider") {
         let id = e.docs[e.here()].id
         e.question_one(s, Want.Item { label: x.label, line: .Some(line) }, id, "completionItem/resolve", x.raw.encode())
@@ -349,8 +366,7 @@ priv fn Editor.take_choice(mut e: Editor, m: Menu, i: u64) {
 
 /// Edits that come with a choice, as far as they are above the line it went into; those below
 /// were counted before it.
-priv fn Editor.add_extra(mut e: Editor, list: std.json.Value, utf16: bool, line: u64) {
-    let d = e.here()
+priv fn Editor.add_extra(mut e: Editor, d: u64, list: std.json.Value, utf16: bool, line: u64) {
     let edits: Vec<Edit> = []
     for x in edits_in(e.docs[d].text, list, utf16) { if e.docs[d].text.line_of(x.to) <= line { edits.push(x.clone()) } }
     let _ = e.change_doc(d, move edits)
@@ -367,9 +383,9 @@ pub fn Editor.resolve_choice(mut e: Editor) {
     let id = m.doc
     e.question_one(s, Want.Item { label: x.label, line: .None }, id, "completionItem/resolve", x.raw.encode())
 }
-pub fn Editor.take_item(mut e: Editor, label: str, line: Option<u64>, g: Answer) {
+pub fn Editor.take_item(mut e: Editor, d: u64, label: str, line: Option<u64>, g: Answer) {
     let v = g.value
-    if line is .Some(l) { let x = dig(v, "additionalTextEdits"); if !x.is_null() { e.add_extra(x, g.utf16, l) }; return }
+    if line is .Some(l) { let x = dig(v, "additionalTextEdits"); if !x.is_null() { e.add_extra(d, x, g.utf16, l) }; return }
     let .Some(m) = std.mem.take(mut e.menu) else { return }
     for k in 0..m.choices.len() {
         if m.choices[k].server != g.server || m.choices[k].label != label || m.choices[k].resolved { continue }

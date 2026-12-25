@@ -56,9 +56,26 @@ pub fn Pane.place(p: Pane, area: Rect, mut out: Vec<(u64, Rect)>) {
     for i in 0..n {
         let size = room * (i + 1) / n - room * i / n
         if p.down { p.kids[i].place(Rect { x: area.x, y: area.y + at, w: area.w, h: size }, mut out) }
-        else { p.kids[i].place(Rect { x: area.x + at + i, y: area.y, w: size, h: area.h }, mut out) }
+        else { p.kids[i].place(Rect { x: std.num.min(area.x + at + i, area.x + area.w), y: area.y, w: size, h: area.h }, mut out) }
         at += size
     }
+}
+
+/// Find one view's rectangle without allocating a list.
+pub fn Pane.rect_of(p: Pane, area: Rect, view: u64) -> Option<Rect> {
+    let n = p.kids.len()
+    if n == 0 { return if p.view == view { .Some(area) } else { .None } }
+    let gaps = if p.down { 0 } else { n - 1 }
+    let room = if p.down { area.h } else { area.w - std.num.min(area.w, gaps) }
+    let at: u64 = 0
+    for i in 0..n {
+        let size = room * (i + 1) / n - room * i / n
+        let sub = if p.down { Rect { x: area.x, y: area.y + at, w: area.w, h: size } }
+            else { Rect { x: std.num.min(area.x + at + i, area.x + area.w), y: area.y, w: size, h: area.h } }
+        if p.kids[i].rect_of(sub, view) is .Some(r) { return .Some(r) }
+        at += size
+    }
+    .None
 }
 
 /// The views next to `view` on one side, first the one nearest its top left corner.
@@ -71,8 +88,8 @@ pub fn beside(places: Vec<(u64, Rect)>, view: u64, side: Side) -> Vec<u64> {
         let touches = match side {
             .Left => o.x + o.w + 1 == r.x && o.y < r.y + r.h && r.y < o.y + o.h
             .Right => r.x + r.w + 1 == o.x && o.y < r.y + r.h && r.y < o.y + o.h
-            .Up => o.y + o.h == r.y && o.x < r.x + r.w && r.x < o.x + o.w + 1
-            .Down => r.y + r.h == o.y && o.x < r.x + r.w && r.x < o.x + o.w + 1
+            .Up => o.y + o.h == r.y && o.x < r.x + r.w && r.x < o.x + o.w
+            .Down => r.y + r.h == o.y && o.x < r.x + r.w && r.x < o.x + o.w
         }
         if touches { out.push(p.0) }
     }

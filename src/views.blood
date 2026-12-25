@@ -53,8 +53,14 @@ pub fn Editor.forget(mut e: Editor, id: u64) {
     take_at(mut e.docs, d)
     for v in 0..e.views.len() {
         let kept: Vec<Jump> = []
-        for j in e.views[v].jumps { if j.doc != id { kept.push(Jump { doc: j.doc, sel: j.sel.clone() }) } }
-        e.views[v].jump_at = kept.len()
+        let dropped_before: u64 = 0
+        let old_at = e.views[v].jump_at
+        for ji in 0..e.views[v].jumps.len() {
+            let j = e.views[v].jumps[ji]
+            if j.doc != id { kept.push(Jump { doc: j.doc, sel: j.sel.clone() }) }
+            else if ji < old_at { dropped_before += 1 }
+        }
+        e.views[v].jump_at = std.num.min(old_at - dropped_before, kept.len())
         e.views[v].jumps = move kept
     }
     if e.docs.is_empty() { let _ = e.add_doc(Text.from_str("\n")) }
@@ -94,8 +100,10 @@ pub fn Editor.split(mut e: Editor, down: bool) {
     let doc = e.views[v].doc
     let from = e.views[v].id
     let top = e.views[v].top
+    let top_row = e.views[v].top_row
+    let left = e.views[v].left
     e.panes.add(from, id, down)
-    e.views.push(View { id, doc, born: doc, notes: (0, 0), jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top })
+    e.views.push(View { id, doc, born: doc, notes: (0, 0), jump_at: jumps.len(), jumps: move jumps, goal_sel: Sel.one(Range.at(0)), top, top_row, left })
     let v = e.views.len() - 1
     e.go_to_view(v)
     e.set_sel(sel)
@@ -145,10 +153,8 @@ priv fn step_view(mut e: Editor, side: Side, swap: bool) {
     let when: u64 = 0
     for v in e.views { if v.left_at > when && near.contains(v.id) { to = v.id; when = v.left_at } }
     if swap { e.panes.swap(id, to); return }
-    if e.mode == Mode.Insert { normal_mode(mut e) }
     let v = e.view_at(to) ?? e.focus
-    e.go_to_view(v)
-    e.mode = Mode.Normal
+    e.focus_view(v)
 }
 /// Move to a view by its index, leaving insert mode behind.
 pub fn Editor.focus_view(mut e: Editor, v: u64) {
@@ -178,7 +184,7 @@ fn swap_view_right(mut e: Editor) { step_view(mut e, Side.Right, true) }
 fn rotate_view(mut e: Editor) {
     let places = e.places()
     let id = e.views[e.focus].id
-    for i in 0..places.len() { if places[i].0 == id { let v = e.view_at(places[(i + 1) % places.len()].0) ?? 0; e.go_to_view(v); return } }
+    for i in 0..places.len() { if places[i].0 == id { let v = e.view_at(places[(i + 1) % places.len()].0) ?? 0; e.focus_view(v); return } }
 }
 /// Turn this row of splits into a column, or back.
 fn transpose_view(mut e: Editor) { let id = e.views[e.focus].id; e.panes.turn(id) }
@@ -234,13 +240,13 @@ fn jump_backward(mut e: Editor) {
         e.push_jump()
         at = e.views[v].jumps.len() - 1
     }
-    if at >= n { go_to_jump(mut e, at - n) } else { e.views[v].jump_at = if at + 1 == e.views[v].jumps.len() { at + 1 } else { at } }
+    if at > 0 { go_to_jump(mut e, at - std.num.min(at, n)) } else { e.views[v].jump_at = if at + 1 == e.views[v].jumps.len() { at + 1 } else { at } }
 }
 /// Go forward again after going back.
 fn jump_forward(mut e: Editor) {
     let v = e.focus
-    let at = e.views[v].jump_at + e.times()
-    if at < e.views[v].jumps.len() { go_to_jump(mut e, at) }
+    let len = e.views[v].jumps.len()
+    if e.views[v].jump_at + 1 < len { go_to_jump(mut e, std.num.min(e.views[v].jump_at + e.times(), len - 1)) }
 }
 /// Remember these selections in the jump list.
 fn save_selection(mut e: Editor) { e.push_jump(); e.say("Selection saved to jumplist") }

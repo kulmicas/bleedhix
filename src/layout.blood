@@ -100,7 +100,7 @@ pub fn wrap_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
     }
     let rows = break_line(t, line, w)
     let (start, end) = (t.line_start(line), t.line_end(line))
-    let open = w.open.filter { f => f.from <= end && f.to >= start }
+    let open: Vec<Fold> = if w.open.is_empty() { [] } else { w.open.filter { f => f.from <= end && f.to >= start } }
     if !open.is_empty() && open[0].block {
         let last = rows[rows.len() - 1]
         for i in 1..open[0].part(t, line).rows { rows.push(Row { at: i.to_i64(), ..last }) }
@@ -126,7 +126,7 @@ priv fn break_line(t: Text, line: u64, w: Wrap) -> Vec<Row> {
     if !w.on || end - from <= w.width && std.bytes.find_byte(t.bytes.view_of(), from, end, '\t') == end && w.within(from, end) == 0 && !w.has_fold(from, end) { return [Row { from, to: end }] }
     let rows: Vec<Row> = []
     let pad = column_of(t, text_start(t, line), w.tab)
-    pad = if pad > DEEPEST_PAD || pad + WRAP_MARK + 10 > w.width { WRAP_MARK } else { pad + WRAP_MARK }
+    pad = if w.width <= WRAP_MARK { 0 } else if pad > DEEPEST_PAD || pad + WRAP_MARK + 10 > w.width { WRAP_MARK } else { pad + WRAP_MARK }
     let row = Row { from, to: end }
     // Where the row can break: the start of the word being read.
     let word = from
@@ -254,24 +254,22 @@ pub fn at_cell(t: Text, r: Row, last: bool, col: u64, w: Wrap) -> u64 {
 
 /// Where a view's text goes: right of its line numbers, above its status line.
 pub fn Editor.text_area(e: Editor, v: u64, r: Rect) -> Rect {
-    let left = std.num.min(e.gutter(v), r.w)
+    let left = std.num.min(e.gutter_in(v, r.w), r.w)
     Rect { x: r.x + left, y: r.y, w: r.w - left, h: r.h - std.num.min(r.h, 1) }
 }
 
 /// Columns for the marks and line numbers beside the text.
-pub fn Editor.gutter(e: Editor, v: u64) -> u64 {
+pub fn Editor.gutter(e: Editor, v: u64) -> u64 { e.gutter_in(v, e.rect_of(v).w) }
+priv fn Editor.gutter_in(e: Editor, v: u64, w: u64) -> u64 {
     let d = e.doc_at(e.views[v].doc) ?? 0
-    if e.docs[d].guide { let w = e.rect_of(v).w; return std.num.max((w - std.num.min(w, GUIDE_WIDTH)) / 2, 3) }
+    if e.docs[d].guide { return std.num.max((w - std.num.min(w, GUIDE_WIDTH)) / 2, 3) }
     let n = e.docs[d].text.line_count()
     let digits: u64 = 1
     while n >= 10 { n /= 10; digits += 1 }
     std.num.max(digits, 3) + 4
 }
 
-pub fn Editor.rect_of(e: Editor, v: u64) -> Rect {
-    for p in e.places() { if p.0 == e.views[v].id { return p.1 } }
-    e.area
-}
+pub fn Editor.rect_of(e: Editor, v: u64) -> Rect { e.panes.rect_of(e.area, e.views[v].id) ?? e.area }
 
 pub fn Editor.wrap_in(e: Editor, v: u64, a: Rect) -> Wrap {
     let d = e.doc_at(e.views[v].doc) ?? e.here()
@@ -279,8 +277,11 @@ pub fn Editor.wrap_in(e: Editor, v: u64, a: Rect) -> Wrap {
     if e.opts.inlay_hints { for h in e.docs[d].hints { let n = hints.len(); if n > 0 && hints[n - 1].0 == h.at { hints[n - 1].1 += cells(h.text) } else { hints.push((h.at, cells(h.text))) } } }
     // One column stays free for a cursor on the line's end.
     let width = std.num.max(a.w, 2) - 1
-    let (folds, open) = e.folds_in(v, d, width)
-    Wrap { width, tab: e.docs[d].tab_width, on: e.opts.soft_wrap || e.docs[d].guide, hints: move hints, folds: folds.filter { f => !f.block }, blocks: folds.filter { f => f.block }, open: move open }
+    let (all_folds, open) = e.folds_in(v, d, width)
+    let folds: Vec<Fold> = []
+    let blocks: Vec<Fold> = []
+    for f in all_folds { if f.block { blocks.push(f) } else { folds.push(f) } }
+    Wrap { width, tab: e.docs[d].tab_width, on: e.opts.soft_wrap || e.docs[d].guide, hints: move hints, folds: move folds, blocks: move blocks, open: move open }
 }
 
 pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {
@@ -289,8 +290,16 @@ pub fn Editor.sel_of(e: Editor, v: u64) -> Sel {
     Sel.one(Range.at(0))
 }
 
+/// Lead cursor offset, primary index, and selection count without cloning `Sel`.
+pub fn Editor.sel_info(e: Editor, v: u64, d: u64) -> (u64, u64, u64) {
+    let t = e.docs[d].text
+    for s in e.docs[d].sels { if s.0 == e.views[v].id { return (s.1.lead().cursor(t), s.1.primary, s.1.ranges.len()) } }
+    (0, 0, 1)
+}
+
 priv fn Editor.scrolled(e: Editor, v: u64, d: u64, a: Rect) -> Scrolled {
-    Scrolled { doc: e.docs[d].id, version: e.docs[d].version, cursor: e.sel_of(v).lead().cursor(e.docs[d].text), w: a.w, h: a.h, top: e.views[v].top, row: e.views[v].top_row, left: e.views[v].left }
+    let (cursor, _, _) = e.sel_info(v, d)
+    Scrolled { doc: e.docs[d].id, version: e.docs[d].version, cursor, w: a.w, h: a.h, top: e.views[v].top, row: e.views[v].top_row, left: e.views[v].left }
 }
 
 /// Put a view that was smaller for a while, as beside a terminal, back to where it was then, unless
@@ -314,9 +323,8 @@ priv fn Editor.regain(mut e: Editor, v: u64, d: u64, a: Rect) {
 pub fn Editor.scroll_to(mut e: Editor, v: u64, p: Scrolled) { e.views[v].top = p.top; e.views[v].top_row = p.row; e.views[v].left = p.left }
 
 /// Scroll a view as little as it takes to show its cursor; a far jump puts it in the middle.
-pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
+pub fn Editor.follow_cursor_in(mut e: Editor, v: u64, r: Rect) {
     if e.live_in(v).is_some() { return }
-    let r = e.rect_of(v)
     let a = e.text_area(v, r)
     if a.h == 0 { return }
     let w = e.wrap_in(v, a)
@@ -329,16 +337,17 @@ pub fn Editor.follow_cursor(mut e: Editor, v: u64) {
         let t = e.docs[d].text
         if top.line >= t.line_count() { top = Spot { line: t.line_count() - 1 } }
         top.row = std.num.min(top.row, wrap_line(t, top.line, w).len() - 1)
-        let cursor = e.sel_of(v).lead().cursor(t)
+        let (cursor, _, _) = e.sel_info(v, d)
         let at = spot_of(t, cursor, w)
         // At the very top the cursor may stay in the margin.
         let least = if top.line == 0 && top.row == 0 { 0 } else { off }
-        if at.above(top) || rows_between(t, top, at, w, a.h) < least {
-            let far = at.above(top) && rows_between(t, at, top, w, a.h) >= a.h
+        if at.above(top) {
+            let far = rows_between(t, at, top, w, a.h) >= a.h
             top = at.step(t, w, if far { a.h / 2 } else { off }, false)
         } else {
             let down = rows_between(t, top, at, w, a.h * 2)
-            if down + off >= a.h { top = at.step(t, w, if down >= a.h * 2 { a.h / 2 } else { a.h - 1 - off }, false) }
+            if down < least { top = at.step(t, w, off, false) }
+            else if down + off >= a.h { top = at.step(t, w, if down >= a.h * 2 { a.h / 2 } else { a.h - 1 - off }, false) }
         }
         let col = w.wide(t, t.line_start(at.line), cursor, 0) + w.within(t.line_start(at.line), cursor + 1)
         // Less than half the width, or each draw would scroll back what the last one did.

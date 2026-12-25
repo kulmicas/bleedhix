@@ -14,13 +14,13 @@ pub struct Theme { pub name: str = "", pub looks: Map<str, Look> }
 /// The look for a scope, or for the nearest one above it: `a.b.c`, then `a.b`, then `a`.
 pub fn Theme.look(t: Theme, scope: str) -> Look { t.find(scope) ?? Look {} }
 pub fn Theme.find(t: Theme, scope: str) -> Option<Look> {
-    let name = scope.clone()
+    let end = scope.len()
     loop {
-        if t.looks.lookup(name) is .Some(l) { return .Some(l) }
-        let dot = name.len()
-        while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+        if t.looks.lookup(scope[0..end]) is .Some(l) { return .Some(l) }
+        let dot = end
+        while dot > 0 && scope.byte(dot - 1) != '.' { dot -= 1 }
         if dot == 0 { return .None }
-        name = name[0..dot - 1].clone()
+        end = dot - 1
     }
 }
 

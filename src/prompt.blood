@@ -41,7 +41,7 @@ pub fn Editor.ask(mut e: Editor, ask: Ask, text: str) {
     let before = e.sel()
     let count = e.times()
     e.prompt = .Some(Prompt { ask, line: Text.from_str(text), at: text.len(), before, extend: e.mode == Mode.Select, count })
-    e.complete_prompt()
+    if ask != Ask.Pick { e.complete_prompt() }
 }
 
 /// Run a command by name, or one that starts with `:`.
@@ -75,22 +75,27 @@ pub fn Editor.remember(mut e: Editor, reg: u32, line: str) {
     let past = e.past_of(reg)
     past.retain { x => x != line }
     past.push(line.clone())
+    if past.len() > 200 { take_at(mut past, 0) }
     e.past.insert(reg, move past)
 }
 
-pub fn Prompt.text(p: Prompt) -> str { std.sys.decode_utf8_lossy(p.line.bytes.view_of().to_vec()) }
+pub fn Prompt.text(p: Prompt) -> str {
+    let slice = p.line.bytes.view_of()
+    std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
+}
 
 /// One key while a prompt is open.
 pub fn Editor.prompt_key(mut e: Editor, key: Key) needs { Ts } {
     if e.picker_key(key) { return }
     let .Some(p) = std.mem.take(mut e.prompt) else { return }
-    let edited = true
+    let edited = false
     let c = key.code
     let ctrl = key.mods == CTRL
     let alt = key.mods == ALT
     if c == KEY_ESC || ctrl && c == 'c' {
+        let was_pick = p.ask == Ask.Pick
         if std.mem.take(mut e.picker) is .Some(k) { e.close_picker(k) }
-        e.set_sel(p.before)
+        if !was_pick { e.set_sel(p.before) }
         e.finish_command()
         return
     }
@@ -104,35 +109,38 @@ pub fn Editor.prompt_key(mut e: Editor, key: Key) needs { Ts } {
     if ctrl && (c == 'p' || c == 'n') || c == KEY_UP || c == KEY_DOWN {
         let past = e.past_of(p.ask.reg())
         let n = past.len()
-        let i = p.past ?? n
-        if ctrl && c == 'p' || c == KEY_UP { if i > 0 { i -= 1 } } else if i < n { i += 1 }
-        p.past = .Some(i)
-        p.line = Text.from_str(if i < n { past[i] } else { "" })
-        p.at = p.line.len()
+        let up = ctrl && c == 'p' || c == KEY_UP
+        if up || p.past.is_some() {
+            let i = p.past ?? n
+            if up { if i > 0 { i -= 1 } } else if i < n { i += 1 }
+            p.past = if i < n { .Some(i) } else { .None }
+            p.line = Text.from_str(if i < n { past[i] } else { "" })
+            p.at = p.line.len()
+            edited = true
+        }
     } else if ctrl && c == 'r' {
         e.prompt = .Some(move p)
         e.wait = Wait.InsertRegister
         return
-    } else if key.mods == 0 && c < KEY_ESC { p.put(std.text.from_scalar(c)) } else {
-        let t = p.line.clone()
+    } else if key.mods == 0 && c < KEY_ESC { p.put(std.text.from_scalar(c)); edited = true } else {
         let at = p.at
-        if ctrl && c == 'a' || c == KEY_HOME { p.at = 0; edited = false }
-        else if ctrl && c == 'e' || c == KEY_END { p.at = t.len(); edited = false }
-        else if alt && c == 'b' || ctrl && c == KEY_LEFT { p.at = word_back(t, at, 1); edited = false }
-        else if alt && c == 'f' || ctrl && c == KEY_RIGHT { p.at = word_ahead(t, at, 1); edited = false }
-        else if ctrl && c == 'b' || c == KEY_LEFT { p.at = t.prev(at); edited = false }
-        else if ctrl && c == 'f' || c == KEY_RIGHT { p.at = t.next(at); edited = false }
-        else if ctrl && c == 'w' || alt && c == KEY_BACKSPACE { p.cut(word_back(t, at, 1), at) }
-        else if alt && (c == 'd' || c == KEY_DEL) { p.cut(at, word_ahead(t, at, 1)) }
-        else if ctrl && c == 'u' { p.cut(0, at) }
-        else if ctrl && c == 'k' { p.cut(at, t.len()) }
+        let len = p.line.len()
+        if ctrl && c == 'a' || c == KEY_HOME { p.at = 0 }
+        else if ctrl && c == 'e' || c == KEY_END { p.at = len }
+        else if alt && c == 'b' || ctrl && c == KEY_LEFT { p.at = word_back(p.line, at, 1) }
+        else if alt && c == 'f' || ctrl && c == KEY_RIGHT { p.at = word_ahead(p.line, at, 1) }
+        else if ctrl && c == 'b' || c == KEY_LEFT { p.at = p.line.prev(at) }
+        else if ctrl && c == 'f' || c == KEY_RIGHT { p.at = p.line.next(at) }
+        else if ctrl && c == 'w' || alt && c == KEY_BACKSPACE { let to = word_back(p.line, at, 1); if to < at { p.cut(to, at); edited = true } }
+        else if alt && (c == 'd' || c == KEY_DEL) { let to = word_ahead(p.line, at, 1); if at < to { p.cut(at, to); edited = true } }
+        else if ctrl && c == 'u' { if at > 0 { p.cut(0, at); edited = true } }
+        else if ctrl && c == 'k' { if at < len { p.cut(at, len); edited = true } }
         else if ctrl && c == 'h' || c == KEY_BACKSPACE {
             // Deleting past the start leaves the prompt.
-            if t.len() == 0 && p.ask != Ask.Pick { e.set_sel(p.before); e.finish_command(); return }
-            if at > 0 { p.cut(t.prev(at), at) }
+            if len == 0 && p.ask != Ask.Pick { e.set_sel(p.before); e.finish_command(); return }
+            if at > 0 { let prev = p.line.prev(at); p.cut(prev, at); edited = true }
         }
-        else if ctrl && c == 'd' || c == KEY_DEL { p.cut(at, t.next(at)) }
-        else { edited = false }
+        else if ctrl && c == 'd' || c == KEY_DEL { if at < len { let next = p.line.next(at); p.cut(at, next); edited = true } }
     }
     e.prompt = .Some(move p)
     if edited { e.prompt_changed() }
@@ -162,17 +170,18 @@ pub fn Editor.prompt_changed(mut e: Editor) {
     let text = p.text()
     e.status = ""
     e.failed = false
-    e.set_sel(p.before)
+    if p.ask != Ask.Pick { e.set_sel(p.before) }
     let far = false
     match p.ask {
         .Search { back } => { let _ = e.search(text, back, p.extend, p.count) }
         .Select | .Split | .Keep | .Remove => if !text.is_empty() { let _ = e.pick_by_regex(p.ask, text, p.before) }
-        .Pick => if std.mem.take(mut e.picker) is .Some(k) { let q = k.clone(); if q.feed is .Symbols { q.query = text.clone(); far = true } else { q.search_for(text); q.step() }; e.picker = .Some(move q) }
+        .Pick => if std.mem.take(mut e.picker) is .Some(q) { if q.feed is .Symbols { q.query = text.clone(); far = true } else { q.search_for(text); q.step() }; e.picker = .Some(move q) }
         _ => {}
     }
     p.pick = .None
+    let is_pick = p.ask == Ask.Pick
     e.prompt = .Some(move p)
-    e.complete_prompt()
+    if !is_pick { e.complete_prompt() }
     // These come from language servers.
     if far { e.ask_symbols(text) }
 }

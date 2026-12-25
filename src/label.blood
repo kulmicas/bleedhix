@@ -9,10 +9,12 @@ const LETTERS: u64 = 26
 fn goto_word(mut e: Editor) {
     let t = e.text()
     let v = e.views[e.focus]
+    let r = e.rect_of(e.focus)
+    let a = e.text_area(e.focus, r)
     let from = t.line_start(v.top)
-    let end = t.line_start(std.num.min(v.top + e.rect_of(e.focus).h, t.line_count()))
+    let end = t.line_start(std.num.min(v.top + a.h, t.line_count()))
     let at = e.sel().lead().cursor(t)
-    let (shut, _) = e.folds_in(e.focus, e.here(), e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus))).width)
+    let (shut, _) = e.folds_in(e.focus, e.here(), std.num.max(a.w, 2) - 1)
     let folds = shut.filter { f => f.to > from && f.from < end }
     let ahead: Vec<Range> = []
     let behind: Vec<Range> = []
@@ -98,7 +100,7 @@ fn reflow(text: str, width: u64, nl: str) -> str {
     let fresh = true
     for l in text.lines() {
         let n: u64 = 0
-        while n < l.len() && " \t-+*>#/;%".contains(l[n..l.floor_char_boundary(n + 1)]) && l.byte(n) < 128 { n += 1 }
+        while n < l.len() && l.byte(n) < 128 && " \t-+*>#/;%".contains(l[n..n + 1]) { n += 1 }
         let start = l[0..n].clone()
         let body = l[n..l.len()].trim().clone()
         if body.is_empty() { fill(mut out, mut words, first, next, width); out.push(l.trim_end().clone()); fresh = true; continue }
@@ -111,11 +113,14 @@ fn reflow(text: str, width: u64, nl: str) -> str {
 }
 fn fill(mut out: Vec<str>, mut words: Vec<str>, first: str, next: str, width: u64) {
     let line = first.clone()
+    let line_w = cells(line)
     let used = false
     for w in words {
-        if used && cells(line) + 1 + cells(w) > width { out.push(line); line = next.clone(); used = false }
-        if used { line.push(" ") }
+        let ww = cells(w)
+        if used && line_w + 1 + ww > width { out.push(line); line = next.clone(); line_w = cells(line); used = false }
+        if used { line.push(" "); line_w += 1 }
         line.push(w)
+        line_w += ww
         used = true
     }
     if used { out.push(line) }

@@ -16,8 +16,9 @@ pub fn dresses(t: Text, from: u64, to: u64) -> Vec<Dress> {
     let out: Vec<Dress> = []
     let open = false
     for line in 0..std.num.min(to, t.line_count()) {
-        let s = t.bytes.view_range(t.line_start(line), t.line_end(line))
         let fence = is_fence(t, line)
+        if line < from { if fence { open = !open }; continue }
+        let s = t.bytes.view_range(t.line_start(line), t.line_end(line))
         let d: Dress = if fence { if open { .BoxEnd } else { .BoxTop } }
             else if open { .Box }
             else if s.len() < 2 { .Plain }
@@ -28,7 +29,7 @@ pub fn dresses(t: Text, from: u64, to: u64) -> Vec<Dress> {
             else if line < 12 && s[0] == ' ' && s[s.len() - 1] >= 0x80 { .Logo }
             else { .Plain }
         if fence { open = !open }
-        if line >= from { out.push(d) }
+        out.push(d)
     }
     out
 }
@@ -80,8 +81,9 @@ pub fn part_look() -> terminal.Style { strong(terminal.hex_color(BONE), terminal
 
 /// What goes behind a line of the guide: a band, or a box with its name.
 pub fn draw_dress(mut g: terminal.Grid, s: Skin, d: Dress, a: Rect, y: u64, card: terminal.Color) {
-    let x = a.x - std.num.min(a.x, 2)
-    let row = terminal.rect(x, a.y + y, std.num.min(GUIDE_WIDTH + 4, a.w + 2), 1)
+    let left_pad = std.num.min(a.x, 2)
+    let x = a.x - left_pad
+    let row = terminal.rect(x, a.y + y, std.num.min(GUIDE_WIDTH + left_pad + 2, a.w + left_pad), 1)
     match d {
         .Part => terminal.clear_rect(mut g, row, part_look())
         .BoxTop => { terminal.clear_rect(mut g, row, strong(s.text.fg, card)); let _ = put(mut g, a.x, a.y + y, BOX_NAME.len(), BOX_NAME, strong(terminal.hex_color(BLOOD_RED), card)) }
