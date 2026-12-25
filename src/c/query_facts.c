@@ -275,10 +275,11 @@ static const char facts[] =
 
 // The facts about the query with this key, or NULL.
 const uint8_t *bx_query_known(uint64_t key, uint32_t *size) {
-  for (size_t i = 0; i < sizeof queries / sizeof *queries; i++) {
-    if (queries[i].key != key) continue;
-    *size = queries[i].size;
-    return (const uint8_t *)facts + queries[i].at;
+  size_t lo = 0, hi = sizeof queries / sizeof *queries;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (queries[mid].key == key) { *size = queries[mid].size; return (const uint8_t *)facts + queries[mid].at; }
+    if (queries[mid].key < key) lo = mid + 1; else hi = mid;
   }
   return NULL;
 }
