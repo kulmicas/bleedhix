@@ -53,6 +53,7 @@ pub struct Picture { pub fold: Fold, pub id: u32 }
 /// The pictures of one document, and what they were made for.
 pub struct Sheet {
     pub doc: u64
+    pub base_id: u32 = 0
     pub shelf: tex.Shelf
     pub version: u64
     pub ink: (u32, u32)
@@ -67,9 +68,10 @@ pub struct Sheet {
     pub near: Option<Fold> = .None
     /// The file its mistakes were told for.
     pub path: str = ""
-    /// What is wrong with each source seen, and how many macros that was with.
+    /// What is wrong with each source seen, and a hash of the page's macro-defining lines.
     pub slips: Map<str, Vec<Slip>>
     pub macros: u64 = 0
+    pub macro_hash: u64 = 0
 }
 /// Something wrong with a formula, from `from` to `to` in its source.
 pub struct Slip { pub from: u64, pub to: u64, pub text: str }
@@ -126,7 +128,7 @@ priv fn Maths.load_font(mut m: Maths) needs { std.sys.Fs } {
     for path in tex.FONT_PATHS {
         if !is_there(path) { continue }
         let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => continue }
-        let f = tex.Font.open(move bytes) catch { _ => continue }
+        let f = tex.Font.open(move bytes) catch { _e => continue }
         f.set_weight(WEIGHT)
         m.font.push(move f)
         return
@@ -168,10 +170,55 @@ pub fn Editor.prepare_math(mut e: Editor) needs { std.sys.Fs } {
         }
         return
     }
+    let any_math = false
+    for v in 0..e.views.len() { if e.doc_at(e.views[v].doc) is .Some(d) { if e.docs[d].may_fold() { any_math = true; break } } }
+    if !any_math { return }
     let text = (e.syntaxes.theme.look("ui.text")).over((e.syntaxes.theme.look("ui.background")).over(terminal.default_style()))
     let faint = (e.syntaxes.theme.look("comment")).over(text)
     let ink = (packed(text.fg, 0xBFBDB6), packed(faint.fg, 0x808080))
     for v in 0..e.views.len() { if e.doc_at(e.views[v].doc) is .Some(d) { e.fold_math(d, ink, size) } }
+}
+
+@overflow(wrap)
+priv fn hash_macro_lines(text: [u8]) -> u64 {
+    let h: u64 = 14695981039346656037
+    let p: u64 = 0
+    let n = text.len()
+    while p < n {
+        let nl = std.bytes.find_byte(text, p, n, '\n')
+        let bs = std.bytes.find_byte(text, p, nl, '\\')
+        if bs < nl {
+            // Only lines containing a backslash can define TeX macros.
+            let line = text[p..nl]
+            let is_def = false
+            let q = bs
+            while q < nl {
+                if text[q] == '\\' && q + 3 <= nl {
+                    let b = text[q + 1]
+                    if b == 'n' || b == 'r' || b == 'p' || b == 'd' || b == 'g' || b == 'l' || b == 'D' { is_def = true; break }
+                }
+                q += 1
+            }
+            if is_def {
+                for b in line { h = (h ^ b.to_u64()) * 1099511628211 }
+                h = (h ^ 0xff) * 1099511628211
+            }
+        }
+        p = if nl < n { nl + 1 } else { n }
+    }
+    h
+}
+
+priv fn Maths.alloc_id(mut m: Maths) -> u32 {
+    for _ in 0..16 {
+        let base = m.next
+        m.next = (m.next + SHEET_IDS) % tex.MAX_ID
+        if m.next == 0 { m.next = 1 }
+        let used = false
+        for s in m.sheets { if s.base_id == base { used = true; break } }
+        if !used { return base }
+    }
+    m.next
 }
 
 priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell) needs { std.sys.Fs } {
@@ -197,8 +244,8 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
             if !e.maths.told { e.maths.told = true; e.fail("math: no font for math was found") }
             return
         }
-        e.maths.sheets.push(Sheet { doc: id, shelf: tex.Shelf.new(e.maths.next), version, ink, cell, room, held: (0, 0), slips: Map.new() })
-        e.maths.next = (e.maths.next + SHEET_IDS) % tex.MAX_ID
+        let base = e.maths.alloc_id()
+        e.maths.sheets.push(Sheet { doc: id, base_id: base, shelf: tex.Shelf.new(base), version, ink, cell, room, held: (0, 0), slips: Map.new() })
     }
     if e.maths.sheets[k].typed != typed {
         e.maths.sheets[k].typed = typed
@@ -213,10 +260,15 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     e.maths.sheets[k].cell = cell
     e.maths.sheets[k].room = room
     let text = e.docs[d].text.bytes.view_of()
+    let mhash = hash_macro_lines(text)
+    let macros_changed = mhash != e.maths.sheets[k].macro_hash
     let macros = tex.Macros.read_page(text)
-    if macros.len() > 0 || e.maths.sheets[k].macros > 0 || e.maths.sheets[k].slips.len() > MOST_SLIPS { e.maths.sheets[k].slips = Map.new() }
-    e.maths.sheets[k].macros = macros.len()
-    e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
+    if macros_changed || macros.len() != e.maths.sheets[k].macros || e.maths.sheets[k].slips.len() > MOST_SLIPS {
+        e.maths.sheets[k].slips = Map.new()
+        e.maths.sheets[k].macro_hash = mhash
+        e.maths.sheets[k].macros = macros.len()
+        e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
+    }
     let folds: Vec<Fold> = []
     let wrong: Vec<Diag> = []
     let at: u64 = 0
@@ -301,7 +353,8 @@ priv fn Editor.worked_on(mut e: Editor, d: u64, k: u64) -> Option<u64> {
 
 /// What is wrong with a formula. Half a formula is wrong too, once nobody is typing it.
 priv fn Sheet.slips_of(mut s: Sheet, macros: tex.Macros, source: [u8], display: bool) -> Vec<Slip> {
-    let key = "${if display { "2" } else { "1" }}${std.sys.decode_utf8_lossy(source.to_vec())}"
+    let body = std.text.from_utf8_slice(source) catch { Malformed { .. } => std.sys.decode_utf8_lossy(source.to_vec()) }
+    let key = "${if display { "2" } else { "1" }}$body"
     if s.slips.lookup(key) is .Some(v) { return v }
     let out: Vec<Slip> = []
     for n in tex.parse_with(macros, source.to_vec(), display).notes {

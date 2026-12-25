@@ -71,9 +71,11 @@ pub fn Langs.read(mut l: Langs, doc: toml.Value) {
             l.all[at].servers = move names
         }
         if x.get_table("formatter") is .Some(f) {
-            let cmd: Vec<str> = [f.get_str("command") ?? ""]
-            for a in words_in(f, "args") ?? [] { cmd.push(a.clone()) }
-            l.all[at].formatter = move cmd
+            if f.get_str("command") is .Some(c) && !c.is_empty() {
+                let cmd: Vec<str> = [c]
+                for a in words_in(f, "args") ?? [] { cmd.push(a.clone()) }
+                l.all[at].formatter = move cmd
+            }
         }
         if x.get_bool("auto-format") is .Some(b) { l.all[at].auto_format = b }
         if x.get_table("indent") is .Some(i) {
@@ -110,9 +112,17 @@ pub fn Langs.of_file(l: Langs, path: str, first: str) -> str {
         for x in l.all { if x.files.contains(ext) { return x.name.clone() } }
     }
     if first.starts_with("#!") {
-        for w in first[2..first.len()].clone().split(" ") {
-            let prog = std.path.file_name(w) ?? w.clone()
-            for x in l.all { if x.shebangs.contains(prog) { return x.name.clone() } }
+        let body = first[2..first.len()].trim()
+        let p: u64 = 0
+        while p < body.len() {
+            while p < body.len() && (body.byte(p) == ' ' || body.byte(p) == '\t') { p += 1 }
+            let start = p
+            while p < body.len() && body.byte(p) != ' ' && body.byte(p) != '\t' { p += 1 }
+            if p > start {
+                let w = body[start..p]
+                let prog = std.path.file_name(w) ?? w.clone()
+                for x in l.all { if x.shebangs.contains(prog) { return x.name.clone() } }
+            }
         }
     }
     ""
@@ -130,6 +140,7 @@ pub fn Editor.set_language(mut e: Editor, d: u64, name: str) {
     e.dead_trees.append_copy(e.docs[d].syntax.trees())
     e.docs[d].syntax = Syntax {}
     e.docs[d].formatter = []
+    e.docs[d].auto_format = false
     e.docs[d].tab_width = 4
     let i = e.langs.find(name) ?? { return }
     e.docs[d].lang = e.langs.all[i].name.clone()

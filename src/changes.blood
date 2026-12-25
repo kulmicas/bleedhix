@@ -11,7 +11,9 @@ const MOST_STEPS: u64 = 1000
 /// Larger files are compared only once typing pauses.
 const QUICK: u64 = 1_000_000
 
-pub fn changes_between(old: Text, new: Text) -> Vec<Change> {
+pub fn changes_between(old: Text, new: Text) -> Vec<Change> { changes_with_hashes(old, [], new) }
+
+priv fn changes_with_hashes(old: Text, old_hashes: [u64], new: Text) -> Vec<Change> {
     let n = old.line_count()
     let m = new.line_count()
     let head: u64 = 0
@@ -19,12 +21,13 @@ pub fn changes_between(old: Text, new: Text) -> Vec<Change> {
     let tail: u64 = 0
     while tail < n - head && tail < m - head && line_eq(old, n - 1 - tail, new, m - 1 - tail) { tail += 1 }
     let out: Vec<Change> = []
-    let a: Vec<u64> = []
-    let b: Vec<u64> = []
-    for i in head..n - tail { a.push(line_hash(old, i)) }
+    let a: Vec<u64> = Vec.with_capacity(n - head - tail)
+    let b: Vec<u64> = Vec.with_capacity(m - head - tail)
+    if old_hashes.len() == n { for i in head..n - tail { a.push(old_hashes[i]) } }
+    else { for i in head..n - tail { a.push(line_hash(old, i)) } }
     for i in head..m - tail { b.push(line_hash(new, i)) }
     if a.is_empty() && b.is_empty() { return out }
-    let kept = shared(a, b) ?? { return [Change { from: head, to: m - tail, old_from: head, old_to: n - tail }] }
+    let kept = shared(old, new, head, a, b) ?? { return [Change { from: head, to: m - tail, old_from: head, old_to: n - tail }] }
     let i: u64 = 0
     let j: u64 = 0
     kept.push((a.len(), b.len()))
@@ -44,40 +47,43 @@ fn line_hash(t: Text, i: u64) -> u64 {
 }
 
 /// The lines two texts share, by Myers' algorithm, or nothing when they differ too much.
-fn shared(a: Vec<u64>, b: Vec<u64>) -> Option<Vec<(u64, u64)>> {
+/// Stores all trace rows in one flat buffer (1 alloc instead of up to 1001).
+fn shared(old: Text, new: Text, head: u64, a: Vec<u64>, b: Vec<u64>) -> Option<Vec<(u64, u64)>> {
     let n = a.len().to_i64()
     let m = b.len().to_i64()
     let most = std.num.min(a.len() + b.len(), MOST_STEPS).to_i64()
     let mid = most + 1
     let far: Vec<i64> = Vec.filled((2 * mid + 1).to_u64(), 0)
-    let trail: Vec<Vec<i64>> = []
+    // Round `d` stores `2*d + 3` entries at offset `d * (d + 2)`.
+    let trail: Vec<i64> = []
     let d: i64 = 0
     while d <= most {
-        // Only the part this round reads is kept.
-        trail.push(far.slice((mid - d - 1).to_u64(), (mid + d + 2).to_u64()))
+        let from = (mid - d - 1).to_u64()
+        let to = (mid + d + 2).to_u64()
+        for idx in from..to { trail.push(far[idx]) }
         let k = 0 - d
         while k <= d {
             let x = if k == 0 - d || k != d && far[(mid + k - 1).to_u64()] < far[(mid + k + 1).to_u64()] { far[(mid + k + 1).to_u64()] } else { far[(mid + k - 1).to_u64()] + 1 }
-            while x < n && x - k < m && a[x.to_u64()] == b[(x - k).to_u64()] { x += 1 }
+            while x < n && x - k < m && a[x.to_u64()] == b[(x - k).to_u64()] && line_eq(old, head + x.to_u64(), new, head + (x - k).to_u64()) { x += 1 }
             far[(mid + k).to_u64()] = x
-            if x >= n && x - k >= m { return .Some(walk_back(trail, n, m)) }
+            if x >= n && x - k >= m { return .Some(walk_back(trail, d, n, m)) }
             k += 2
         }
         d += 1
     }
     .None
 }
-fn walk_back(trail: Vec<Vec<i64>>, n: i64, m: i64) -> Vec<(u64, u64)> {
+fn walk_back(trail: Vec<i64>, last_d: i64, n: i64, m: i64) -> Vec<(u64, u64)> {
     let out: Vec<(u64, u64)> = []
     let x = n
     let y = m
-    let d = trail.len().to_i64() - 1
+    let d = last_d
     while d >= 0 {
-        let far = trail[d.to_u64()]
+        let base = (d * (d + 2)).to_u64()
         let mid = d + 1
         let k = x - y
-        let from = if k == 0 - d || k != d && far[(mid + k - 1).to_u64()] < far[(mid + k + 1).to_u64()] { k + 1 } else { k - 1 }
-        let px = if d == 0 { 0 } else { far[(mid + from).to_u64()] }
+        let from = if k == 0 - d || k != d && trail[base + (mid + k - 1).to_u64()] < trail[base + (mid + k + 1).to_u64()] { k + 1 } else { k - 1 }
+        let px = if d == 0 { 0 } else { trail[base + (mid + from).to_u64()] }
         let py = if d == 0 { 0 } else { px - from }
         while x > px && y > py && (d == 0 || x > (if from < k { px + 1 } else { px }) ) { x -= 1; y -= 1; out.push((x.to_u64(), y.to_u64())) }
         x = px
@@ -93,7 +99,7 @@ pub fn Editor.find_changes(mut e: Editor, d: u64) {
     if !e.docs[d].tracked || e.docs[d].compared == e.docs[d].version + 1 { return }
     if e.docs[d].text.len() > QUICK && e.docs[d].compared > 0 && e.now_ns < e.pressed_ns + 200_000_000 { return }
     e.docs[d].compared = e.docs[d].version + 1
-    let found = changes_between(e.docs[d].base, e.docs[d].text)
+    let found = changes_with_hashes(e.docs[d].base, e.docs[d].base_hashes, e.docs[d].text)
     e.docs[d].changes = move found
 }
 
@@ -117,9 +123,14 @@ pub fn Io.read_bases(mut io: Io, mut e: Editor) -> bool needs { Sys } {
             e.docs[d].compared = 0
             if e.docs[d].tracked {
                 let got = io.bases[i].child.got.view_of()
-                let from: u64 = if e.docs[d].bom && got.len() >= 3 { 3 } else { 0 }
-                e.docs[d].base = Text.from_bytes(got[from..got.len()].to_vec())
-            }
+                let has_bom = got.len() >= 3 && got[0] == 0xef && got[1] == 0xbb && got[2] == 0xbf
+                let from: u64 = if has_bom { 3 } else { 0 }
+                let base = Text.from_bytes(got[from..got.len()].to_vec())
+                let hashes: Vec<u64> = Vec.with_capacity(base.line_count())
+                for l in 0..base.line_count() { hashes.push(line_hash(base, l)) }
+                e.docs[d].base = move base
+                e.docs[d].base_hashes = move hashes
+            } else { e.docs[d].base_hashes = [] }
         }
         take_at(mut io.bases, i)
         heard = true
@@ -184,12 +195,13 @@ fn ex_diffget(mut e: Editor, a: Args) {
     let d = e.here()
     e.find_changes(d)
     let edits: Vec<Edit> = []
+    let sel = e.sel()
     {
         let t = e.text()
         let b = e.docs[d].base
         for c in e.docs[d].changes {
             let hit = false
-            for r in e.sel().ranges { hit = hit || t.line_of(r.from()) < std.num.max(c.to, c.from + 1) && t.line_of(std.num.max(r.to(), r.from() + 1) - 1) >= c.from }
+            for r in sel.ranges { hit = hit || t.line_of(r.from()) < std.num.max(c.to, c.from + 1) && t.line_of(std.num.max(r.to(), r.from() + 1) - 1) >= c.from }
             if hit { edits.push(Edit { from: t.line_start(c.from), to: t.line_start(c.to), text: b.bytes.view_range(b.line_start(c.old_from), b.line_start(c.old_to)).to_vec() }) }
         }
     }

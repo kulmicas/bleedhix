@@ -163,10 +163,27 @@ pub fn math_at(text: [u8], at: u64) -> Option<tex.Found> {
 }
 /// Whether dollars mean math in the text at hand.
 pub fn Editor.has_math(e: Editor) -> bool { e.opts.math && e.docs[e.here()].may_fold() }
-/// The formula around `from..to`.
+/// The formula around `from..to`. Uses cached `doc.folds` (O(log F)) when fresh before scanning from 0.
 pub fn Editor.formula_around(e: Editor, from: u64, to: u64) -> Option<tex.Found> {
     if !e.has_math() { return .None }
-    if e.held(e.here()) is .Some(x) { if x.at <= from && from < x.end && to <= x.end { return .Some(x) } }
+    let d = e.here()
+    if e.held(d) is .Some(x) { if x.at <= from && from < x.end && to <= x.end { return .Some(x) } }
+    let folds = e.docs[d].folds
+    if !folds.is_empty() {
+        let id = e.docs[d].id
+        let fresh = false
+        for s in e.maths.sheets { if s.doc == id && s.version == e.docs[d].version { fresh = true; break } }
+        if fresh {
+            let lo: u64 = 0
+            let hi = folds.len()
+            while lo < hi { let mid = (lo + hi) / 2; if folds[mid].to <= from { lo = mid + 1 } else { hi = mid } }
+            if lo < folds.len() && folds[lo].from <= from && to <= folds[lo].to {
+                let f = folds[lo]
+                return .Some(tex.Found { at: f.from, end: f.to, from: f.from + f.marks, to: f.to - f.marks, display: f.marks == 2 })
+            }
+            return .None
+        }
+    }
     let x = math_at(e.text().bytes.view_of(), from) ?? { return .None }
     if to <= x.end { .Some(x) } else { .None }
 }
@@ -255,6 +272,7 @@ pub fn Editor.select_same(mut e: Editor) -> bool {
             }
         }
     }
+    if out.is_empty() { return false }
     e.set_sel(Sel.of(move out, primary))
     true
 }
@@ -269,8 +287,8 @@ pub fn Editor.math_objects(e: Editor, at: u64, name: str, inner: bool) -> Vec<Bi
         while tex.find_math(text, i) is .Some(x) {
             i = x.end
             let (a, b) = if inner { (x.from, x.to) } else { (x.at, x.end) }
-            while a < b && (is_blank(text[a]) || text[a] == '\n') { a += 1 }
-            while a < b && (is_blank(text[b - 1]) || text[b - 1] == '\n') { b -= 1 }
+            while a < b && (is_blank(text[a]) || text[a] == '\n' || text[a] == '\r') { a += 1 }
+            while a < b && (is_blank(text[b - 1]) || text[b - 1] == '\n' || text[b - 1] == '\r') { b -= 1 }
             out.push(Bit { from: a.to_u32(), to: b.to_u32() })
         }
         return out
@@ -364,11 +382,13 @@ pub fn Editor.math_choices(e: Editor, word: str) -> Vec<Choice> {
         made = n is "newcommand" | "renewcommand" | "providecommand" | "def" | "gdef" | "let" | "DeclareMathOperator"
         if i != at { let _ = used.insert(n) }
     }
-    let common = COMMON.split(" ")
+    let common_rank: Map<str, u64> = Map.new()
+    let cwords = COMMON.split(" ")
+    for k in 0..cwords.len() { common_rank.insert(cwords[k].clone(), k) }
+    let fallback = cwords.len()
     let out: Vec<Choice> = []
     for n in names {
-        let place = common.len()
-        for k in 0..common.len() { if common[k] == n { place = k; break } }
+        let place = common_rank.lookup(n) ?? fallback
         let rank = (if used.contains(n) { 1000 } else { 2000 }) + place
         out.push(Choice { label: "\\$n", kind: if tex.symbol(n) is .Some(x) { std.text.from_scalar(x.0) } else { "" }, filter: n.clone(), order: "$rank$n", text: n.clone(), before: word.len() })
     }

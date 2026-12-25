@@ -120,7 +120,7 @@ test "down and up get through formulas, and the cursor stays on screen" {
                     loop {
                         let was = e.sel().lead().cursor(e.text())
                         if down { move_visual_line_down(mut e) } else { move_visual_line_up(mut e) }
-                        e.follow_cursor(e.focus)
+                        let r = e.rect_of(e.focus); e.follow_cursor_in(e.focus, r)
                         let now = e.sel().lead().cursor(e.text())
                         assert if down { now >= was } else { now <= was }
                         if now == was { break }
@@ -137,7 +137,7 @@ test "down and up get through formulas, and the cursor stays on screen" {
                 }
                 // The wheel gets to the end and back too.
                 for down in [true, false] {
-                    for _ in 0..200 { scroll(mut e, 3, down); e.follow_cursor(e.focus) }
+                    for _ in 0..200 { scroll(mut e, 3, down); let r = e.rect_of(e.focus); e.follow_cursor_in(e.focus, r) }
                     assert if down { e.views[e.focus].top + 12 > last } else { e.views[e.focus].top == 0 && e.views[e.focus].top_row == 0 }
                 }
             }

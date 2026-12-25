@@ -27,7 +27,12 @@ pub fn Lsp.is_gone(s: Lsp) -> bool { s.life is .Gone }
 pub fn Lsp.utf16(s: Lsp) -> bool { if s.life is .Ready(t) { t.utf16 } else { true } }
 /// What it says about something it may offer, such as `hoverProvider`, or null.
 pub fn Lsp.offers(s: Lsp, what: str) -> std.json.Value { if s.life is .Ready(t) { dig(t.caps, what) } else { std.json.Value.Null } }
-pub fn Lsp.can(s: Lsp, what: str) -> bool { let c = s.offers(what); !c.is_null() && c.as_bool() != .Some(false) }
+pub fn Lsp.can(s: Lsp, what: str) -> bool {
+    if s.life is .Ready(t) {
+        if dig_view(t.caps, what) is .Some(c) { return !c.is_null() && c.as_bool() != .Some(false) }
+    }
+    false
+}
 
 /// What a server answered, with all it takes to read that later.
 pub struct Answer { pub server: u64, pub utf16: bool, pub value: std.json.Value }
@@ -77,10 +82,18 @@ pub fn at_place(t: Text, line: u64, col: u64, utf16: bool) -> u64 {
     if line >= t.line_count() { return t.len() }
     let from = t.line_start(line)
     let end = t.line_end(line)
-    if !utf16 { return std.num.min(from + col, end) }
+    if !utf16 {
+        let p = std.num.min(from + col, end)
+        while p > from && p < t.len() && (t.byte(p) & 0xc0) == 0x80 { p -= 1 }
+        return p
+    }
     let p = from
     let unit: u64 = 0
     while p < end && unit < col {
+        let q = t.plain(p, std.num.min(end, p + col - unit))
+        unit += q - p
+        p = q
+        if p >= end || unit >= col { break }
         unit += if t.byte(p) >= 0xf0 { 2 } else { 1 }
         p += 1
         while p < end && t.byte(p) & 0xc0 == 0x80 { p += 1 }
@@ -92,16 +105,25 @@ pub fn told(t: Text, x: Edit) -> Told { Told { from: place_of(t, x.from), to: pl
 // JSON, by hand going out and by path coming in.
 
 pub fn quote(s: str) -> str { (std.json.Value.Str { value: s.clone() }).encode() }
-/// The value at a path such as `params.token`, or null.
-pub fn dig(v: std.json.Value, path: str) -> std.json.Value { dig_from(v, path.split("."), 0) }
-/// Only what is found is copied.
-priv fn dig_from(v: std.json.Value, keys: Vec<str>, i: u64) -> std.json.Value {
-    if i == keys.len() { return v.clone() }
-    if v.get_view(keys[i]) is .Some(x) { dig_from(x, keys, i + 1) } else { std.json.Value.Null }
+/// Zero-clone traversal of a dot-separated path into a JSON value.
+priv fn dig_view(v: view std.json.Value, path: str) -> Option<view std.json.Value> from { v } {
+    let cur = v
+    let at: u64 = 0
+    let n = path.len()
+    loop {
+        let dot = at
+        while dot < n && path.byte(dot) != '.' { dot += 1 }
+        let next = cur.get_view(path[at..dot]) ?? { return .None }
+        if dot == n { return .Some(next) }
+        cur = next
+        at = dot + 1
+    }
 }
-pub fn str_at(v: std.json.Value, path: str) -> str { (dig(v, path)).as_str() ?? "" }
-pub fn num_at(v: std.json.Value, path: str) -> u64 { (dig(v, path)).as_u64() ?? 0 }
-pub fn has(v: std.json.Value, path: str) -> bool { !(dig(v, path)).is_null() }
+/// The value at a path such as `params.token`, or null.
+pub fn dig(v: std.json.Value, path: str) -> std.json.Value { if dig_view(v, path) is .Some(x) { x.to_owned() } else { std.json.Value.Null } }
+pub fn str_at(v: std.json.Value, path: str) -> str { if dig_view(v, path) is .Some(x) { x.as_str() ?? "" } else { "" } }
+pub fn num_at(v: std.json.Value, path: str) -> u64 { if dig_view(v, path) is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+pub fn has(v: std.json.Value, path: str) -> bool { if dig_view(v, path) is .Some(x) { !x.is_null() } else { false } }
 pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
     for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.to_owned()) } }
@@ -109,21 +131,23 @@ pub fn items_of(v: std.json.Value) -> Vec<std.json.Value> {
 }
 
 pub fn uri_of(path: str) -> str {
-    let out = "file://"
-    for b in std.bytes.of_str(path) {
-        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || "/-_.~".contains(std.text.from_scalar(b.to_u32())) { out.push(std.text.from_scalar(b.to_u32())) }
-        else { out.push("%${to_hex(b.to_u64(), 2)}") }
+    let out = std.bytes.Bytes.with_capacity(path.len() + 16)
+    out.push_str("file://")
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '/' || b == '-' || b == '_' || b == '.' || b == '~' { out.push_byte(b) }
+        else { out.push_byte('%'); out.push_str(to_hex(b.to_u64(), 2)) }
     }
-    out
+    out.to_str() catch { Malformed { .. } => std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move out)) }
 }
 pub fn path_of(uri: str) -> str {
-    let s = if uri.starts_with("file://") { uri[7..uri.len()].clone() } else { return "" }
-    let out: Vec<u8> = []
-    let i: u64 = 0
-    while i < s.len() {
-        if s.byte(i) == '%' && i + 2 < s.len() { out.push(unhex(s.byte(i + 1)) * 16 + unhex(s.byte(i + 2))); i += 3 } else { out.push(s.byte(i)); i += 1 }
+    let start: u64 = if uri.starts_with("file://localhost/") { 16 } else if uri.starts_with("file://") { 7 } else { return "" }
+    let out: Vec<u8> = Vec.with_capacity(uri.len() - start)
+    let i = start
+    while i < uri.len() {
+        if uri.byte(i) == '%' && i + 2 < uri.len() { out.push(unhex(uri.byte(i + 1)) * 16 + unhex(uri.byte(i + 2))); i += 3 } else { out.push(uri.byte(i)); i += 1 }
     }
-    std.sys.decode_utf8_lossy(out)
+    std.text.from_utf8(out) catch { Malformed { .. } => std.sys.decode_utf8_lossy(out) }
 }
 priv fn unhex(b: u8) -> u8 { if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 0 } }
 
@@ -204,7 +228,10 @@ const ANSWER_NS: u64 = 2_000_000_000
 
 /// Open every document in the servers its language has, starting those that are not running.
 pub fn Editor.start_servers(mut e: Editor) needs { Sys } {
-    if !e.opts.lsp { return }
+    if !e.opts.lsp {
+        if e.servers.any({ s => !s.is_gone() }) { e.stop_servers() }
+        return
+    }
     for d in 0..e.docs.len() {
         if e.docs[d].served_as == e.docs[d].lang || e.docs[d].path.is_empty() { continue }
         e.close_in_servers(d)
@@ -253,7 +280,7 @@ priv fn Editor.server_for(mut e: Editor, name: str, root: str) -> Option<u64> ne
 /// The outermost directory between the project's and the file's that has one of `marks`.
 priv fn root_for(path: str, project: str, marks: [str]) -> str needs { Sys } {
     let at = std.path.parent(path) ?? "/"
-    let inside = path.starts_with("$project/")
+    let inside = project == "/" || path.starts_with("$project/")
     let best = if inside { project.clone() } else { at.clone() }
     let found = false
     loop {
@@ -287,6 +314,7 @@ pub fn Editor.serve(mut e: Editor) -> bool needs { Sys, Ts } {
         e.servers[i].child.errors.clear()
         let at: u64 = 0
         for _ in 0..200 {
+            if e.servers[i].is_gone() { break }
             let b = next_message(e.servers[i].child.got, at) ?? { break }
             let v = std.json.Value.parse_bytes(e.servers[i].child.got.view_of()[b.0..b.1]) catch { std.json.Bad { .. } => std.json.Value.Null }
             at = b.1
@@ -371,6 +399,7 @@ priv fn next_message(b: std.bytes.Bytes, at: u64) -> Option<(u64, u64)> {
 priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } {
     let method = str_at(v, "method")
     if method.is_empty() {
+        if !has(v, "id") { return }
         let n = num_at(v, "id")
         if e.servers[i].life is .Starting && n == 0 {
             if has(v, "error") {
@@ -379,11 +408,12 @@ priv fn Editor.hear(mut e: Editor, i: u64, v: std.json.Value) needs { Sys, Ts } 
             } else { e.server_ready(i, dig(v, "result.capabilities")) }
             return
         }
+        let sid = e.servers[i].id
         for q in 0..e.questions.len() {
             for o in 0..e.questions[q].open.len() {
-                if e.questions[q].open[o].1 != n { continue }
+                if e.questions[q].open[o].0 != sid || e.questions[q].open[o].1 != n { continue }
                 take_at(mut e.questions[q].open, o)
-                if has(v, "error") { e.questions[q].failed = str_at(v, "error.message") } else { let (server, utf16) = (e.servers[i].id, e.servers[i].utf16()); e.questions[q].got.push(Answer { server, utf16, value: dig(v, "result") }) }
+                if has(v, "error") { e.questions[q].failed = str_at(v, "error.message") } else { let (server, utf16) = (sid, e.servers[i].utf16()); e.questions[q].got.push(Answer { server, utf16, value: dig(v, "result") }) }
                 return
             }
         }
@@ -427,7 +457,8 @@ priv fn Editor.server_ready(mut e: Editor, i: u64, caps: std.json.Value) {
     // Edits the other servers are still to hear of are in the text this one gets.
     for d in 0..e.docs.len() { e.sync(d) }
     let sync = dig(caps, "textDocumentSync")
-    let whole = (if sync.is_number() { sync.as_u64() ?? 1 } else { num_at(sync, "change") }) == 1
+    let kind = if sync.is_number() { sync.as_u64() ?? 1 } else if has(sync, "change") { num_at(sync, "change") } else { 1 }
+    let whole = kind != 2
     e.servers[i].life = .Ready(Terms { utf16: str_at(caps, "positionEncoding") != "utf-8", whole, caps: caps.clone() })
     e.servers[i].notify("initialized", "{}")
     if e.servers[i].config != "{}" { let c = e.servers[i].config.clone(); e.servers[i].notify("workspace/didChangeConfiguration", "{\"settings\":$c}") }

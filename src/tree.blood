@@ -3,19 +3,23 @@ namespace bx
 // Commands that go by the syntax tree.
 
 /// The layers around `from..to`, outermost first: the document's own language, then what is
-/// embedded there. Empty when there is no tree. Hand it to `release` afterwards.
+/// embedded there. Empty when there is no tree. Reuses the document's cached injection layers.
 pub fn Editor.layers_at(mut e: Editor, from: u64, to: u64) -> Vec<Layer> needs { Ts } {
     let d = e.here()
     if !e.parse_doc(d, 0) { return [] }
-    let s = e.docs[d].syntax
-    let out: Vec<Layer> = [Layer { lang: s.lang, tree: s.tree, depth: 0 }]
-    let at = Bit { from: from.to_u32(), to: std.num.max(to, from + 1).to_u32() }
-    let kept: Vec<Kept> = []
-    let all = find_layers(mut e.syntaxes, e.langs, s.lang, s.tree, e.docs[d].text.bytes.view_of(), at, true, mut kept, 0)
+    let s_lang = e.docs[d].syntax.lang
+    let s_tree = e.docs[d].syntax.tree
+    let out: Vec<Layer> = [Layer { lang: s_lang, tree: s_tree, depth: 0 }]
+    let len = e.docs[d].text.len()
+    let at = Bit { from: from.to_u32(), to: std.num.min(std.num.max(to, from + 1), len).to_u32() }
+    let kept = std.mem.take(mut e.docs[d].syntax.layers)
+    let drawn = e.docs[d].syntax.drawn
+    let all = find_layers(mut e.syntaxes, e.langs, s_lang, s_tree, e.docs[d].text.bytes.view_of(), at, true, mut kept, drawn)
+    e.docs[d].syntax.layers = move kept
     for l in all { out.push(l.clone()) }
     out
 }
-pub fn Editor.release(mut e: Editor, layers: [Layer]) { for l in layers { if l.depth > 0 && !e.dead_trees.contains(l.tree) { e.dead_trees.push(l.tree) } } }
+pub fn Editor.release(mut e: Editor, layers: [Layer]) { let _ = layers }
 
 pub const EXPAND: i32 = 0
 pub const FIRST_CHILD: i32 = 1
@@ -79,11 +83,15 @@ priv fn children(mut e: Editor, r: Range, siblings: bool) -> Vec<Range> needs { 
         return if found.is_empty() { [r] } else { found.map { p => Range.facing(p.0, p.1, r) } }
     }
     let layers = e.layers_at(r.from(), r.to())
-    let room: Vec<Bit> = Vec.filled(1000, Bit { from: 0, to: 0 })
+    let room: Vec<Bit> = Vec.filled(256, Bit { from: 0, to: 0 })
     let n: u64 = 0
-    if layers.len() > 0 { n = Ts.children(layers[layers.len() - 1].tree, r.from().to_u32(), r.to().to_u32(), siblings, mut room) }
+    if layers.len() > 0 {
+        let tree = layers[layers.len() - 1].tree
+        n = Ts.children(tree, r.from().to_u32(), r.to().to_u32(), siblings, mut room)
+        if n > room.len() { room = Vec.filled(n, Bit { from: 0, to: 0 }); let _ = Ts.children(tree, r.from().to_u32(), r.to().to_u32(), siblings, mut room) }
+    }
     e.release(layers)
-    if n == 0 || n > room.len() { return [r] }
+    if n == 0 { return [r] }
     room.truncate(n)
     room.map { b => Range.facing(b.from.to_u64(), b.to.to_u64(), r) }
 }
@@ -130,7 +138,7 @@ fn smart_tab(mut e: Editor) needs { Ts } {
 }
 
 /// Every node the language calls `name.<kind>`, for the first of `kinds` it knows.
-priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> needs { Ts } {
+priv fn objects_in(mut e: Editor, at: u64, span: Bit, name: str, kinds: [str]) -> Vec<Bit> needs { Ts } {
     let layers = e.layers_at(at, at + 1)
     let out: Vec<Bit> = []
     if layers.len() > 0 {
@@ -142,11 +150,12 @@ priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> nee
                 let want = "$name.$kind"
                 for i in 0..names.len() {
                     if names[i] != want { continue }
-                    for m in e.syntaxes.run(l.lang, OBJECTS, l.tree, text, Bit { from: 0, to: text.len().to_u32() }) {
+                    for m in e.syntaxes.run(l.lang, OBJECTS, l.tree, text, span) {
                         // Several nodes under one name are one object, such as a run of comments.
                         let whole = Bit { from: 0xffff_ffff, to: 0 }
-                        for c in m.caps { if c.name.to_u64() == i { whole = Bit { from: std.num.min(whole.from, c.from), to: std.num.max(whole.to, c.to) } } }
-                        if whole.to > 0 { out.push(whole) }
+                        let found = false
+                        for c in m.caps { if c.name.to_u64() == i { whole = Bit { from: std.num.min(whole.from, c.from), to: std.num.max(whole.to, c.to) }; found = true } }
+                        if found { out.push(whole) }
                     }
                 }
                 if !out.is_empty() { break }
@@ -157,12 +166,16 @@ priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> nee
     if out.is_empty() { return e.math_objects(at, name, kinds[0] == "inside") }
     out
 }
+priv fn objects(mut e: Editor, at: u64, name: str, kinds: [str]) -> Vec<Bit> needs { Ts } {
+    objects_in(mut e, at, Bit { from: 0, to: e.docs[e.here()].text.len().to_u32() }, name, kinds)
+}
 
 /// `mif` and the like: the innermost such object around the cursor.
 pub fn tree_object(mut e: Editor, r: Range, name: str, inner: bool) -> Range needs { Ts } {
     let at = r.cursor(e.text())
     let best: Option<Bit> = .None
-    for b in objects(mut e, at, name, [if inner { "inside" } else { "around" }]) {
+    let span = Bit { from: at.to_u32(), to: std.num.min(at + 1, e.text().len()).to_u32() }
+    for b in objects_in(mut e, at, span, name, [if inner { "inside" } else { "around" }]) {
         if b.from.to_u64() > at || b.to.to_u64() <= at { continue }
         if best is .Some(x) { if x.to - x.from <= b.to - b.from { continue } }
         best = .Some(b)
@@ -176,11 +189,13 @@ priv fn to_object(mut e: Editor, name: str, ahead: bool) needs { Ts } {
     let extend = e.mode == Mode.Select
     each_range(mut e) { e, start => {
         let r = start
+        let list = objects(mut e, r.cursor(e.text()), name, ["movement", "around", "inside"])
+        let len = e.text().len()
         for _ in 0..n {
             let at = r.cursor(e.text())
             let best: Option<Bit> = .None
-            for b in objects(mut e, at, name, ["movement", "around", "inside"]) {
-                if ahead && b.from.to_u64() <= at || !ahead && b.to.to_u64() >= at || b.to.to_u64() >= e.text().len() { continue }
+            for b in list {
+                if ahead && b.from.to_u64() <= at || !ahead && b.to.to_u64() >= at || b.to.to_u64() > len { continue }
                 if best is .Some(x) { if ahead && (x.from < b.from || x.from == b.from && x.to >= b.to) || !ahead && (x.to > b.to || x.to == b.to && x.from <= b.from) { continue } }
                 best = .Some(b)
             }

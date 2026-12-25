@@ -103,14 +103,17 @@ priv fn to_diag(mut e: Editor, i: u64) {
 /// Go to the next problem.
 fn goto_next_diag(mut e: Editor) {
     let at = e.sel().lead().cursor(e.text())
-    let list = e.docs[e.here()].diags.clone()
-    for i in 0..list.len() { if list[i].from > at { to_diag(mut e, i); return } }
+    let d = e.here()
+    let i = diag_from(e.docs[d].diags, at + 1)
+    if i < e.docs[d].diags.len() { to_diag(mut e, i) }
 }
 /// Go to the previous problem.
 fn goto_prev_diag(mut e: Editor) {
-    let at = e.sel().lead().cursor(e.text())
-    let list = e.docs[e.here()].diags.clone()
-    for k in 0..list.len() { let i = list.len() - 1 - k; if list[i].from < at && e.sel().lead().from() != list[i].from { to_diag(mut e, i); return } }
+    let lead = e.sel().lead()
+    let at = lead.cursor(e.text())
+    let d = e.here()
+    let i = diag_from(e.docs[d].diags, at)
+    while i > 0 { i -= 1; if e.docs[d].diags[i].from < at && lead.from() != e.docs[d].diags[i].from { to_diag(mut e, i); return } }
 }
 /// Go to the first problem in the file.
 fn goto_first_diag(mut e: Editor) { if !e.docs[e.here()].diags.is_empty() { to_diag(mut e, 0) } }
@@ -256,7 +259,7 @@ pub fn Editor.ask_symbols(mut e: Editor, query: str) {
     e.questions.retain { q => !(q.want is .AllSymbols) }
     let n = e.question(d, Want.AllSymbols, "workspaceSymbolProvider", "workspace/symbol") { _, _ => "{\"query\":${quote(query)}}" }
     if n == 0 {
-        if e.picker is .Some(p) { let q = p.clone(); q.note = "no language server here lists names"; e.picker = .Some(move q) }
+        if std.mem.take(mut e.picker) is .Some(q) { q.note = "no language server here lists names"; e.picker = .Some(move q) }
     }
 }
 
@@ -332,15 +335,18 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
         }
         .Signature => { if current || e.mode == Mode.Insert { e.show_signature(q.got) } }
         .RenameFrom => {
+            if !current || e.here() != d || q.got.is_empty() { return }
             let text = ""
+            let any = false
             for g in q.got {
                 if g.value.is_null() { continue }
+                any = true
                 text = str_at(g.value, "placeholder")
                 let s = if has(g.value, "range") { dig(g.value, "range") } else { g.value.clone() }
                 if text.is_empty() && has(s, "start") { let at = stretch_of(s, g.utf16); let t = e.docs[d].text; text = std.sys.decode_utf8_lossy(t.bytes.view_range(at.from(t), at.to(t)).to_vec()) }
             }
+            if !any { e.fail("cannot rename here"); return }
             if text.is_empty() { let t = e.text(); let w = word_at(t, e.sel().lead().cursor(t)); text = std.sys.decode_utf8_lossy(t.bytes.view_range(w.0, w.1).to_vec()) }
-            if q.got.is_empty() { return }
             e.ask(Ask.Rename, text)
         }
         .Rename { .. } => if e.docs.any({ x => x.changed_at > q.tick }) { e.fail("the text changed while the server worked out the new name; nothing was renamed") } else { for g in q.got { if !g.value.is_null() { let _ = e.apply_workspace_edit(g.value, g.utf16) } } }
@@ -363,9 +369,8 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
             if p.texts.is_empty() { syntax_symbol_picker(mut e) } else { e.choose(move p, "") }
         }
         .AllSymbols => {
-            let .Some(old) = e.picker else { return }
-            if !(old.feed is .Symbols) { return }
-            let p = old.clone()
+            let .Some(p) = std.mem.take(mut e.picker) else { return }
+            if !(p.feed is .Symbols) { e.picker = .Some(move p); return }
             p.texts = []
             p.goes = []
             for g in q.got { for x in items_of(g.value) {
@@ -410,7 +415,7 @@ pub fn Editor.answered(mut e: Editor, q: Question) needs { Ts } {
         }
         .Items { word } => for g in q.got { e.take_items(d, word, g) }
         .Names { word } => for g in q.got { e.take_names(d, word, g) }
-        .Item { label, line } => for g in q.got { e.take_item(label, line, g) }
+        .Item { label, line } => for g in q.got { e.take_item(d, label, line, g) }
         .Ignore => {}
     }
 }
@@ -470,9 +475,13 @@ pub fn edits_in(t: Text, list: std.json.Value, utf16: bool) -> Vec<Edit> {
         let n = sorted.len()
         let x = out[i].clone()
         if n > 0 {
+            // One place takes one edit here (including a pure insertion at the start of a replacement).
+            if x.from == sorted[n - 1].from && (x.from == x.to || sorted[n - 1].from == sorted[n - 1].to) {
+                sorted[n - 1].text.append_cloned(x.text)
+                sorted[n - 1].to = std.num.max(sorted[n - 1].to, x.to)
+                continue
+            }
             if x.from < sorted[n - 1].to { continue }
-            // One place takes one edit here.
-            if x.from == sorted[n - 1].from { sorted[n - 1].text.append_cloned(x.text); sorted[n - 1].to = std.num.max(sorted[n - 1].to, x.to); continue }
         }
         sorted.push(move x)
     }
@@ -527,7 +536,9 @@ pub fn Editor.show_signature(mut e: Editor, got: [Answer]) {
                 let t = Text.from_str(label)
                 let a = (l.at(0) ?? std.json.Value.Null).as_u64() ?? 0
                 let b = (l.at(1) ?? std.json.Value.Null).as_u64() ?? 0
-                now = std.sys.decode_utf8_lossy(t.bytes.view_range(at_place(t, 0, a, true), at_place(t, 0, b, true)).to_vec())
+                let fa = at_place(t, 0, a, g.utf16)
+                let fb = at_place(t, 0, b, g.utf16)
+                if fa <= fb { now = std.sys.decode_utf8_lossy(t.bytes.view_range(fa, fb).to_vec()) }
             }
         }
         let doc = if e.opts.signature_docs { help_text(dig(s, "documentation")) } else { "" }

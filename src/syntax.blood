@@ -10,8 +10,10 @@ pub struct TsEdit { pub from: u32, pub old_to: u32, pub new_to: u32, pub from_pt
 /// The tree-sitter library, through `src/c/syntax.c`. It only computes; a function that needs
 /// `Ts` reads a syntax tree and does nothing outside the editor.
 pub extern service Ts {
-    fn asset(name: [u8], mut into: [u8]) -> i64 = "bx_asset";
-    fn language(name: [u8]) -> u64 = "bx_language";
+    fn asset(name: [u8], mut into: [u8], mut raw: u64) -> i64 = "bx_asset";
+    fn language_info(name: [u8], mut out: [u64]) -> bool = "bx_language_info";
+    fn language_copy(idx: u64, mut dst: [u8]) = "bx_language_copy";
+    fn language_install(idx: u64, data: [u8]) -> u64 = "bx_language_install";
     fn parser() -> u64 = "bx_parser";
     fn parse(p: u64, lang: u64, old: u64, text: [u8], parts: [Bit], budget_us: u64, fresh: bool) -> u64 = "bx_parse";
     fn delete(tree: u64) = "bx_tree_delete";
@@ -19,6 +21,7 @@ pub extern service Ts {
     fn has_error(tree: u64) -> bool = "bx_has_error";
     fn edit(tree: u64, move e: TsEdit) = "bx_tree_edit";
     fn query_new(lang: u64, src: [u8], mut at: u32) -> u64 = "bx_query_new";
+    fn query_delete(q: u64) = "bx_query_delete";
     fn query_foreseen(lang: u64, src: [u8]) -> bool = "bx_query_foreseen";
     fn query_text(q: u64, mut out: [u8]) -> u64 = "bx_query_text";
     fn matches(q: u64, tree: u64, from: u32, to: u32, mut out: [u32]) -> u64 = "bx_matches";
@@ -26,6 +29,17 @@ pub extern service Ts {
     fn children(tree: u64, from: u32, to: u32, siblings: bool, mut out: [Bit]) -> u64 = "bx_children";
     fn gaps(tree: u64, from: u32, to: u32, symbol: u32, named: bool, mut out: [Bit]) -> u64 = "bx_gaps";
     fn pair(tree: u64, text: [u8], from: u32, to: u32, mut left: u32, mut out: Bit) -> bool = "bx_pair";
+}
+
+/// Load a built-in tree-sitter grammar, unpacking its zstd tables on first use.
+pub fn load_language(name: str) -> u64 needs { Ts } {
+    let info: [u64; 3] = [0, 0, 0]
+    if !Ts.language_info(std.bytes.of_str(name), mut info) { return 0 }
+    if info[1] == 0 { return info[0] }
+    let comp: Vec<u8> = Vec.filled(info[1], 0)
+    Ts.language_copy(info[0], mut comp)
+    let .Ok(raw) = (try std.compress.zstd.decompress(comp, info[2])) else { return 0 }
+    Ts.language_install(info[0], raw)
 }
 
 /// Text in another language inside a document, such as a code block, with its own tree.
@@ -76,7 +90,7 @@ priv fn Kept.follow(mut k: Kept, x: TsEdit) needs { Ts } {
 
 /// What a view's colours were worked out for.
 @derive(Eq)
-pub struct Painted { pub doc: u64, pub version: u64, pub at: Vec<Bit>, pub theme: u64, pub done: bool }
+pub struct Painted { pub doc: u64, pub lang: u64, pub version: u64, pub at: Vec<Bit>, pub theme: u64, pub done: bool }
 
 /// Everything up to `to` has look number `look`; 0 is plain text.
 @derive(Copy, Eq)
@@ -96,9 +110,12 @@ pub struct Query {
     pub q: u64 = 0
     pub names: Vec<str> = []
     pub checks: Vec<(u32, Check)> = []
+    /// `(start, end)` range in `checks` per pattern index for O(1) lookup.
+    pub check_at: Vec<(u32, u32)> = []
     pub patterns: Vec<Regex> = []
     /// `#set!` properties, by pattern.
     pub sets: Vec<(u32, str, str)> = []
+    pub set_at: Vec<(u32, u32)> = []
 }
 
 /// One capture of a match: which name, what text, and the node's kind.
@@ -128,9 +145,11 @@ pub struct Syntaxes {
     pub theme: Theme
     /// Goes up with every new theme.
     pub themes: u64 = 1
+    /// Reusable scratch buffer for `Ts.matches` (avoids 32 KB allocation per query).
+    pub match_buf: Vec<u32> = []
 }
 
-pub fn Syntaxes.new() -> Syntaxes { Syntaxes { looks: [Look {}], theme: Theme { looks: Map.new() } } }
+pub fn Syntaxes.new() -> Syntaxes { Syntaxes { looks: [Look {}], theme: Theme { looks: Map.new() }, match_buf: Vec.filled(8192, 0) } }
 
 /// Time a parse may take before the screen is drawn without it; a file's first may take longer,
 /// so that it does not appear plain and then change.
@@ -194,32 +213,77 @@ priv fn Query.read(lang: u64, src: str) -> Query needs { Ts } {
             _ => {}
         }
     }
-    Query { q, names: move names, checks: move checks, patterns: move patterns, sets: move sets }
+    // Build O(1) per-pattern index ranges for checks and sets (`bx_query_text` emits patterns in order).
+    let max_pat: u64 = 0
+    for c in checks { if c.0.to_u64() + 1 > max_pat { max_pat = c.0.to_u64() + 1 } }
+    for x in sets { if x.0.to_u64() + 1 > max_pat { max_pat = x.0.to_u64() + 1 } }
+    let check_at: Vec<(u32, u32)> = Vec.filled(max_pat, (0, 0))
+    let ci: u64 = 0
+    while ci < checks.len() {
+        let pat = checks[ci].0.to_u64()
+        let start = ci.to_u32()
+        while ci < checks.len() && checks[ci].0.to_u64() == pat { ci += 1 }
+        check_at[pat] = (start, ci.to_u32())
+    }
+    let set_at: Vec<(u32, u32)> = Vec.filled(max_pat, (0, 0))
+    let si: u64 = 0
+    while si < sets.len() {
+        let pat = sets[si].0.to_u64()
+        let start = si.to_u32()
+        while si < sets.len() && sets[si].0.to_u64() == pat { si += 1 }
+        set_at[pat] = (start, si.to_u32())
+    }
+    Query { q, names: move names, checks: move checks, check_at: move check_at, patterns: move patterns, sets: move sets, set_at: move set_at }
 }
 
-priv fn text_of_term(t: Term, m: Match, text: [u8]) -> Vec<u8> {
-    match t {
-        .Word(s) => std.bytes.of_str(s)
-        .Name(n) => { for c in m.caps { if c.name == n { return text[c.from.to_u64()..std.num.min(c.to.to_u64(), text.len())].to_vec() } }; [] }
+priv fn cap_span(m: Match, n: u32, text_len: u64) -> Option<(u64, u64)> {
+    for c in m.caps { if c.name == n { return .Some((c.from.to_u64(), std.num.min(c.to.to_u64(), text_len))) } }
+    .None
+}
+
+priv fn slice_eq_str(bytes: [u8], s: str) -> bool {
+    if bytes.len() != s.len() { return false }
+    for i in 0..bytes.len() { if bytes[i] != s.byte(i) { return false } }
+    true
+}
+
+priv fn term_eq(a: Term, b: Term, m: Match, text: [u8]) -> bool {
+    match a {
+        .Word(sa) => match b {
+            .Word(sb) => sa == sb
+            .Name(nb) => if cap_span(m, nb, text.len()) is .Some((f, t)) { slice_eq_str(text[f..t], sa) } else { sa.is_empty() }
+        }
+        .Name(na) => {
+            let (fa, ta) = cap_span(m, na, text.len()) ?? (0, 0)
+            match b {
+                .Word(sb) => slice_eq_str(text[fa..ta], sb)
+                .Name(nb) => { let (fb, tb) = cap_span(m, nb, text.len()) ?? (0, 0); text[fa..ta] == text[fb..tb] }
+            }
+        }
     }
 }
 
 /// The matches touching a stretch of text that pass their tests.
-pub fn Query.run(mut q: Query, tree: u64, text: [u8], at: Bit) -> Vec<Match> needs { Ts } {
-    let buf: Vec<u32> = Vec.filled(8192, 0)
+pub fn Query.run(mut q: Query, mut buf: Vec<u32>, tree: u64, text: [u8], at: Bit) -> Vec<Match> needs { Ts } {
+    if buf.len() < 8192 { buf = Vec.filled(8192, 0) }
     let n = Ts.matches(q.q, tree, at.from, at.to, mut buf)
     if n > buf.len() { buf = Vec.filled(n, 0); let _ = Ts.matches(q.q, tree, at.from, at.to, mut buf) }
     let out: Vec<Match> = []
     let i: u64 = 0
     while i < n {
-        let m = Match { pattern: buf[i], caps: [] }
+        let pat = buf[i]
         let k = buf[i + 1].to_u64()
         i += 2
-        for _ in 0..k { m.caps.push(Capture { name: buf[i], from: buf[i + 1], to: buf[i + 2], kind: buf[i + 3] }); i += 4 }
+        let caps: Vec<Capture> = Vec.with_capacity(k)
+        for _ in 0..k { caps.push(Capture { name: buf[i], from: buf[i + 1], to: buf[i + 2], kind: buf[i + 3] }); i += 4 }
+        let m = Match { pattern: pat, caps: move caps }
         let good = true
-        for c in 0..q.checks.len() {
-            if q.checks[c].0 != m.pattern || !good { continue }
-            good = q.checks[c].1.holds(mut q.patterns, m, text)
+        let pu = pat.to_u64()
+        if pu < q.check_at.len() {
+            let (cs, ce) = q.check_at[pu]
+            for c in cs.to_u64()..ce.to_u64() {
+                if !q.checks[c].1.holds(mut q.patterns, m, text) { good = false; break }
+            }
         }
         if good { out.push(move m) }
     }
@@ -228,9 +292,21 @@ pub fn Query.run(mut q: Query, tree: u64, text: [u8], at: Bit) -> Vec<Match> nee
 
 priv fn Check.holds(c: Check, mut patterns: Vec<Regex>, m: Match, text: [u8]) -> bool {
     match c {
-        .Same { a, b, no } => (text_of_term(a, m, text) == text_of_term(b, m, text)) != no
-        .Fits { a, re, no } => patterns[re].find(text_of_term(a, m, text), 0).is_some() != no
-        .OneOf { a, of, no } => { let t = std.sys.decode_utf8_lossy(text_of_term(a, m, text)); of.contains(t) != no }
+        .Same { a, b, no } => term_eq(a, b, m, text) != no
+        .Fits { a, re, no } => {
+            let matched = match a {
+                .Word(s) => patterns[re].find(std.bytes.of_str(s), 0).is_some()
+                .Name(n) => if cap_span(m, n, text.len()) is .Some((f, t)) { patterns[re].find(text[f..t], 0).is_some() } else { patterns[re].find([], 0).is_some() }
+            }
+            matched != no
+        }
+        .OneOf { a, of, no } => {
+            let found = match a {
+                .Word(s) => of.contains(s)
+                .Name(n) => if cap_span(m, n, text.len()) is .Some((f, t)) { of.any { w => slice_eq_str(text[f..t], w) } } else { of.contains("") }
+            }
+            found != no
+        }
     }
 }
 
@@ -238,7 +314,7 @@ priv fn Check.holds(c: Check, mut patterns: Vec<Regex>, m: Match, text: [u8]) ->
 fn Syntaxes.ready(mut s: Syntaxes, langs: Langs, lang: u64, what: u64) -> bool needs { Ts } {
     if s.parser == 0 { s.parser = Ts.parser(); s.inner = Ts.parser() }
     while s.grammars.len() <= lang { s.grammars.push(Grammar {}) }
-    if s.grammars[lang].id == 0 { s.grammars[lang].id = Ts.language(std.bytes.of_str(langs.all[lang].grammar)) }
+    if s.grammars[lang].id == 0 { s.grammars[lang].id = load_language(langs.all[lang].grammar) }
     let id = s.grammars[lang].id
     if !s.grammars[lang].tried[what] && id != 0 {
         s.grammars[lang].tried[what] = true
@@ -251,7 +327,10 @@ fn Syntaxes.ready(mut s: Syntaxes, langs: Langs, lang: u64, what: u64) -> bool n
 pub fn Syntaxes.id_of(s: Syntaxes, lang: u64) -> u64 { if lang < s.grammars.len() { s.grammars[lang].id } else { 0 } }
 
 fn Syntaxes.run(mut s: Syntaxes, lang: u64, what: u64, tree: u64, text: [u8], at: Bit) -> Vec<Match> needs { Ts } {
-    s.grammars[lang].queries[what].run(tree, text, at)
+    let buf = std.mem.take(mut s.match_buf)
+    let out = s.grammars[lang].queries[what].run(mut buf, tree, text, at)
+    s.match_buf = move buf
+    out
 }
 
 /// An edit as the tree wants it, from the text before it.
@@ -307,19 +386,34 @@ fn find_layers(mut s: Syntaxes, langs: Langs, lang: u64, tree: u64, text: [u8], 
         if s.ready(langs, here.lang, INJECTIONS) && here.depth < 3 {
             let found: Vec<(u32, u64, Vec<Bit>)> = []
             for m in s.run(here.lang, INJECTIONS, here.tree, text, at) { s.injection(langs, here, m, text, mut found) }
-            for f in found {
+            for f in move found {
                 let _ = s.ready(langs, f.1, HIGHLIGHTS)
                 let id = s.id_of(f.1)
+                let parts = f.2
+                if parts.len() > 1 {
+                    parts.sort_by { a, b => if a.from != b.from { a.from.cmp(b.from) } else { a.to.cmp(b.to) } }
+                    let clean: Vec<Bit> = []
+                    for p in parts {
+                        if p.to <= p.from { continue }
+                        let n = clean.len()
+                        if n > 0 && p.from <= clean[n - 1].to { clean[n - 1].to = std.num.max(clean[n - 1].to, p.to) }
+                        else { clean.push(p) }
+                    }
+                    parts = move clean
+                }
+                if parts.is_empty() { continue }
                 let near = false
-                for p in f.2 { near = near || (if around { p.from <= at.from && at.to <= p.to } else { p.from < at.to && at.from < p.to }) }
+                for p in parts { near = near || (if around { p.from <= at.from && at.to <= p.to } else { p.from < at.to && at.from < p.to }) }
                 if id == 0 || !near { continue }
                 let k: u64 = 0
-                while k < kept.len() && !(kept[k].lang == f.1 && kept[k].parts == f.2) { k += 1 }
-                if k == kept.len() { kept.push(Kept { lang: f.1, parts: f.2.clone(), tree: Ts.parse(s.inner, id, 0, text, f.2, 20000, true), used: drawn }) }
-                else if kept[k].stale && kept[k].tree != 0 {
+                while k < kept.len() && !(kept[k].lang == f.1 && kept[k].parts == parts) { k += 1 }
+                if k == kept.len() {
+                    let tree = Ts.parse(s.inner, id, 0, text, parts, 20000, true)
+                    kept.push(Kept { lang: f.1, parts: move parts, tree, used: drawn })
+                } else if kept[k].stale && kept[k].tree != 0 {
                     let old = kept[k].tree
-                    let small = (f.2[f.2.len() - 1].to - f.2[0].from).to_u64() < PARSE_AGAIN
-                    kept[k].tree = Ts.parse(s.inner, id, if small { 0 } else { old }, text, f.2, 20000, true)
+                    let small = (parts[parts.len() - 1].to - parts[0].from).to_u64() < PARSE_AGAIN
+                    kept[k].tree = Ts.parse(s.inner, id, if small { 0 } else { old }, text, parts, 20000, true)
                     Ts.delete(old)
                 }
                 kept[k].stale = false
@@ -340,19 +434,29 @@ fn Syntaxes.injection(s: Syntaxes, langs: Langs, here: Layer, m: Match, text: [u
     let name = ""
     let mode: u64 = 0
     let joined = false
-    for x in s.grammars[here.lang].queries[INJECTIONS].sets {
-        if x.0 != m.pattern { continue }
-        match x.1 { "injection.language" => name = x.2.clone(), "injection.include-children" => mode = 1, "injection.include-unnamed-children" => mode = 2, "injection.combined" => joined = true, _ => {} }
+    let iq = s.grammars[here.lang].queries[INJECTIONS]
+    let pu = m.pattern.to_u64()
+    if pu < iq.set_at.len() {
+        let (ss, se) = iq.set_at[pu]
+        for idx in ss.to_u64()..se.to_u64() {
+            let x = iq.sets[idx]
+            match x.1 { "injection.language" => name = x.2.clone(), "injection.include-children" => mode = 1, "injection.include-unnamed-children" => mode = 2, "injection.combined" => joined = true, _ => {} }
+        }
     }
     for c in m.caps {
-        let n = s.grammars[here.lang].queries[INJECTIONS].names[c.name.to_u64()].clone()
-        let said = std.sys.decode_utf8_lossy(text[c.from.to_u64()..std.num.min(c.to.to_u64(), c.from.to_u64() + 80)].to_vec())
-        if n == "injection.language" { name = said }
-        else if n == "injection.shebang" && said.starts_with("#!") && name.is_empty() { name = langs.of_file("", said.lines()[0]) }
+        let n = iq.names[c.name.to_u64()]
+        if n == "injection.language" {
+            let slice = text[c.from.to_u64()..std.num.min(c.to.to_u64(), c.from.to_u64() + 80)]
+            name = std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
+        } else if n == "injection.shebang" && name.is_empty() {
+            let slice = text[c.from.to_u64()..std.num.min(c.to.to_u64(), c.from.to_u64() + 80)]
+            let said = std.text.from_utf8_slice(slice) catch { Malformed { .. } => std.sys.decode_utf8_lossy(slice.to_vec()) }
+            if said.starts_with("#!") { name = langs.of_file("", said.lines()[0]) }
+        }
     }
     let lang = langs.find(name) ?? { return }
     for c in m.caps {
-        if s.grammars[here.lang].queries[INJECTIONS].names[c.name.to_u64()] != "injection.content" || c.to <= c.from { continue }
+        if iq.names[c.name.to_u64()] != "injection.content" || c.to <= c.from { continue }
         let parts: Vec<Bit> = [Bit { from: c.from, to: c.to }]
         if mode != 1 {
             let room: Vec<Bit> = Vec.filled(64, Bit { from: 0, to: 0 })
@@ -361,12 +465,13 @@ fn Syntaxes.injection(s: Syntaxes, langs: Langs, here: Layer, m: Match, text: [u
             room.truncate(k)
             parts = move room
         }
+        let placed = false
         for i in 0..found.len() {
-            if joined && found[i].0 == m.pattern && found[i].1 == lang { found[i].2.append_cloned(parts); return }
+            if joined && found[i].0 == m.pattern && found[i].1 == lang { found[i].2.append_cloned(parts); placed = true; break }
             // A later rule for the same text wins.
-            if !found[i].2.is_empty() && !parts.is_empty() && found[i].2[0].from == parts[0].from && found[i].0 != m.pattern { found[i] = (m.pattern, lang, parts.clone()); return }
+            if !found[i].2.is_empty() && !parts.is_empty() && found[i].2[0].from == parts[0].from && found[i].0 != m.pattern { found[i] = (m.pattern, lang, parts.clone()); placed = true; break }
         }
-        found.push((m.pattern, lang, move parts))
+        if !placed { found.push((m.pattern, lang, move parts)) }
     }
 }
 
@@ -402,7 +507,7 @@ pub fn Editor.colour(mut e: Editor, v: u64, seen: Vec<Bit>) needs { Ts } {
     let tree = e.docs[d].syntax.tree
     let lang = e.docs[d].syntax.lang
     if tree == 0 { e.views[v].paint = []; return }
-    let key = Painted { doc: e.docs[d].id, version: e.docs[d].version, at: seen.clone(), theme: e.syntaxes.themes, done }
+    let key = Painted { doc: e.docs[d].id, lang, version: e.docs[d].version, at: seen.clone(), theme: e.syntaxes.themes, done }
     if e.views[v].painted is .Some(p) { if p == key { return } }
     let text = e.docs[d].text.bytes.view_of()
     let paint: Vec<Paint> = []
@@ -468,7 +573,8 @@ fn Syntaxes.flatten(mut s: Syntaxes, mut strokes: Vec<Stroke>, at: Bit) -> Vec<P
     out
 }
 fn paint_to(mut out: Vec<Paint>, to: u32, look: u32, at: Bit) {
+    let clamped = std.num.min(to, at.to)
     let n = out.len()
     let from = if n > 0 { out[n - 1].to } else { at.from }
-    if to > from { if n > 0 && out[n - 1].look == look { out[n - 1].to = to } else { out.push(Paint { to, look }) } }
+    if clamped > from { if n > 0 && out[n - 1].look == look { out[n - 1].to = clamped } else { out.push(Paint { to: clamped, look }) } }
 }

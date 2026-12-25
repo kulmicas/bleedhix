@@ -30,9 +30,10 @@ pub fn Regex.exact(pattern: str) -> Option<Regex> {
 pub fn Regex.find(mut r: Regex, d: [u8], from: u64) -> Option<(u64, u64)> {
     let hit = r.m.find_bytes_at(d, from) ?? { return .None }
     if r.ordered is .Some(p) {
-        if r.spare is .Some(w) {
-            let work = p.work()
-            if regex.find_first_bytes(p, mut work, d, hit.lo) is .Some(s) { return .Some((s.lo, s.hi)) }
+        if std.mem.take(mut r.spare) is .Some(work) {
+            let found = regex.find_first_bytes(p, mut work, d, hit.lo)
+            r.spare = .Some(move work)
+            if found is .Some(s) { return .Some((s.lo, s.hi)) }
         }
     }
     .Some((hit.lo, hit.hi))
@@ -65,7 +66,7 @@ priv fn Regex.last(mut r: Regex, t: Text, end: u64) -> Option<(u64, u64)> {
             let (lo, hi) = r.find(d, at) ?? { break }
             if lo >= end { break }
             best = .Some((lo, hi))
-            at = if hi > lo { hi } else { t.next(lo) }
+            if hi > lo { at = hi } else if lo >= t.len() { break } else { at = t.next(lo) }
         }
         if best.is_some() || from == 0 { return best }
         span *= 4
@@ -119,8 +120,8 @@ priv fn search_for_selection(mut e: Editor, whole: bool) {
         let text = std.sys.decode_utf8_lossy(d.to_vec())
         let out = ""
         for c in text.chars() { let s = std.text.from_scalar(c); if SPECIAL.contains(s) { out.push("\\") }; out.push(s) }
-        if whole && class_at(t, r.from()) == Class.Word && (r.from() == 0 || class_at(t, t.prev(r.from())) != Class.Word) { out = "\\b$out" }
-        if whole && class_at(t, t.prev(r.to())) == Class.Word && class_at(t, r.to()) != Class.Word { out = "$out\\b" }
+        if whole && r.len() > 0 && class_at(t, r.from()) == Class.Word && (r.from() == 0 || class_at(t, t.prev(r.from())) != Class.Word) { out = "\\b$out" }
+        if whole && r.len() > 0 && class_at(t, t.prev(r.to())) == Class.Word && class_at(t, r.to()) != Class.Word { out = "$out\\b" }
         if !parts.contains(out) { parts.push(out) }
     }
     let pattern = std.text.join(parts, "|")
@@ -140,17 +141,17 @@ pub fn Editor.pick_by_regex(mut e: Editor, ask: Ask, pattern: str, from: Sel) ->
     for i in 0..from.ranges.len() {
         let s = from.ranges[i]
         let a = s.from()
-        let hits = r.all(e.text().bytes.view_range(a, s.to()))
+        let slice = e.text().bytes.view_range(a, s.to())
         let first = out.len()
         match ask {
-            .Select => for h in hits { if h.1 > h.0 || a + h.0 < s.to() { out.push(Range.facing(a + h.0, a + h.1, s)) } }
-            .Split => {
+            .Keep => if r.find(slice, 0).is_some() { out.push(s) }
+            .Remove => if r.find(slice, 0).is_none() { out.push(s) }
+            .Select => for h in r.all(slice) { if h.1 > h.0 || a + h.0 < s.to() { out.push(Range.facing(a + h.0, a + h.1, s)) } }
+            _ => {
                 let at = a
-                for h in hits { if h.1 > h.0 { out.push(Range.facing(at, a + h.0, s)); at = a + h.1 } }
+                for h in r.all(slice) { if h.1 > h.0 { out.push(Range.facing(at, a + h.0, s)); at = a + h.1 } }
                 if at < s.to() || at == a { out.push(Range.facing(at, s.to(), s)) }
             }
-            .Keep => if !hits.is_empty() { out.push(s) }
-            _ => if hits.is_empty() { out.push(s) }
         }
         if i == from.primary { primary = first }
     }
