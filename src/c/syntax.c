@@ -6,6 +6,10 @@
 #include <string.h>
 #include <time.h>
 #include <tree_sitter/api.h>
+#include "parser.h"
+
+_Static_assert(sizeof(TSParseActionEntry) == 8, "TSParseActionEntry size");
+_Static_assert(sizeof(TSLexMode) == 4 && sizeof(TSLexerMode) == 6, "TSLexMode size");
 
 #define LANGUAGES(X) X(bash) X(blood) X(c) X(cpp) X(css) X(go) X(html) X(javascript) X(json) X(lua) \
   X(markdown) X(markdown_inline) X(python) X(rust) X(toml) X(tsx) X(typescript) X(yaml)
@@ -13,13 +17,70 @@
 LANGUAGES(DECLARE)
 
 typedef struct { uint32_t from, to; } BxSpan;
-typedef struct { const char *text; uint32_t len; struct timespec end; } BxSource;
+typedef struct { const char *text; uint32_t len; uint32_t ticks; struct timespec end; } BxSource;
 
-// A built-in grammar, or NULL.
-const TSLanguage *bx_language(const char *name, size_t n) {
-#define MATCH(l) if (n == sizeof #l - 1 && !memcmp(name, #l, n)) return tree_sitter_##l();
-  LANGUAGES(MATCH)
-  return NULL;
+static const struct { const char *name; size_t len; const TSLanguage *(*fn)(void); } langs[] = {
+#define ENTRY(l) {#l, sizeof #l - 1, tree_sitter_##l},
+  LANGUAGES(ENTRY)
+#undef ENTRY
+};
+static TSLanguage ready_langs[sizeof langs / sizeof *langs];
+static bool lang_ready[sizeof langs / sizeof *langs];
+
+// Look up a built-in grammar. `out` receives:
+// - if ready: out[0] = (uintptr_t)TSLanguage*, out[1] = 0, out[2] = 0
+// - if packed: out[0] = index, out[1] = compressed bytes, out[2] = uncompressed bytes
+// Returns true if found.
+bool bx_language_info(const char *name, size_t n, uint64_t out[3]) {
+  for (size_t i = 0; i < sizeof langs / sizeof *langs; i++) {
+    if (langs[i].len != n || memcmp(langs[i].name, name, n)) continue;
+    if (lang_ready[i]) { out[0] = (uintptr_t)&ready_langs[i]; out[1] = 0; out[2] = 0; return true; }
+    const TSLanguage *raw = langs[i].fn();
+    if (raw->parse_actions) {
+      ready_langs[i] = *raw;
+      lang_ready[i] = true;
+      out[0] = (uintptr_t)&ready_langs[i]; out[1] = 0; out[2] = 0;
+      return true;
+    }
+    const uint32_t *m = raw->small_parse_table_map;
+    out[0] = i;
+    out[1] = m[3];
+    out[2] = (uint64_t)m[4] + m[5] + m[6] + m[7];
+    return true;
+  }
+  return false;
+}
+
+void bx_language_copy(uint64_t idx, uint8_t *dst, size_t n) {
+  if (idx >= sizeof langs / sizeof *langs) return;
+  const TSLanguage *raw = langs[idx].fn();
+  uint32_t comp = raw->small_parse_table_map[3];
+  if (n >= comp) memcpy(dst, raw->small_parse_table, comp);
+}
+
+uint64_t bx_language_install(uint64_t idx, const uint8_t *data, size_t n) {
+  if (idx >= sizeof langs / sizeof *langs) return 0;
+  if (lang_ready[idx]) return (uintptr_t)&ready_langs[idx];
+  const TSLanguage *raw = langs[idx].fn();
+  const uint32_t *m = raw->small_parse_table_map;
+  size_t spt = m[4], pa = m[5], lm = m[6], ps = m[7];
+  if (n < spt + pa + lm + ps) return 0;
+  size_t a_spt = (spt + 7u) & ~7u, a_pa = (pa + 7u) & ~7u, a_lm = (lm + 7u) & ~7u;
+  uint8_t *buf = malloc(a_spt + a_pa + a_lm + ps);
+  if (!buf) return 0;
+  uint16_t *t = (uint16_t *)buf;
+  size_t half = spt / 2;
+  for (size_t i = 0; i < half; i++) t[i] = (uint16_t)data[i] | ((uint16_t)data[half + i] << 8);
+  memcpy(buf + a_spt, data + spt, pa);
+  memcpy(buf + a_spt + a_pa, data + spt + pa, lm);
+  if (ps) memcpy(buf + a_spt + a_pa + a_lm, data + spt + pa + lm, ps);
+  ready_langs[idx] = *raw;
+  ready_langs[idx].small_parse_table = t;
+  ready_langs[idx].parse_actions = (const TSParseActionEntry *)(buf + a_spt);
+  ready_langs[idx].lex_modes = (const TSLexerMode *)(buf + a_spt + a_pa);
+  if (ps) ready_langs[idx].primary_state_ids = (const TSStateId *)(buf + a_spt + a_pa + a_lm);
+  lang_ready[idx] = true;
+  return (uintptr_t)&ready_langs[idx];
 }
 
 static const char *read_source(void *p, uint32_t at, TSPoint pt, uint32_t *n) {
@@ -30,6 +91,7 @@ static const char *read_source(void *p, uint32_t at, TSPoint pt, uint32_t *n) {
 }
 static bool out_of_time(TSParseState *p) {
   BxSource *s = p->payload;
+  if (++s->ticks & 63u) return false;
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return now.tv_sec > s->end.tv_sec || (now.tv_sec == s->end.tv_sec && now.tv_nsec > s->end.tv_nsec);
@@ -65,11 +127,13 @@ TSTree *bx_parse(TSParser *p, const TSLanguage *l, const TSTree *old, const char
   bool good = ts_parser_set_included_ranges(p, r, (uint32_t)n);
   free(r);
   if (!good) return NULL;
-  BxSource s = {text, (uint32_t)len, {0, 0}};
-  clock_gettime(CLOCK_MONOTONIC, &s.end);
-  s.end.tv_sec += (time_t)(budget_us / 1000000);
-  s.end.tv_nsec += (long)(budget_us % 1000000) * 1000;
-  if (s.end.tv_nsec >= 1000000000) { s.end.tv_sec++; s.end.tv_nsec -= 1000000000; }
+  BxSource s = {text, (uint32_t)len, 0, {0, 0}};
+  if (budget_us) {
+    clock_gettime(CLOCK_MONOTONIC, &s.end);
+    s.end.tv_sec += (time_t)(budget_us / 1000000);
+    s.end.tv_nsec += (long)(budget_us % 1000000) * 1000;
+    if (s.end.tv_nsec >= 1000000000) { s.end.tv_sec++; s.end.tv_nsec -= 1000000000; }
+  }
   TSInput in = {&s, read_source, TSInputEncodingUTF8, NULL};
   TSParseOptions o = {&s, budget_us ? out_of_time : NULL};
   return ts_parser_parse_with_options(p, old, in, o);
@@ -103,6 +167,7 @@ TSQuery *bx_query_new(const TSLanguage *l, const char *src, size_t n, uint32_t *
   TSQueryError e;
   return ts_query_new(l, src, (uint32_t)n, at, &e);
 }
+void bx_query_delete(TSQuery *q) { if (q) ts_query_delete(q); }
 
 // For the tests: whether what is known beforehand about a query is what tree-sitter finds.
 bool bx_query_foreseen(const TSLanguage *l, const char *src, size_t n) {

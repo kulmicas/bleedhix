@@ -24,7 +24,7 @@ test "every grammar and query file loads" {
         for i in 0..l.all.len() {
             for q in 0..3 {
                 let src = query_source(l.all[i].name, QUERY_FILES[q])
-                if !src.is_empty() && !Ts.query_foreseen(Ts.language(std.bytes.of_str(l.all[i].grammar)), std.bytes.of_str(src)) { bad.push("run tools/query_facts.py for ${l.all[i].name} ${QUERY_FILES[q]}") }
+                if !src.is_empty() && !Ts.query_foreseen(load_language(l.all[i].grammar), std.bytes.of_str(src)) { bad.push("run tools/query_facts.py for ${l.all[i].name} ${QUERY_FILES[q]}") }
                 if s.ready(l, i, q) == src.is_empty() { bad.push("${l.all[i].name} ${QUERY_FILES[q]}") }
             }
             // A query that inherits says little itself, so count.

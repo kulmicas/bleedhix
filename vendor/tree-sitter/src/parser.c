@@ -1124,30 +1124,9 @@ static bool ts_parser__do_all_potential_reductions(
     bool has_shift_action = false;
     array_clear(&self->reduce_actions);
 
-    TSSymbol first_symbol, end_symbol;
-    const uint16_t *row = NULL;
-    uint16_t room[ts_language_row_room(self->language)], last_value = 0;
     if (lookahead_symbol != 0) {
-      first_symbol = lookahead_symbol;
-      end_symbol = lookahead_symbol + 1;
-    } else {
-      first_symbol = 1;
-      end_symbol = self->language->token_count;
-      row = ts_language_token_row(self->language, state, room);
-    }
-
-    for (TSSymbol symbol = first_symbol; symbol < end_symbol; symbol++) {
-      // The same table value stands for the same actions, which were taken in already.
-      if (row) {
-        if (row[symbol] == 0 || row[symbol] == last_value) continue;
-        last_value = row[symbol];
-      }
       TableEntry entry;
-      if (row) {
-        const TSParseActionEntry *actions = &self->language->parse_actions[row[symbol]];
-        entry.action_count = actions->entry.count;
-        entry.actions = (const TSParseAction *)(actions + 1);
-      } else ts_language_table_entry(self->language, state, symbol, &entry);
+      ts_language_table_entry(self->language, state, lookahead_symbol, &entry);
       for (uint32_t j = 0; j < entry.action_count; j++) {
         TSParseAction action = entry.actions[j];
         switch (action.type) {
@@ -1166,6 +1145,38 @@ static bool ts_parser__do_all_potential_reductions(
             break;
           default:
             break;
+        }
+      }
+    } else {
+      uint16_t room[ts_language_row_room(self->language)], last_value = 0;
+      const uint16_t *row = ts_language_token_row(self->language, state, room);
+      TSSymbol end_symbol = self->language->token_count;
+      for (TSSymbol symbol = 1; symbol < end_symbol; symbol++) {
+        // The same table value stands for the same actions, which were taken in already.
+        if (row[symbol] == 0 || row[symbol] == last_value) continue;
+        last_value = row[symbol];
+        const TSParseActionEntry *actions = &self->language->parse_actions[row[symbol]];
+        uint32_t action_count = actions->entry.count;
+        const TSParseAction *action_list = (const TSParseAction *)(actions + 1);
+        for (uint32_t j = 0; j < action_count; j++) {
+          TSParseAction action = action_list[j];
+          switch (action.type) {
+            case TSParseActionTypeShift:
+            case TSParseActionTypeRecover:
+              if (!action.shift.extra && !action.shift.repetition) has_shift_action = true;
+              break;
+            case TSParseActionTypeReduce:
+              if (action.reduce.child_count > 0)
+                ts_reduce_action_set_add(&self->reduce_actions, (ReduceAction) {
+                  .symbol = action.reduce.symbol,
+                  .count = action.reduce.child_count,
+                  .dynamic_precedence = action.reduce.dynamic_precedence,
+                  .production_id = action.reduce.production_id,
+                });
+              break;
+            default:
+              break;
+          }
         }
       }
     }

@@ -3,24 +3,32 @@
 
 usage: pack_tables.py [GRAMMAR...]
 
-A grammar's table has a row for each state and a column for each symbol, and is mostly
-repetition. tree-sitter writes some states out whole and lists the others, which takes 14 MB for
-Bleedhix's grammars. This puts columns that are alike next to each other, cuts each row into
-pieces of 32, and a piece into blocks of 4, and keeps one of each. `ts_language_lookup` in
-vendor/tree-sitter/src/language.h reads the result, in the same time for every state."""
-import concurrent.futures, os, re, subprocess, sys, tempfile
+Two stages:
+1. Pack tree-sitter's parse_table + small_parse_table into deduplicated 32-column pieces of
+   4-column blocks (`ts_language_lookup` in vendor/tree-sitter/src/language.h reads this).
+2. Zstd-compress `ts_small_parse_table` (byte-split), `ts_parse_actions`, `ts_lex_modes`, and
+   `ts_primary_state_ids` into one `ts_packed_z[]` payload unpacked lazily on first use of each
+   grammar (`bx_language_install` in src/c/syntax.c)."""
+import concurrent.futures, os, re, struct, subprocess, sys, tempfile
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 grammars = os.path.join(root, 'vendor/grammars')
 MARK = '// Packed by tools/pack_tables.py.'
+MARK_Z = '// Zstd-packed by tools/pack_tables.py.'
 
-PROGRAM = r'''
+def zstd_compress(data: bytes) -> bytes:
+    try:
+        from compression import zstd
+        return zstd.compress(data, level=19)
+    except ImportError:
+        return subprocess.check_output(['zstd', '-19', '--single-segment', '-c'], input=data, stderr=subprocess.DEVNULL)
+
+STAGE1 = r'''
 #include "parser.c"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #define N STATE_COUNT
 #define S SYMBOL_COUNT
-// Number the distinct records of `k` among `n`, in the order they come. Returns how many there are.
 static unsigned number(const uint16_t *all, size_t n, size_t k, uint16_t *id, uint16_t *out) {
   size_t room = 1;
   while (room < n * 2) room *= 2;
@@ -45,7 +53,6 @@ static void print(const uint16_t *x, size_t n) {
   for (size_t i = 0; i < n; i++) printf("%u,%s", x[i], i % 32 == 31 || i + 1 == n ? "\n" : "");
 }
 int main(void) {
-  // The whole table, by column.
   uint16_t *whole = calloc((size_t)S * N, 2);
   for (size_t i = 0; i < LARGE_STATE_COUNT; i++) for (size_t s = 0; s < S; s++) whole[s * N + i] = ts_parse_table[i][s];
 #if STATE_COUNT > LARGE_STATE_COUNT
@@ -53,12 +60,10 @@ int main(void) {
     const uint16_t *p = &ts_small_parse_table[ts_small_parse_table_map[i - LARGE_STATE_COUNT]];
     for (unsigned groups = *p++; groups; groups--) {
       uint16_t value = *p++;
-      // As in a search, the first place that names a symbol counts.
       for (unsigned n = *p++; n; n--, p++) if (!whole[(size_t)*p * N + i]) whole[(size_t)*p * N + i] = value;
     }
   }
 #endif
-  // Equal columns become one, and each is followed by the one most like it.
   uint16_t *same = malloc(S * 2), *cols = malloc((size_t)S * N * 2);
   unsigned count = number(whole, S, N, same, cols);
   unsigned *place = malloc(count * sizeof *place), last = 0;
@@ -78,7 +83,6 @@ int main(void) {
   }
   uint16_t *column = malloc(S * 2);
   for (size_t s = 0; s < S; s++) column[s] = (uint16_t)place[same[s]];
-  // Rows of pieces of blocks. Block 0 and piece 0 are the empty ones, which the row in front makes sure of.
   size_t width = (count + 31) / 32, n = (N + 1) * width;
   uint16_t *cells = calloc(n * 32, 2);
   for (size_t i = 0; i < N; i++) for (unsigned c = 0; c < count; c++) cells[((i + 1) * width) * 32 + c] = cols[(size_t)order[c] * N + i];
@@ -86,7 +90,6 @@ int main(void) {
   unsigned block_count = number(cells, n * 8, 4, block, blocks);
   uint16_t *piece = malloc(n * 2), *pieces = malloc(n * 8 * 2);
   unsigned piece_count = number(block, n, 8, piece, pieces);
-  // Read it back as the library will.
   for (size_t i = 0; i < N; i++) for (size_t s = 0; s < S; s++) {
     unsigned c = column[s];
     uint16_t b = pieces[piece[(i + 1) * width + (c >> 5)] * 8 + (c >> 2 & 7)];
@@ -104,35 +107,101 @@ int main(void) {
 }
 '''
 
+STAGE2 = r'''
+#include "parser.c"
+#include <stdio.h>
+#include <stdlib.h>
+int main(void) {
+  size_t spt_n = sizeof(ts_small_parse_table) / sizeof(uint16_t);
+  size_t spt = sizeof(ts_small_parse_table);
+  size_t pa = sizeof(ts_parse_actions);
+  size_t lm = sizeof(ts_lex_modes);
+  size_t ps = HAS_PS ? sizeof(PS_ARR) : 0;
+  fprintf(stderr, "%u %u %u %zu %zu %zu %zu\n",
+          ts_small_parse_table_map[0], ts_small_parse_table_map[1], ts_small_parse_table_map[2],
+          spt, pa, lm, ps);
+  // Byte-split small_parse_table (low bytes then high bytes) for better compression.
+  uint8_t *split = malloc(spt);
+  for (size_t i = 0; i < spt_n; i++) {
+    split[i] = (uint8_t)(ts_small_parse_table[i] & 0xff);
+    split[spt_n + i] = (uint8_t)(ts_small_parse_table[i] >> 8);
+  }
+  fwrite(split, 1, spt, stdout);
+  free(split);
+  fwrite(ts_parse_actions, 1, pa, stdout);
+  fwrite(ts_lex_modes, 1, lm, stdout);
+  if (ps) fwrite(PS_ARR, 1, ps, stdout);
+  return 0;
+}
+'''
+
+def run_helper(path, text, code, extra_defs=()):
+    with tempfile.TemporaryDirectory() as d:
+        main, exe = os.path.join(d, 'main.c'), os.path.join(d, 'main')
+        open(main, 'w').write(code)
+        stubs = os.path.join(d, 'stubs.c')
+        open(stubs, 'w').write(''.join(f'void {f}(void) {{}}\n' for f in sorted(set(re.findall(r'\w+_external_scanner_(?:create|destroy|scan|serialize|deserialize)\b', text)))))
+        cmd = [os.environ.get('CC', 'cc'), '-O2', '-w', *extra_defs, '-I', os.path.dirname(path), '-I', os.path.join(root, 'vendor/tree-sitter/include'), '-I', os.path.join(root, 'vendor/tree-sitter/src'), main, stubs, '-o', exe]
+        subprocess.run(cmd, check=True)
+        return subprocess.run([exe], capture_output=True)
+
 def pack(name):
     path = os.path.join(grammars, name, 'parser.c')
     text = open(path).read()
-    if MARK in text: return name, None
-    with tempfile.TemporaryDirectory() as dir:
-        main, exe = os.path.join(dir, 'main.c'), os.path.join(dir, 'main')
-        open(main, 'w').write(PROGRAM)
-        # Stands in for the scanner: the program never parses.
-        stubs = os.path.join(dir, 'stubs.c')
-        open(stubs, 'w').write(''.join(f'void {f}(void) {{}}\n' for f in sorted(set(re.findall(r'\w+_external_scanner_(?:create|destroy|scan|serialize|deserialize)\b', text)))))
-        subprocess.run([os.environ.get('CC', 'cc'), '-O2', '-w', '-I', os.path.dirname(path), main, stubs, '-o', exe], check=True)
-        done = subprocess.run([exe], capture_output=True, text=True)
-    if done.returncode: sys.exit(f'{name}: {done.stderr}')
-    # The first of the three gives way to the new ones, once the others are gone.
-    for array, new in [(r'uint16_t ts_parse_table\[LARGE_STATE_COUNT\]\[SYMBOL_COUNT\]', None), (r'uint16_t ts_small_parse_table\[\]', ''),
-                       (r'uint32_t ts_small_parse_table_map\[\]', '')]:
-        # A grammar with only large states has just the first.
-        text, n = re.subn(r'static (?:const )?' + array + r' = \{\n.*?\n\};\n', '@TABLES@' if new is None else '', text, count=1, flags=re.S)
-        if not n and new is None: sys.exit(f'{name}: no {array}')
-    text = text.replace('@TABLES@', MARK + '\n' + done.stdout)
-    text, n = re.subn(r'\.parse_table = [^,]*,', '.parse_table = ts_parse_table,', text)
-    if n != 1: sys.exit(f'{name}: no .parse_table')
-    if '.small_parse_table =' not in text:
-        text = text.replace('.parse_table = ts_parse_table,', '.parse_table = ts_parse_table,\n    .small_parse_table = ts_small_parse_table,\n    .small_parse_table_map = ts_small_parse_table_map,')
+    if MARK_Z in text: return name, None
+    # Stage 1: pack parse_table + small_parse_table if not already packed.
+    if MARK not in text:
+        done = run_helper(path, text, STAGE1)
+        if done.returncode: sys.exit(f'{name} stage1: {done.stderr.decode()}')
+        for array, new in [(r'uint16_t ts_parse_table\[LARGE_STATE_COUNT\]\[SYMBOL_COUNT\]', None), (r'uint16_t ts_small_parse_table\[\]', ''),
+                           (r'uint32_t ts_small_parse_table_map\[\]', '')]:
+            text, n = re.subn(r'static (?:const )?' + array + r' = \{\n.*?\n\};\n', '@TABLES@' if new is None else '', text, count=1, flags=re.S)
+            if not n and new is None: sys.exit(f'{name}: no {array}')
+        text = text.replace('@TABLES@', MARK + '\n' + done.stdout.decode())
+        text, n = re.subn(r'\.parse_table = [^,]*,', '.parse_table = ts_parse_table,', text)
+        if n != 1: sys.exit(f'{name}: no .parse_table')
+        if '.small_parse_table =' not in text:
+            text = text.replace('.parse_table = ts_parse_table,', '.parse_table = ts_parse_table,\n    .small_parse_table = ts_small_parse_table,\n    .small_parse_table_map = ts_small_parse_table_map,')
+        open(path, 'w').write(text)
+
+    # Stage 2: zstd-compress small_parse_table (byte-split) + parse_actions + lex_modes + primary_state_ids.
+    has_ps = 'ts_primary_state_ids' in text
+    defs = ['-DHAS_PS=1', '-DPS_ARR=ts_primary_state_ids'] if has_ps else ['-DHAS_PS=0', '-DPS_ARR=ts_parse_table']
+    done2 = run_helper(path, text, STAGE2, defs)
+    if done2.returncode: sys.exit(f'{name} stage2: {done2.stderr.decode()}')
+    w, p_off, b_off, spt_b, pa_b, lm_b, ps_b = [int(x) for x in done2.stderr.decode().split()]
+    comp = zstd_compress(done2.stdout)
+
+    # Remove the 4 uncompressed arrays and replace with ts_packed_z[] + extended map[8].
+    for pat in [
+        r'static const uint16_t ts_small_parse_table\[\] = \{\n.*?\n\};\n',
+        r'static const uint32_t ts_small_parse_table_map\[\] = \{.*?\};\n',
+        r'static (?:const )?TSParseActionEntry ts_parse_actions\[\] = \{\n.*?\n\};\n',
+        r'static (?:const )?TSLex(?:er)?Mode ts_lex_modes\[STATE_COUNT\] = \{\n.*?\n\};\n',
+        r'static (?:const )?TSStateId ts_primary_state_ids\[STATE_COUNT\] = \{\n.*?\n\};\n',
+    ]:
+        text = re.sub(pat, '', text, count=1, flags=re.S)
+
+    lines = [MARK_Z, 'static const uint8_t ts_packed_z[] = {']
+    for i in range(0, len(comp), 24):
+        lines.append('  ' + ','.join(str(b) for b in comp[i:i + 24]) + ',')
+    lines.append('};')
+    lines.append(f'static const uint32_t ts_small_parse_table_map[8] = {{{w}, {p_off}, {b_off}, {len(comp)}, {spt_b}, {pa_b}, {lm_b}, {ps_b}}};')
+    text = text.replace(MARK + '\n', '\n'.join(lines) + '\n', 1)
+
+    for old, new in [
+        (r'\.small_parse_table = [^,]*,', '.small_parse_table = (const uint16_t *)ts_packed_z,'),
+        (r'\.parse_actions = [^,]*,', '.parse_actions = NULL,'),
+        (r'\.lex_modes = [^,]*,', '.lex_modes = NULL,'),
+        (r'\.primary_state_ids = [^,]*,', '.primary_state_ids = NULL,'),
+    ]:
+        text = re.sub(old, new, text)
+
     open(path, 'w').write(text)
-    return name, int(done.stderr)
+    return name, len(comp)
 
 def main(names):
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for name, size in pool.map(pack, names or sorted(d for d in os.listdir(grammars) if os.path.isdir(os.path.join(grammars, d)))):
-            print(name, 'was packed before' if size is None else f'{size} bytes')
+            print(name, 'was zstd-packed before' if size is None else f'{size} bytes compressed')
 if __name__ == '__main__': main(sys.argv[1:])
