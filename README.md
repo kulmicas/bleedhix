@@ -2,6 +2,17 @@
 
 A modal terminal editor written in Blood, with Helix-style keys. macOS and Linux.
 
+## Install on Mac
+
+```sh
+brew install kulmicas/tap/bleedhix
+bx file.rs
+```
+
+Needs Apple Silicon and macOS 15 or newer.
+
+## Build from source
+
 ```sh
 blood pkg fetch
 blood build -o build/bx
