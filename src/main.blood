@@ -38,7 +38,7 @@ pub fn main() -> u8 {
             match a {
                 "--" => raw_files = true
                 "--help" | "-h" => { let _ = try std.sys.Stdio.write_out(std.bytes.of_str(USAGE)); return 0 }
-                "--version" | "-V" => { let _ = try std.sys.Stdio.write_out(b"bx 0.1.1\n"); return 0 }
+                "--version" | "-V" => { let _ = try std.sys.Stdio.write_out(b"bx 0.1.2\n"); return 0 }
                 "--vsplit" => split = .Some(Where.Right)
                 "--hsplit" => split = .Some(Where.Below)
                 "-c" | "--config" => { if i >= args.len() { std.sys.Stdio.eprintln("bx: $a needs a file"); return 2 }; config = e.full_path(args[i]); i += 1 }
