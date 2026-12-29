@@ -20,6 +20,8 @@ pub struct Lang {
     pub tab_width: u64 = 4
     /// Words that, ending a line, indent the next one.
     pub opens: Vec<str> = []
+    /// Words that, starting a line, indent the next one, unless `end` ends it.
+    pub starts: Vec<str> = []
 }
 
 /// How to start a language server. `config` is the JSON it is given.
@@ -64,6 +66,7 @@ pub fn Langs.read(mut l: Langs, doc: toml.Value) {
         if words_in(x, "comment-token") is .Some(w) { l.all[at].comments = w }
         if words_in(x, "comment-tokens") is .Some(w) { l.all[at].comments = w }
         if words_in(x, "opens") is .Some(w) { l.all[at].opens = w }
+        if words_in(x, "starts") is .Some(w) { l.all[at].starts = w }
         if x.get_table("block-comment-tokens") is .Some(b) { l.all[at].block = Block { open: b.get_str("start") ?? "", close: b.get_str("end") ?? "" } }
         if x.get_array("language-servers") is .Some(list) {
             let names: Vec<str> = []
@@ -105,6 +108,8 @@ pub fn Langs.find(l: Langs, name: str) -> Option<u64> {
 pub fn Langs.of_file(l: Langs, path: str, first: str) -> str {
     let name = std.path.file_name(path) ?? ""
     for x in l.all { if x.files.contains(name) { return x.name.clone() } }
+    // `Dockerfile.*` is any name that goes on after the dot.
+    for x in l.all { for f in x.files { if f.ends_with(".*") && name.starts_with(f[0..f.len() - 1]) { return x.name.clone() } } }
     // The longest extension wins: `a.d.ts` is tried as `d.ts`, then `ts`.
     for i in 0..name.len() {
         if name.byte(i) != '.' { continue }

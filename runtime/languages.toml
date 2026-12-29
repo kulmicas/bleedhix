@@ -2,21 +2,24 @@
 # hx2's, and wins where both say something.
 #
 # Besides hx2's fields: `names` are what code fences and other languages call it, `opens` are
-# words that, ending a line, indent the next one.
+# words that, ending a line, indent the next one, and `starts` those that do so starting it.
 
 [language-server]
 bash-language-server = { command = "bash-language-server", args = ["start"] }
 # The installer does not put it on PATH.
 blood = { command = "sh", args = ["-c", "PATH=\"$PATH:$HOME/.blood/bin\" exec blood lsp"] }
 clangd = { command = "clangd" }
+docker-langserver = { command = "docker-langserver", args = ["--stdio"] }
 gopls = { command = "gopls" }
 lua-language-server = { command = "lua-language-server" }
 marksman = { command = "marksman", args = ["server"] }
 pyright = { command = "pyright-langserver", args = ["--stdio"] }
 ruff = { command = "ruff", args = ["server"] }
+ruby-lsp = { command = "ruby-lsp" }
 rust-analyzer = { command = "rust-analyzer" }
 tailwindcss-ls = { command = "tailwindcss-language-server", args = ["--stdio"] }
 taplo = { command = "taplo", args = ["lsp", "stdio"] }
+tinymist = { command = "tinymist" }
 typescript-language-server = { command = "typescript-language-server", args = ["--stdio"] }
 vscode-css-language-server = { command = "vscode-css-language-server", args = ["--stdio"], config = { provideFormatter = true, css = { validate = { enable = true } } } }
 vscode-html-language-server = { command = "vscode-html-language-server", args = ["--stdio"], config = { provideFormatter = true } }
@@ -43,7 +46,7 @@ indent = { tab-width = 2, unit = "  " }
 [[language]]
 name = "cpp"
 names = ["c++", "cc", "cxx", "hpp"]
-file-types = ["cc", "hh", "cpp", "hpp", "cxx", "hxx", "c++", "h++", "ipp", "tpp", "ino", "cu", "cuh"]
+file-types = ["cc", "hh", "cpp", "hpp", "cxx", "hxx", "c++", "h++", "ipp", "tpp", "inl", "ino", "cu", "cuh"]
 roots = ["compile_commands.json", ".clangd"]
 comment-tokens = ["//"]
 block-comment-tokens = { start = "/*", end = "*/" }
@@ -140,14 +143,14 @@ indent = { tab-width = 2, unit = "  " }
 [[language]]
 name = "json"
 names = ["jsonc"]
-file-types = ["json", "jsonc", "geojson", "ipynb", "webmanifest", "flake.lock", ".babelrc", ".jscsrc"]
+file-types = ["json", "jsonc", "geojson", "ipynb", "webmanifest", "importmap", "jsonld", "flake.lock", "composer.lock", "Pipfile.lock", "deno.lock", "bun.lock", ".babelrc", ".eslintrc", ".jscsrc", ".prettierrc", ".swcrc"]
 language-servers = ["vscode-json-language-server"]
 indent = { tab-width = 2, unit = "  " }
 
 [[language]]
 name = "bash"
 names = ["sh", "shell", "zsh"]
-file-types = ["sh", "bash", "zsh", "ksh", ".bashrc", ".bash_profile", ".profile", ".zshrc", ".zshenv", ".zprofile", "PKGBUILD"]
+file-types = ["sh", "bash", "zsh", "ksh", ".bashrc", ".bash_profile", ".bash_aliases", ".bash_logout", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".envrc", "PKGBUILD"]
 shebangs = ["sh", "bash", "dash", "zsh", "ksh"]
 comment-tokens = ["#"]
 language-servers = ["bash-language-server"]
@@ -170,7 +173,7 @@ file-types = []
 
 [[language]]
 name = "toml"
-file-types = ["toml", "pdm.lock", "poetry.lock", "Cargo.lock", "uv.lock"]
+file-types = ["toml", "Pipfile", "pdm.lock", "poetry.lock", "Cargo.lock", "uv.lock"]
 comment-tokens = ["#"]
 language-servers = ["taplo"]
 indent = { tab-width = 2, unit = "  " }
@@ -178,7 +181,7 @@ indent = { tab-width = 2, unit = "  " }
 [[language]]
 name = "yaml"
 names = ["yml"]
-file-types = ["yml", "yaml"]
+file-types = ["yml", "yaml", "cff", ".clang-format", ".clang-tidy", ".clangd"]
 comment-tokens = ["#"]
 language-servers = ["yaml-language-server"]
 indent = { tab-width = 2, unit = "  " }
@@ -194,3 +197,50 @@ block-comment-tokens = { start = "--[[", end = "]]" }
 language-servers = ["lua-language-server"]
 indent = { tab-width = 2, unit = "  " }
 opens = ["then", "do", "else", "repeat"]
+
+[[language]]
+name = "ruby"
+names = ["rb"]
+file-types = ["rb", "rake", "gemspec", "ru", "podspec", "jbuilder", "Gemfile", "Rakefile", "Guardfile", "Podfile", "Fastfile", "Brewfile", "Vagrantfile", "Capfile", ".irbrc", ".pryrc"]
+shebangs = ["ruby"]
+roots = ["Gemfile"]
+comment-tokens = ["#"]
+language-servers = ["ruby-lsp"]
+indent = { tab-width = 2, unit = "  " }
+opens = ["do", "then", "else", "begin", "|"]
+starts = ["class", "module", "def", "if", "elsif", "unless", "case", "when", "in", "while", "until", "for", "rescue", "ensure"]
+
+[[language]]
+name = "erb"
+grammar = "embedded_template"
+file-types = ["erb"]
+roots = ["Gemfile"]
+block-comment-tokens = { start = "<%#", end = "%>" }
+indent = { tab-width = 2, unit = "  " }
+
+[[language]]
+name = "typst"
+names = ["typ"]
+file-types = ["typ", "typst"]
+roots = ["typst.toml"]
+comment-tokens = ["//"]
+block-comment-tokens = { start = "/*", end = "*/" }
+language-servers = ["tinymist"]
+indent = { tab-width = 2, unit = "  " }
+
+[[language]]
+name = "dockerfile"
+names = ["docker"]
+file-types = ["dockerfile", "containerfile", "Dockerfile", "Dockerfile.*", "Containerfile", "Containerfile.*"]
+comment-tokens = ["#"]
+language-servers = ["docker-langserver"]
+indent = { tab-width = 2, unit = "  " }
+
+[[language]]
+name = "make"
+names = ["makefile"]
+file-types = ["mk", "mak", "make", "Makefile", "makefile", "GNUmakefile", "Makefile.*"]
+shebangs = ["make", "gmake"]
+comment-tokens = ["#"]
+indent = { tab-width = 4, unit = "\t" }
+opens = [":"]

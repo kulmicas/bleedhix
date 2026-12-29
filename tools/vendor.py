@@ -4,7 +4,8 @@
 usage: vendor.py LIBRARY_DIR GRAMMARS_DIR BLOOD_GRAMMAR_DIR
 
 LIBRARY_DIR holds tree-sitter's include/ and src/ (the copy in the tree-house-bindings
-crate), GRAMMARS_DIR one checkout per grammar (hx2's runtime/grammars/sources).
+crate), GRAMMARS_DIR one checkout per grammar (hx2's runtime/grammars/sources, and beside them
+ruby and embedded-template from github.com/tree-sitter).
 
 Then it applies vendor/tree-sitter/bleedhix.patch, packs the parse tables and works out the
 facts about each query. After changing the copy of tree-sitter, write the patch anew:
@@ -16,9 +17,10 @@ import os, re, shutil, subprocess, sys
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 lib, grammars, blood = sys.argv[1:]
 # name: (checkout, directory in it)
-LANGS = {n: (n, '.') for n in 'c cpp rust python go javascript html css json bash toml yaml lua'.split()}
+LANGS = {n: (n, '.') for n in 'c cpp rust python go javascript html css json bash toml yaml lua ruby typst dockerfile make'.split()}
 LANGS |= {'typescript': ('typescript', 'typescript'), 'tsx': ('typescript', 'tsx'),
-          'markdown': ('markdown', 'tree-sitter-markdown'), 'markdown_inline': ('markdown', 'tree-sitter-markdown-inline')}
+          'markdown': ('markdown', 'tree-sitter-markdown'), 'markdown_inline': ('markdown', 'tree-sitter-markdown-inline'),
+          'embedded_template': ('embedded-template', '.')}
 
 def copy(a, b):
     os.makedirs(os.path.dirname(b), exist_ok=True)
@@ -63,8 +65,9 @@ for a, b in [('#include <vector>', '#include "vector.h"'), ('using std::vector;'
     s = s.replace(a, b)
 s = s.replace('<tree_sitter/parser.h>', '"tree_sitter/parser.h"')
 open(y, 'w').write(s)
-for f, a, b in [('parser.c', '<tree_sitter/parser.h>', '"tree_sitter/parser.h"'), ('schema.generated.cc', 'namespace', '#include <stdint.h>\nnamespace')]:
-    p = os.path.join(root, 'vendor/grammars/yaml', f)
+for f, a, b in [('yaml/parser.c', '<tree_sitter/parser.h>', '"tree_sitter/parser.h"'), ('make/parser.c', '<tree_sitter/parser.h>', '"tree_sitter/parser.h"'),
+                ('yaml/schema.generated.cc', 'namespace', '#include <stdint.h>\nnamespace')]:
+    p = os.path.join(root, 'vendor/grammars', f)
     s = open(p).read()
     assert a in s, a
     open(p, 'w').write(s.replace(a, b, 1))

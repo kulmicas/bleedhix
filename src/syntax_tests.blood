@@ -18,7 +18,7 @@ fn showing(lang: str, text: str) -> Editor needs { Ts } {
 test "every grammar and query file loads" {
     provide { Ts } {
         let l = known()
-        assert l.all.len() == 19
+        assert l.all.len() == 24
         let s = Syntaxes.new()
         let bad: Vec<str> = []
         for i in 0..l.all.len() {
@@ -28,17 +28,19 @@ test "every grammar and query file loads" {
                 if s.ready(l, i, q) == src.is_empty() { bad.push("${l.all[i].name} ${QUERY_FILES[q]}") }
             }
             // A query that inherits says little itself, so count.
-            if s.grammars[i].queries[HIGHLIGHTS].names.len() < 4 { bad.push("${l.all[i].name} has too few colours") }
+            // ERB colours only its tags; the rest is HTML and Ruby.
+            if l.all[i].name != "erb" && s.grammars[i].queries[HIGHLIGHTS].names.len() < 4 { bad.push("${l.all[i].name} has too few colours") }
             if s.id_of(i) == 0 { bad.push(l.all[i].name.clone()) }
         }
         assert std.text.join(bad, ", ") == ""
     }
 }
 
-const SAMPLES: [(str, str); 18] = [
+const SAMPLES: [(str, str); 23] = [
     ("blood", "src/search.blood"), ("c", "vendor/tree-sitter/src/tree.c"), ("cpp", "tests/syntax/a.cpp"), ("rust", "tests/syntax/a.rs"), ("python", "tests/syntax/a.py"), ("go", "tests/syntax/a.go"),
     ("typescript", "tests/syntax/a.ts"), ("tsx", "tests/syntax/a.tsx"), ("javascript", "tests/syntax/a.js"), ("html", "tests/syntax/a.html"), ("css", "tests/syntax/a.css"), ("bash", "tests/syntax/a.sh"),
     ("lua", "tests/syntax/a.lua"), ("yaml", "tests/syntax/a.yaml"), ("json", "tests/syntax/a.json"), ("toml", "tests/syntax/a.toml"), ("markdown", "tests/syntax/a.md"), ("markdown", "tests/hx2/README.md"),
+    ("ruby", "tests/syntax/a.rb"), ("erb", "tests/syntax/a.html.erb"), ("typst", "tests/syntax/a.typ"), ("dockerfile", "tests/syntax/Dockerfile"), ("make", "tests/syntax/Makefile"),
 ]
 
 /// Whether the tree kept through the edits is the one a parse from nothing gives.
@@ -159,5 +161,31 @@ test "every built-in theme loads, and one that inherits shows its own colors" {
         assert dark.fg == .Some(terminal.hex_color(0xDC1F3A))
         assert e.load_theme("blood-light")
         assert e.syntaxes.theme.look("keyword").fg == .Some(terminal.hex_color(0xCC1833))
+    }
+}
+
+test "a file's name says its language" {
+    provide { Ts } {
+        let l = known()
+        let bad: Vec<str> = []
+        for (name, lang) in [("a.rb", "ruby"), ("Gemfile", "ruby"), ("show.html.erb", "erb"), ("a.typ", "typst"), ("Dockerfile", "dockerfile"), ("Dockerfile.dev", "dockerfile"), ("api.dockerfile", "dockerfile"),
+            ("Dockerfiles", ""), ("Makefile", "make"), ("rules.mk", "make"), ("composer.lock", "json"), ("Pipfile", "toml"), (".clangd", "yaml"), (".bash_aliases", "bash"), ("a.svg", ""), (".env", "")] {
+            if l.of_file("/x/$name", "") != lang { bad.push("$name is ${l.of_file("/x/$name", "")}") }
+        }
+        assert l.of_file("/x/run", "#!/usr/bin/env ruby") == "ruby"
+        assert std.text.join(bad, ", ") == ""
+    }
+}
+
+test "a new line in Ruby goes in after what an end closes" {
+    provide { Ts } {
+        let bad: Vec<str> = []
+        for (line, more) in [("def area(w)", true), ("class Box < Shape", true), ("  if a > b", true), ("else", true), ("list.each do |x|", true), ("loop do", true), ("when 1", true),
+            ("end", false), ("define(x)", false), ("if a then b end", false), ("puts x if y", false), ("# if so", false), ("x = 1", false)] {
+            let e = showing("ruby", "$line\n")
+            let own = if line.starts_with("  ") { "  " } else { "" }
+            if indent_after(e, 0, line.len()) != (if more { "$own  " } else { own }) { bad.push(line.clone()) }
+        }
+        assert std.text.join(bad, ", ") == ""
     }
 }

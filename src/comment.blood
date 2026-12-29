@@ -204,8 +204,10 @@ pub fn indent_after(e: Editor, line: u64, at: u64) -> str {
     for w in l.opens {
         if !code.ends_with(w) { continue }
         let k = code.len() - w.len()
-        more = more || w == ":" || k == 0 || is_blank(code.byte(k - 1)) || code.byte(k - 1) == ';'
+        more = more || w == ":" || w == "|" || k == 0 || is_blank(code.byte(k - 1)) || code.byte(k - 1) == ';'
     }
+    let words = code.trim()
+    for w in l.starts { more = more || words.starts_with(w) && !words.ends_with("end") && (words.len() == w.len() || words.byte(w.len()) == ' ') }
     if more { "$base${e.docs[e.here()].indent}" } else { base }
 }
 

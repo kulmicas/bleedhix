@@ -11,8 +11,9 @@
 _Static_assert(sizeof(TSParseActionEntry) == 8, "TSParseActionEntry size");
 _Static_assert(sizeof(TSLexMode) == 4 && sizeof(TSLexerMode) == 6, "TSLexMode size");
 
-#define LANGUAGES(X) X(bash) X(blood) X(c) X(cpp) X(css) X(go) X(html) X(javascript) X(json) X(lua) \
-  X(markdown) X(markdown_inline) X(python) X(rust) X(toml) X(tsx) X(typescript) X(yaml)
+#define LANGUAGES(X) X(bash) X(blood) X(c) X(cpp) X(css) X(dockerfile) X(embedded_template) X(go) X(html) \
+  X(javascript) X(json) X(lua) X(make) X(markdown) X(markdown_inline) X(python) X(ruby) X(rust) X(toml) X(tsx) \
+  X(typescript) X(typst) X(yaml)
 #define DECLARE(n) const TSLanguage *tree_sitter_##n(void);
 LANGUAGES(DECLARE)
 

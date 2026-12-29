@@ -1,0 +1,11 @@
+<%# The list of boxes %>
+<h1 class="title"><%= @title %></h1>
+<% if @boxes.any? %>
+  <ul id="boxes">
+    <% @boxes.each do |box| %>
+      <li data-id="<%= box.id %>"><%= link_to box.name, box_path(box), class: "link" %></li>
+    <% end %>
+  </ul>
+<% else %>
+  <p>Nothing here.</p>
+<% end %>
