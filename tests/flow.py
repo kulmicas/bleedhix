@@ -550,6 +550,43 @@ def a_file_is_not_read_while_it_is_being_written(e):
     assert e.text("a.txt") == "".join(f"part {i}\n" for i in range(29)) + "Xpart 29\n"
 
 
+@case({"a.txt": "a needle\n", "b.txt": "it needs\n", "c.txt": "none\n", "d.txt": "zebra\n"}, ["b.txt"])
+def a_search_that_grows_misses_nothing(e):
+    e.send(" /", "need")
+    e.wait(0.3)
+    e.send("le")
+    e.wait(0.3)
+    e.send(RET, "iX", ESC, ":w" + RET)
+    assert e.text("a.txt") == "a Xneedle\n"
+    # Not what the letters say, but a pattern: it may be in files that had no match.
+    e.send(" /", "zq")
+    e.wait(0.3)
+    e.send("|zeb")
+    e.wait(0.3)
+    e.send(RET, "iX", ESC, ":w" + RET)
+    assert e.text("d.txt") == "Xzebra\n"
+    # A file that got its match after the last search was closed.
+    e.send(" /", "needl")
+    e.wait(0.3)
+    e.send(ESC)
+    (e.dir / "c.txt").write_text("needles\n")
+    e.send(" /", "needles")
+    e.wait(0.3)
+    e.send(RET, "iX", ESC, ":w" + RET)
+    assert e.text("c.txt") == "Xneedles\n"
+
+
+@case({"a.c": "".join(f"int f{i}(void) {{ return {i}; }}\n" + "/* */\n" * (i == 5) for i in range(20000))}, ["a.c"])
+def colours_follow_without_another_key(e):
+    e.send("ggO")
+    e.wait(0.5)
+    e.shown()
+    # The first functions are a comment now: the same letters in another colour.
+    e.send("/*")
+    e.wait(0.5)
+    assert "return" in e.shown()
+
+
 def run(name):
     f, args, how = CASES[name]
     e = Editor(*args, **how)

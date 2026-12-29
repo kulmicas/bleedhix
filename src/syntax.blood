@@ -151,9 +151,11 @@ pub struct Syntaxes {
 
 pub fn Syntaxes.new() -> Syntaxes { Syntaxes { looks: [Look {}], theme: Theme { looks: Map.new() }, match_buf: Vec.filled(8192, 0) } }
 
-/// Time a parse may take before the screen is drawn without it; a file's first may take longer,
-/// so that it does not appear plain and then change.
-const PARSE_US: u64 = 6000
+/// Time a parse may take before the screen is drawn without it, so that a typed letter does not wait for the
+/// colours; a file's first may take longer, so that it does not appear plain and then change.
+const PARSE_US: u64 = 300
+/// Time an unfinished parse gets before keys are looked at again.
+const PARSE_ON_US: u64 = 2000
 const FIRST_PARSE_US: u64 = 25000
 /// Text past this size stays plain; a tree takes many times the memory of its text.
 const LARGEST_PARSED: u64 = 16_000_000
@@ -374,6 +376,18 @@ pub fn Editor.parse_doc(mut e: Editor, d: u64, budget_us: u64) -> bool needs { T
     e.docs[d].syntax.tree = tree
     e.docs[d].syntax.version = version
     true
+}
+
+/// Go on with a parse that ran out of time. Answers whether it is done now, and there are colours to draw.
+pub fn Editor.parse_on(mut e: Editor) -> bool needs { Ts } {
+    let (id, _) = e.syntaxes.parsing ?? { return false }
+    if e.doc_at(id) is .Some(d) {
+        if e.parse_doc(d, PARSE_ON_US) { e.syntaxes.parsing = .None; return true }
+        if e.docs[d].syntax.lang != NO_LANG && e.docs[d].text.len() <= LARGEST_PARSED { return false }
+    }
+    // The document is closed, or no longer one to parse.
+    e.syntaxes.parsing = .None
+    false
 }
 
 /// Find and parse the text in other languages that touches `at`, or with `around` holds all of

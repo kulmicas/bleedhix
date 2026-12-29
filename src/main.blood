@@ -109,8 +109,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             frames += 1
             let n = u.present(frames)
             if !h.show(mut u, n) { break }
-            // A parse that ran out of time goes on in the next frame.
-            dirty = e.syntaxes.parsing.is_some()
+            dirty = false
             typed = false
             e.now_ns = std.perf.now_ns()
             drawn = e.now_ns
@@ -188,6 +187,8 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
         }
         e.now_ns = std.perf.now_ns()
         if serve_shells(mut shells, mut e, mut output, mut typed) { dirty = true }
+        // Drawn at once, so that the colours follow the text closely.
+        if !typed && e.parse_on() { typed = true }
         if e.serve() { dirty = true }
         if e.look_at_files() { dirty = true }
         if io.read_bases(mut e) { dirty = true }

@@ -7,7 +7,23 @@ const LARGEST: u64 = 10_000_000
 const LONGEST_LIST: u64 = 500_000
 
 /// What a picker's entries are being gathered with.
-pub struct Gather { pub round: u64 = 0, pub title: str = "", pub walk: Option<walk.Walk> = .None, pub regex: Option<Regex> = .None, pub git: Option<Child> = .None }
+pub struct Gather {
+    pub round: u64 = 0
+    pub title: str = ""
+    pub walk: Option<walk.Walk> = .None
+    pub regex: Option<Regex> = .None
+    pub git: Option<Child> = .None
+    /// The search under way, where, and the files it found something in.
+    pub query: str = ""
+    pub dir: str = ""
+    pub found: Vec<str> = []
+    /// Whether it got to its end, so that no other file has a match.
+    pub whole: bool = false
+    /// Whether the search before this one ruled out all files but `among`, and how many of those are done.
+    pub narrowed: bool = false
+    pub among: Vec<str> = []
+    pub done: u64 = 0
+}
 
 priv fn walk_of(dir: str) -> walk.Walk {
     let o = walk.Options.new([dir.clone()])
@@ -19,6 +35,8 @@ priv fn walk_of(dir: str) -> walk.Walk {
 pub fn Io.feed(mut io: Io, mut e: Editor) -> (bool, bool) needs { std.sys.Fs, std.sys.Env, Sys } {
     let .Some(p) = std.mem.take(mut e.picker) else {
         if io.gather.git is .Some(_) { io.stop_git() }
+        // Files may change before the next search.
+        io.gather.whole = false
         return (false, false)
     }
     let before_n = p.texts.len()
@@ -96,20 +114,42 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
         .Matches { dir } => {
             if io.gather.round != p.round || io.gather.title != p.title {
                 let r: Option<Regex> = .Some(Regex.new(p.query) catch { regex.Refused { .. } => { p.note = "invalid pattern"; p.feeding = false; return } })
-                io.gather = Gather { round: p.round, title: p.title.clone(), walk: .Some(walk_of(dir)), regex: move r }
+                // What contains the last search is only in files that had that.
+                let less = io.gather.whole && io.gather.dir == dir && p.query.contains(io.gather.query) && is_literal(p.query)
+                let among: Vec<str> = if less { std.mem.take(mut io.gather.found) } else { [] }
+                io.gather = Gather { round: p.round, title: p.title.clone(), walk: .Some(walk_of(dir)), regex: move r, query: p.query.clone(), dir: dir.clone(), narrowed: less, among: move among }
             }
             let .Some(w) = std.mem.take(mut io.gather.walk) else { p.feeding = false; return }
             let .Some(r) = std.mem.take(mut io.gather.regex) else { p.feeding = false; return }
             while std.perf.now_ns() < end {
-                let f = w.next() ?? { p.feeding = false; return }
-                if f.kind is .Dir { continue }
-                e.search_file(mut r, mut p, f.path, "$dir/")
+                let path = ""
+                if io.gather.narrowed {
+                    if io.gather.done == io.gather.among.len() { io.gather.whole = true; p.feeding = false; return }
+                    path = io.gather.among[io.gather.done].clone()
+                    io.gather.done += 1
+                } else {
+                    let f = w.next() ?? { io.gather.whole = true; p.feeding = false; return }
+                    if f.kind is .Dir { continue }
+                    path = f.path.clone()
+                }
+                let before = p.texts.len()
+                e.search_file(mut r, mut p, path, "$dir/")
+                if p.texts.len() > before { io.gather.found.push(path) }
                 if p.texts.len() >= MOST_MATCHES { p.note = "only the first $MOST_MATCHES matches"; p.feeding = false; return }
             }
             io.gather.walk = .Some(move w)
             io.gather.regex = .Some(move r)
         }
     }
+}
+
+/// Whether a pattern means just its own characters.
+priv fn is_literal(pattern: str) -> bool {
+    for i in 0..pattern.len() {
+        let b = pattern.byte(i)
+        if !(b == ' ' || b == '_' || b >= 128 || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z') { return false }
+    }
+    true
 }
 
 /// Add a file's matches, one per line. An open file is searched as it is in the editor.
