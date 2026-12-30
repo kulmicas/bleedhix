@@ -1,3 +1,5 @@
+[![BloodPkg](https://bloodpkg.org/badge/kulmicas/bleedhix.svg)](https://bloodpkg.org/pkg/kulmicas/bleedhix/)
+
 <p align="center"><img src="art/wordmark-shadow.png" alt="Bleedhix" width="480"></p>
 
 A modal terminal editor written in Blood, with Helix-style keys. macOS and Linux.
