@@ -200,6 +200,11 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
             }
             if part is .Some(b) {
                 if b.row(i) is .Some(k) { for m in pictures { if m.fold.from == b.fold.from { put_picture(mut g, a, y, column_of(t, b.fold.from, w.tab) + BLOCK_INDENT, left, m, k, s.text.bg) } } }
+                // A label stays in sight, beside the middle.
+                if b.first + i == b.total / 2 { if label_after(t, b.fold.to) is .Some(l) {
+                    let x = column_of(t, b.fold.from, w.tab) + BLOCK_INDENT + b.fold.cols + 2
+                    if x >= left && x - left < a.w { put(mut g, a.x + x - left, a.y + y, a.w - (x - left), std.sys.decode_utf8_lossy(t.bytes.view_range(l.0, l.1).to_vec()), s.faint.over(s.text)) }
+                } }
                 y += 1
                 continue
             }
@@ -328,6 +333,8 @@ fn draw_view(mut g: terminal.Grid, mut e: Editor, s: Skin, v: u64, r: Rect) need
         }
         if main && y < a.h && !ghost && e.opts.inline_here > 0 && !e.docs[d].diags.is_empty() {
             let list = problems_on(e.docs[d], line, e.opts.inline_here)
+            // Half a formula is wrong, but not news to the one typing it.
+            if e.mode == Mode.Insert { for f in e.docs[d].folds { if f.typed { list = list.filter { x => x.to < f.from || x.from > f.to } } } }
             if !list.is_empty() {
                 let cols: Vec<u64> = []
                 for x in list { let k = row_with(rows, x.from); let c = w.cell_of(t, rows[k], x.from); cols.push(c - std.num.min(c, left)) }

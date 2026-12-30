@@ -149,6 +149,8 @@ The selection keys work on the parts of a formula.
 `mia`       what is inside the braces, `mif` the whole formula
 `Space h`   select every use of this symbol, then `c` renames it
 
+Typst files show their formulas the same way.
+
 This needs a terminal that shows pictures, such as Ghostty.
 
 

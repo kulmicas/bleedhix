@@ -146,7 +146,16 @@ priv fn Sheet.ask(s: Sheet, text: [u8], f: Fold) -> tex.Ask {
     tex.Ask { display: false, em: s.cell.em(), cell: s.cell, text: s.ink.0, faint: s.ink.1, lean: if joined { 1.0 } else { 0.5 } }
 }
 
-pub fn Doc.may_fold(d: Doc) -> bool { d.lang == "markdown" && d.text.len() <= LARGEST_PAGE }
+pub fn Doc.may_fold(d: Doc) -> bool { (d.lang == "markdown" || d.is_typst()) && d.text.len() <= LARGEST_PAGE }
+pub fn Doc.is_typst(d: Doc) -> bool { d.lang == "typst" }
+pub fn Editor.in_typst(e: Editor) -> bool { e.docs[e.here()].is_typst() }
+/// What a page has names for in its formulas.
+pub fn names_in(text: [u8], typst: bool) -> tex.Macros { if typst { tex.Macros.read_typst(text) } else { tex.Macros.read_page(text) } }
+/// The formula of a fold, as it is in the text now.
+pub fn Fold.found(f: Fold, text: [u8], typst: bool) -> tex.Found {
+    let (from, to) = (f.from + f.marks, f.to - f.marks)
+    tex.Found { at: f.from, end: f.to, from, to, display: if typst { tex.spread(text, from, to) } else { f.marks == 2 } }
+}
 /// Whether there is a use for pictures.
 pub fn Editor.wants_math(e: Editor) -> bool { e.opts.math && e.views.any { v => if e.doc_at(v.doc) is .Some(d) { e.docs[d].may_fold() } else { false } } }
 
@@ -193,6 +202,7 @@ priv fn Maths.alloc_id(mut m: Maths) -> u32 {
 priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell) needs { std.sys.Fs } {
     if !e.docs[d].may_fold() { e.docs[d].folds = []; return }
     let id = e.docs[d].id
+    let typst = e.docs[d].is_typst()
     let k = e.maths.sheets.len()
     for i in 0..k { if e.maths.sheets[i].doc == id { k = i } }
     let version = e.docs[d].version
@@ -207,7 +217,8 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
         if s { return }
     } else {
         // No font is read for a text without math.
-        if tex.find_math(e.docs[d].text.bytes.view_of(), 0).is_none() { e.docs[d].folds = []; return }
+        let any = tex.Finder.new(typst)
+        if any.next(e.docs[d].text.bytes.view_of(), .None).is_none() { e.docs[d].folds = []; return }
         e.maths.load_font()
         if e.maths.font.is_empty() {
             if !e.maths.told { e.maths.told = true; e.fail("math: no font for math was found") }
@@ -229,23 +240,22 @@ priv fn Editor.fold_math(mut e: Editor, d: u64, ink: (u32, u32), cell: tex.Cell)
     e.maths.sheets[k].cell = cell
     e.maths.sheets[k].room = room
     let text = e.docs[d].text.bytes.view_of()
-    let macros = tex.Macros.read_page(text)
+    let macros = names_in(text, typst)
     if macros.len() > 0 || e.maths.sheets[k].macros > 0 || e.maths.sheets[k].slips.len() > MOST_SLIPS { e.maths.sheets[k].slips = Map.new() }
     e.maths.sheets[k].macros = macros.len()
     e.maths.sheets[k].shelf.set_macros(macros.clone(), mut e.maths.wire)
     let folds: Vec<Fold> = []
     let wrong: Vec<Diag> = []
-    let at: u64 = 0
+    let finder = tex.Finder.new(typst)
+    let known: Option<tex.Found> = if held is .Some(h) { if typed == .Some(h.at) { held } else { .None } } else { .None }
     while folds.len() < MOST_FOLDS {
-        let x = tex.find_math(text, at)
-        if held is .Some(h) { if typed == .Some(h.at) && h.at >= at && (if x is .Some(y) { y.end > h.at } else { true }) { x = .Some(h) } }
-        let x = x ?? { break }
-        at = x.end
+        let x = finder.next(text, known) ?? { break }
         let t = e.docs[d].text
         let line = t.line_of(x.at)
-        let block = x.display && text_start(t, line) == x.at && only_blanks(text, x.end, t.line_end(t.line_of(x.end)))
+        let block = x.display && text_start(t, line) == x.at && (typst && label_after(t, x.end).is_some() || only_blanks(text, x.end, t.line_end(t.line_of(x.end))))
         let slips = e.maths.sheets[k].slips_of(macros, text[x.from..x.to], x.display)
-        if quiet != .Some(x.at) { for m in slips { wrong.push(slip_at(t, x.from + m.from, x.from + m.to, m.text)) } }
+        // Typst has a server of its own to say what is wrong.
+        if !typst && quiet != .Some(x.at) { for m in slips { wrong.push(slip_at(t, x.from + m.from, x.from + m.to, m.text)) } }
         let f = Fold { from: x.at, to: x.end, cols: 0, block, marks: x.from - x.at, typed: typed == .Some(x.at) }
         if !f.typed && (!slips.is_empty() || !block && std.bytes.find_byte(text, x.at, x.end, '\n') < x.end) { f.bare = true; folds.push(f); continue }
         let p = e.maths.sheets[k].shelf.measure(mut e.maths.font[0], text[x.from..x.to], e.maths.sheets[k].ask(text, f))
@@ -274,13 +284,16 @@ pub fn Editor.held(e: Editor, d: u64) -> Option<tex.Found> {
         if !f.typed { continue }
         if f.to > s.len() || f.from + 2 * f.marks > f.to { return .None }
         let (from, to) = (f.from + f.marks, f.to - f.marks)
+        let typst = e.docs[d].is_typst()
         for i in 0..f.marks { if s[f.from + i] != '$' || s[to + i] != '$' { return .None } }
         let i = from
         while i < to {
+            // A string may have dollars in it.
+            if typst && s[i] == '$' { if tex.close_typst(s, from) != .Some(to) { return .None }; break }
             if s[i] == '$' && (f.marks == 1 || i + 1 < to && s[i + 1] == '$') { return .None }
             i += if s[i] == '\\' { 2 } else { 1 }
         }
-        return .Some(tex.Found { at: f.from, end: f.to, from, to, display: f.marks == 2 })
+        return .Some(f.found(s, typst))
     }
     .None
 }
@@ -295,7 +308,7 @@ priv fn Editor.worked_on(mut e: Editor, d: u64, k: u64) -> Option<u64> {
     let fresh = known && e.maths.sheets[k].version == e.docs[d].version
     let here: Option<Fold> = .None
     if fresh { for f in e.docs[d].folds { if f.from <= at && at < f.to { here = .Some(f) } } }
-    else if math_at(e.docs[d].text.bytes.view_of(), at) is .Some(x) { here = .Some(Fold { from: x.at, to: x.end, cols: 0, marks: x.from - x.at }) }
+    else if math_at(e.docs[d].text.bytes.view_of(), at, e.docs[d].is_typst()) is .Some(x) { here = .Some(Fold { from: x.at, to: x.end, cols: 0, marks: x.from - x.at }) }
     let f = here ?? { if known { e.maths.sheets[k].near = .None }; return .None }
     if e.mode == Mode.Insert && at >= f.from + f.marks && at + f.marks <= f.to { return .Some(f.from) }
     let rested = e.pressed_ns + REST_NS
@@ -353,6 +366,18 @@ priv fn Editor.tell_slips(mut e: Editor, k: u64, path: str, move wrong: Vec<Diag
 priv fn only_blanks(text: [u8], from: u64, to: u64) -> bool {
     for c in text[from..to] { if !is_blank(c) { return false } }
     true
+}
+
+/// The label that follows a formula of Typst's, as in `$ x $ <sum>`, if nothing else does on its line.
+pub fn label_after(t: Text, at: u64) -> Option<(u64, u64)> {
+    let s = t.bytes.view_of()
+    let to = t.line_end(t.line_of(at))
+    let from = at
+    while from < to && is_blank(s[from]) { from += 1 }
+    while to > from && is_blank(s[to - 1]) { to -= 1 }
+    if to < from + 3 || s[from] != '<' || s[to - 1] != '>' { return .None }
+    for c in s[from + 1..to - 1] { if is_blank(c) || c == '<' || c == '>' { return .None } }
+    .Some((from, to))
 }
 
 /// The pictures of those folds that reach into `from..to`, sent to the terminal if it does not have them.

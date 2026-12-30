@@ -127,7 +127,7 @@ pub fn draw_typed(mut g: terminal.Grid, mut e: Editor, s: Skin) -> bool {
     let y = last + 1
     // Past what is said about the cursor's line.
     let (from, rows) = e.views[e.focus].notes
-    if a.y + from <= y { y += rows }
+    if a.y + from < y + h && a.y + from + rows > y { y = a.y + from + rows }
     let under = y + h <= a.y + a.h
     if !under { y = if first is .Some(c) { if c.1 >= a.y + h { c.1 - h } else { return false } } else { return false } }
     let x = if first is .Some(c) { c.0 } else { a.x }

@@ -11,7 +11,7 @@ pub enum Role { Plain, Slot, Cell }
 pub struct Clause { pub from: u64, pub to: u64, pub up: u64, pub role: Role }
 
 /// Cuts a formula up. A piece comes before what is in it.
-struct Cutter { t: tex.Tree, text: Vec<u8>, base: u64, out: Vec<Clause> }
+struct Cutter { t: tex.Tree, text: Vec<u8>, typst: bool, base: u64, out: Vec<Clause> }
 
 /// Add the part from `from` to `to`, in bytes of the formula. One as large as what it is in is the same part.
 priv fn Cutter.add(mut c: Cutter, from: u64, to: u64, up: u64, role: Role) -> u64 {
@@ -41,7 +41,8 @@ priv fn Cutter.place(mut c: Cutter, id: u32, up: u64, role: Role) {
         if a >= b { return }
         // `\text{...}` is one thing.
         if c.text[a] == '\\' && (n.n == 0 || c.t.nodes[c.t.kid(id, 0)].at > n.at) { let _ = c.add(a, b, up, role); return }
-        if c.text[a] == '{' && (n.n == 0 || c.t.nodes[c.t.kid(id, 0)].at > n.at) { a += 1; if b > a && c.text[b - 1] == '}' { b -= 1 } }
+        let (open, close): (u8, u8) = if c.typst { ('(', ')') } else { ('{', '}') }
+        if c.text[a] == open && (n.n == 0 || c.t.nodes[c.t.kid(id, 0)].at > n.at) { a += 1; if b > a && c.text[b - 1] == close { b -= 1 } }
         let k = c.add(a, b, up, role)
         let v = c.kids(id)
         c.split(v, 0, v.len(), k, 0)
@@ -153,11 +154,10 @@ priv fn Cutter.factors(mut c: Cutter, v: Vec<u32>, lo: u64, hi: u64, up: u64) {
 }
 
 /// The formula at `at`, dollars and all.
-pub fn math_at(text: [u8], at: u64) -> Option<tex.Found> {
-    let i: u64 = 0
-    while tex.find_math(text, i) is .Some(x) {
+pub fn math_at(text: [u8], at: u64, typst: bool) -> Option<tex.Found> {
+    let finder = tex.Finder.new(typst)
+    while finder.next(text, .None) is .Some(x) {
         if x.end > at { return if x.at <= at { .Some(x) } else { .None } }
-        i = x.end
     }
     .None
 }
@@ -178,13 +178,12 @@ pub fn Editor.formula_around(e: Editor, from: u64, to: u64) -> Option<tex.Found>
             let hi = folds.len()
             while lo < hi { let mid = (lo + hi) / 2; if folds[mid].to <= from { lo = mid + 1 } else { hi = mid } }
             if lo < folds.len() && folds[lo].from <= from && to <= folds[lo].to {
-                let f = folds[lo]
-                return .Some(tex.Found { at: f.from, end: f.to, from: f.from + f.marks, to: f.to - f.marks, display: f.marks == 2 })
+                return .Some(folds[lo].found(e.text().bytes.view_of(), e.docs[d].is_typst()))
             }
             return .None
         }
     }
-    let x = math_at(e.text().bytes.view_of(), from) ?? { return .None }
+    let x = math_at(e.text().bytes.view_of(), from, e.docs[d].is_typst()) ?? { return .None }
     if to <= x.end { .Some(x) } else { .None }
 }
 
@@ -192,11 +191,12 @@ pub fn Editor.formula_around(e: Editor, from: u64, to: u64) -> Option<tex.Found>
 pub fn Editor.pieces(e: Editor, from: u64, to: u64) -> Vec<Clause> {
     let x = e.formula_around(from, to) ?? { return [] }
     let page = e.text().bytes.view_of()
-    cut_up(page, tex.Macros.read_page(page), x)
+    let typst = e.in_typst()
+    cut_up(page, names_in(page, typst), x, typst)
 }
-priv fn cut_up(page: [u8], macros: tex.Macros, x: tex.Found) -> Vec<Clause> {
+priv fn cut_up(page: [u8], macros: tex.Macros, x: tex.Found, typst: bool) -> Vec<Clause> {
     let source = page[x.from..x.to].to_vec()
-    let c = Cutter { t: tex.parse_with(macros, source, x.display), text: source.clone(), base: x.from, out: [Clause { from: x.at, to: x.end, up: 0, role: .Plain }] }
+    let c = Cutter { t: tex.parse_with(macros, source, x.display), text: source.clone(), typst, base: x.from, out: [Clause { from: x.at, to: x.end, up: 0, role: .Plain }] }
     let k = c.add(0, source.len(), 0, .Plain)
     let root = c.t.root
     if c.t.nodes[root].kind == .Row { let v = c.kids(root); c.split(v, 0, v.len(), k, 0) } else { c.item(root, k) }
@@ -261,11 +261,11 @@ pub fn Editor.select_same(mut e: Editor) -> bool {
     let primary: u64 = 0
     {
         let page = e.text().bytes.view_of()
-        let macros = tex.Macros.read_page(page)
-        let i: u64 = 0
-        while tex.find_math(page, i) is .Some(x) {
-            i = x.end
-            for p in cut_up(page, macros, x) {
+        let typst = e.in_typst()
+        let macros = names_in(page, typst)
+        let finder = tex.Finder.new(typst)
+        while finder.next(page, .None) is .Some(x) {
+            for p in cut_up(page, macros, x, typst) {
                 if page[p.from..p.to] != page[me.from..me.to] { continue }
                 if p.from == me.from { primary = out.len() }
                 out.push(Range { anchor: p.from, head: p.to })
@@ -282,10 +282,10 @@ pub fn Editor.math_objects(e: Editor, at: u64, name: str, inner: bool) -> Vec<Bi
     let out: Vec<Bit> = []
     if !e.has_math() { return out }
     let text = e.text().bytes.view_of()
+    let typst = e.in_typst()
     if name == "function" {
-        let i: u64 = 0
-        while tex.find_math(text, i) is .Some(x) {
-            i = x.end
+        let finder = tex.Finder.new(typst)
+        while finder.next(text, .None) is .Some(x) {
             let (a, b) = if inner { (x.from, x.to) } else { (x.at, x.end) }
             while a < b && (is_blank(text[a]) || text[a] == '\n' || text[a] == '\r') { a += 1 }
             while a < b && (is_blank(text[b - 1]) || text[b - 1] == '\n' || text[b - 1] == '\r') { b -= 1 }
@@ -299,11 +299,11 @@ pub fn Editor.math_objects(e: Editor, at: u64, name: str, inner: bool) -> Vec<Bi
         let (a, b) = (p.from, p.to)
         if !inner {
             // With its braces, or what divides it from the next.
-            if a > 0 && b < text.len() && text[a - 1] == '{' && text[b] == '}' { a -= 1; b += 1 }
+            if a > 0 && b < text.len() && (text[a - 1] == '{' && text[b] == '}' || typst && text[a - 1] == '(' && text[b] == ')') { a -= 1; b += 1 }
             else {
                 let k = b
                 while k < text.len() && is_blank(text[k]) { k += 1 }
-                if k < text.len() && (text[k] == ',' || text[k] == '&') { b = k + 1; while b < text.len() && is_blank(text[b]) { b += 1 } }
+                if k < text.len() && (text[k] == ',' || text[k] == '&' || typst && text[k] == ';') { b = k + 1; while b < text.len() && is_blank(text[b]) { b += 1 } }
             }
         }
         out.push(Bit { from: a.to_u32(), to: b.to_u32() })
@@ -312,11 +312,12 @@ pub fn Editor.math_objects(e: Editor, at: u64, name: str, inner: bool) -> Vec<Bi
 }
 
 /// Where Tab goes while a formula is typed: out of the braces or brackets around `at` and into those that follow,
-/// then to the formula's end, then past it.
+/// then to the formula's end, then past it. Those that follow in Typst are round, as in `(a)/(b)` and `(a)^(b)`.
 pub fn Editor.tab_out(e: Editor, at: u64) -> Option<u64> {
     let x = e.formula_around(at, at) ?? { return .None }
     if at < x.from || at > x.to { return .None }
     let s = e.text().bytes.view_of()
+    let typst = e.in_typst()
     let depth: u64 = 0
     let p = at
     while p < x.to {
@@ -326,8 +327,8 @@ pub fn Editor.tab_out(e: Editor, at: u64) -> Option<u64> {
         else if is_bracket(b) {
             if depth == 0 {
                 p += 1
-                let q = if p < x.to && (s[p] == '^' || s[p] == '_') { p + 1 } else { p }
-                return .Some(if q < x.to && s[q] == '{' { q + 1 } else { p })
+                let q = if p < x.to && (s[p] == '^' || s[p] == '_' || typst && s[p] == '/') { p + 1 } else { p }
+                return .Some(if q < x.to && (if typst { q > p && s[q] == '(' } else { s[q] == '{' }) { q + 1 } else { p })
             }
             depth -= 1
         }
@@ -343,6 +344,7 @@ const COMMON: str = "alpha aleph approx angle bar begin beta binom boxed cap cdo
 
 /// Whether text typed at `at` is LaTeX.
 pub fn Editor.in_formula(e: Editor, at: u64) -> bool {
+    if e.in_typst() { return false }
     if e.formula_around(at, at) is .Some(x) { at >= x.from && at <= x.to } else { false }
 }
 

@@ -273,11 +273,17 @@ pub fn Editor.rect_of(e: Editor, v: u64) -> Rect { e.panes.rect_of(e.area, e.vie
 
 pub fn Editor.wrap_in(e: Editor, v: u64, a: Rect) -> Wrap {
     let d = e.doc_at(e.views[v].doc) ?? e.here()
-    let hints: Vec<(u64, u64)> = []
-    if e.opts.inlay_hints { for h in e.docs[d].hints { let n = hints.len(); if n > 0 && hints[n - 1].0 == h.at { hints[n - 1].1 += cells(h.text) } else { hints.push((h.at, cells(h.text))) } } }
     // One column stays free for a cursor on the line's end.
     let width = std.num.max(a.w, 2) - 1
     let (all_folds, open) = e.folds_in(v, d, width)
+    let hints: Vec<(u64, u64)> = []
+    let k: u64 = 0
+    if e.opts.inlay_hints { for h in e.docs[d].hints {
+        // A picture has no room for those inside it.
+        while k < all_folds.len() && all_folds[k].to <= h.at { k += 1 }
+        if k < all_folds.len() && all_folds[k].from < h.at { continue }
+        let n = hints.len(); if n > 0 && hints[n - 1].0 == h.at { hints[n - 1].1 += cells(h.text) } else { hints.push((h.at, cells(h.text))) }
+    } }
     let folds: Vec<Fold> = []
     let blocks: Vec<Fold> = []
     for f in all_folds { if f.block { blocks.push(f) } else { folds.push(f) } }

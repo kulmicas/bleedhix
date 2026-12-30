@@ -1,0 +1,144 @@
+namespace bx
+
+/// Typst text with the cursor at `|`.
+priv fn on_typst(text: str) -> Editor {
+    let at = text.find("|") catch { std.NotFound => 0 }
+    let e = Editor.new()
+    let d = e.add_doc(Text.from_str(text.replace("|", "")))
+    e.show(d)
+    let k = e.here()
+    e.docs[k].lang = "typst"
+    e.docs[k].indent = "  "
+    e.opts.math = true
+    e.area = Rect { x: 0, y: 0, w: 80, h: 24 }
+    e.set_sel(Sel.one(Range.at(at)))
+    e
+}
+priv fn page_text(e: Editor) -> str { std.sys.decode_utf8_lossy(e.text().bytes.view_of().to_vec()) }
+priv fn chosen(e: Editor) -> str {
+    let out: Vec<str> = []
+    for r in e.sel().ranges { out.push(std.sys.decode_utf8_lossy(e.text().bytes.view_range(r.from(), r.to()).to_vec())) }
+    std.text.join(out, " | ")
+}
+priv fn type_keys(mut e: Editor, keys: str) needs { Ts } {
+    for c in keys.chars() { if c == '\t' { smart_tab(mut e) } else if c == '\n' { insert_newline(mut e) } else if c == '<' { delete_char_backward(mut e) } else { insert_char(mut e, c) } }
+}
+/// Draw the formulas. False where there is no font for them.
+priv fn with_pictures(mut e: Editor) -> bool needs { std.sys.Fs } {
+    e.maths.able = true
+    e.maths.cell = .Some(tex.Cell.guess(16, 34))
+    e.prepare_math()
+    !e.maths.font.is_empty()
+}
+
+test "Typst's dollars pair up, spread, and are stepped over" {
+    provide { Ts } {
+        for (text, keys, want) in [
+            ("|\n", "$$x$$ y", "$$x$$ y"), ("|\n", "$$2x$$ a", "$$2x$$ a"), ("|\n", "$$ x$$ a", "$$ x $$ a"), ("|\n", "$$ x $$ a", "$$ x $$ a"), ("|\n", "$$ <", "$$$$"), ("|\n", "$$<a", "a"),
+            ("|\n", "$$\nx", "$$\n  x\n$$"), ("|\n", "\\$$5", "\\$$5"), ("`|`\n", "$$x", "`$$x`"), ("|\n", "#let a = $$x$$", "#let a = $$x$$"),
+            ("// |\n", "$$", "// $$"), ("$$x$$ | $$y$$\n", "$$z$$", "$$x$$ $$z$$ $$y$$"), ("|\n", "$$\"if\" x$$ a", "$$\"if\" x$$ a"),
+            ("|\n", "$$(a\t/(b\t^(2\t+1\t.", "$$(a)/(b)^(2)+1$$."), ("|\n", "$$ x\t.", "$$ x $$."),
+        ] {
+            let e = on_typst(text)
+            insert_mode(mut e)
+            type_keys(mut e, keys)
+            assert page_text(e).trim() == want
+        }
+    }
+}
+
+test "objects and growing in a Typst formula" {
+    provide { Ts } {
+        let text = "a $$y = frac(a+b, c) f(x, z)^(2n)$$ b $$q$$\n"
+        let cases: Vec<(str, u32, bool, str)> = [
+            ("a+b", 'a', true, "a+b"), ("a+b", 'a', false, "a+b, "), ("2n", 'a', true, "2n"), ("2n", 'a', false, "(2n)"), ("x,", 'a', true, "x"), ("q", 'f', false, "$$q$$"), ("x,", 'm', true, "x, z"),
+        ]
+        for (mark, key, inner, want) in cases {
+            let e = on_typst(text)
+            e.set_sel(Sel.one(Range.at(text.find(mark) catch { std.NotFound => 0 })))
+            select_object(mut e, inner, Key { code: key })
+            assert chosen(e) == want
+        }
+        let e = on_typst("a $$y = 2x^(3) + (a+b)/c$$ b\n")
+        e.set_sel(Sel.one(Range.at(12)))
+        let grown: Vec<str> = []
+        for _ in 0..6 { expand_selection(mut e); grown.push(chosen(e)) }
+        assert std.text.join(grown, " > ").starts_with("x^(3) > 2x^(3) > 2x^(3) + (a+b)/c > y = 2x^(3) + (a+b)/c > $$y")
+    }
+}
+
+test "any Typst formula can be cut up" {
+    provide { Ts } {
+        let bits = ["x", "2", "+", "-", "=", ",", "(", ")", "[", "]", "{", "^", "_", "/", "frac(", "mat(", ";", "&", "\\ ", "\"a b\"", "'", " ", "\n", "sqrt(", "root(3, ", "é", "quad", "half", "sq(", "#x", "cases(", "vec(", "hat(", "attach(", "t: "]
+        for seed in 0..4000 {
+            let z = seed * 7919 + 1
+            let text = "$$x"
+            for _ in 0..z % 14 { z = (z * 48271) % 2147483647; text.push(bits[z % bits.len()]) }
+            text.push("$$ #let half = $$1/2$$\n#let sq(x) = $$#x^2 + #x$$\n")
+            let e = on_typst(text)
+            let p = e.pieces(0, 0)
+            for i in 1..p.len() {
+                assert p[i].up < i && p[i].from < p[i].to
+                let up = p[p[i].up]
+                assert up.from <= p[i].from && p[i].to <= up.to && up.to - up.from > p[i].to - p[i].from
+            }
+        }
+    }
+}
+
+test "Typst formulas become pictures, and what is not known stays as it is" {
+    provide { Ts, std.sys.Host } {
+        let e = on_typst("Let $$x^2$$ and $$#f(3)$$ or `$$y$$`.\n\n$$ sum_(k=0)^n k $$ <eq:sum>\n\n$$ a $$ b\n#let half = $$1/2$$\n$$half$$\n|\n")
+        if !with_pictures(mut e) { return }
+        let folds = e.docs[e.here()].folds
+        assert folds.map({ f => f.bare }) == [false, true, false, false, false, false]
+        assert folds.map({ f => f.block }) == [false, false, true, false, false, false]
+        // Typst's own server tells what is wrong.
+        assert e.docs[e.here()].diags.is_empty() && e.reports.is_empty()
+        let t = e.text()
+        assert label_after(t, folds[2].to) is .Some(_) && label_after(t, folds[3].to).is_none()
+        // A changed definition changes the formula that uses it.
+        let was = folds[5].cols
+        let at = folds[4].from + 1
+        e.change([Edit { from: at, to: at + 3, text: b"1 + 2 + 3 + 4".to_vec() }], .None)
+        e.prepare_math()
+        assert e.docs[e.here()].folds[5].cols > was
+    }
+}
+
+test "a Typst formula being typed stays one until the cursor leaves it" {
+    provide { Ts, std.sys.Host } {
+        for (text, keys, want) in [
+            ("a $$x|$$ b $$y$$\n", " ", "$$x $$"), ("a $$x|$$ b $$y$$\n", "\\", "$$x\\$$"), ("a $$x|$$ b $$y$$\n", " + \"if", "$$x + \"if\"$$"), ("a $$x|$$ b $$y$$\n", "<", "$$$$"),
+            ("a $$x|$$ b $$y$$\n", " / (2 + sqrt(", "$$x / (2 + sqrt())$$"), ("a $$x|$$ b $$y$$\n", " #f(", "$$x #f()$$"), ("a $$x|$$ b $$y$$\n", "//", "$$x//$$"), ("a $$x|$$ b $$y$$\n", "/*", "$$x/*$$"),
+            ("$$\n  x|\n$$\n\n$$ y $$\n", "\n\nz", "$$\n  x\n\n  z\n$$"),
+        ] {
+            let e = on_typst(text)
+            insert_mode(mut e)
+            if !with_pictures(mut e) { return }
+            for c in keys.chars() {
+                if c == '\n' { insert_newline(mut e) } else if c == '<' { delete_char_backward(mut e) } else { insert_char(mut e, c) }
+                e.prepare_math()
+                let f = e.docs[e.here()].folds
+                assert f.len() == 2 && f.filter({ f => f.typed }).len() == 1
+            }
+            let f = e.docs[e.here()].folds[0]
+            assert std.sys.decode_utf8_lossy(e.text().bytes.view_range(f.from, f.to).to_vec()) == want
+        }
+    }
+}
+
+test "a server's hints inside a formula take no room beside its picture" {
+    provide { Ts, std.sys.Host } {
+        let e = on_typst("a $$d(f, x)$$ b $$1/2$$ c\n|\n")
+        if !with_pictures(mut e) { return }
+        let f = e.docs[e.here()].folds
+        assert !f[1].bare
+        e.opts.inlay_hints = true
+        let places: Vec<(u64, u64)> = [(f[1].from, 1), (f[1].from + 2, 0), (f[1].to, 1), (0, 1)]
+        for (at, n) in places {
+            e.docs[e.here()].hints = [Hint { at, text: "x: " }]
+            assert (e.wrap_in(e.focus, e.text_area(e.focus, e.rect_of(e.focus)))).hints.len() == n
+        }
+    }
+}

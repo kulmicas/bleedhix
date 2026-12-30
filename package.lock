@@ -52,8 +52,8 @@ Lock {
       name: "tex"
       url: "https://github.com/kulmicas/bloodtex.git"
       version: "0.1.0"
-      commit: "fed2ac1147251af21b382d6e60f45d11d8bb647f"
-      hash: "blake3:04c6461655770df68b41d530e36555d4a281381a039964955bd6e1716c98f5cc"
+      commit: "714aa0e44d03e80ecc2e0d00a99c0098009b766c"
+      hash: "blake3:efa7f22e5cc3edf6103193a8be6dd7f24a9ac4da7a62d8eaedc311d1cf828a69"
       path: "tex"
     }
     LockedDep {
