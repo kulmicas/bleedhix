@@ -100,7 +100,7 @@ fn run(mut e: Editor) needs { Sys, Ts, pty.PtySys, std.sys.Clock, std.sys.Fs, st
             if e.maths.asked_ns == 0 && e.wants_math() {
                 e.maths.asked_ns = e.now_ns
                 // A picture's number is a color, so it takes all of them.
-                if u.caps.color == terminal.ColorDepth.Truecolor { tex.send_question(mut e.maths.wire) }
+                if u.caps.color == std.sys.ColorDepth.Truecolor { tex.send_question(mut e.maths.wire) }
             }
             e.prepare_math()
             e.draw(mut u.grid, skin, u.cols.to_u64(), u.rows.to_u64())

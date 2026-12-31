@@ -26,7 +26,7 @@ pub struct Gather {
 }
 
 priv fn walk_of(dir: str) -> walk.Walk {
-    let o = walk.Options.new([dir.clone()])
+    let o = walk.Options.from_strs([dir.clone()])
     o.gitignore = walk.GitIgnorePolicy.RepoOnly
     walk.Walk.new(o)
 }
@@ -70,7 +70,8 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
             while std.perf.now_ns() < end {
                 let f = w.next() ?? { p.feeding = false; return }
                 if f.kind is .Dir { continue }
-                p.add(if f.path.starts_with(p.hide) { f.path[p.hide.len()..f.path.len()].clone() } else { f.path.clone() }, Go.File { path: f.path.clone(), line: 0, col: 0 })
+                let path = f.path.to_str_lossy()
+                p.add(if path.starts_with(p.hide) { path[p.hide.len()..path.len()].clone() } else { path.clone() }, Go.File { path, line: 0, col: 0 })
                 if p.texts.len() >= LONGEST_LIST { p.note = "only the first $LONGEST_LIST files"; p.feeding = false; return }
             }
             io.gather.walk = .Some(move w)
@@ -130,7 +131,7 @@ priv fn Io.gather_some(mut io: Io, mut e: Editor, mut p: Picker) needs { std.sys
                 } else {
                     let f = w.next() ?? { io.gather.whole = true; p.feeding = false; return }
                     if f.kind is .Dir { continue }
-                    path = f.path.clone()
+                    path = f.path.to_str_lossy()
                 }
                 let before = p.texts.len()
                 e.search_file(mut r, mut p, path, "$dir/")

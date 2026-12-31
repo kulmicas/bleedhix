@@ -218,8 +218,8 @@ pub fn Editor.term_key(mut e: Editor, i: u64, p: Press) {
     e.terms[i].out.push_bytes(out.view_of())
 }
 
-priv fn color_of(c: vt.PackedColor, base: terminal.Color) -> terminal.Color {
-    match c.to_color() {
+priv fn color_of(c: ui.tokens.PackedColor, base: terminal.Color) -> terminal.Color {
+    match vt.Color.from_packed(c) {
         .Default => base
         .Indexed(i) => if i < 16 { terminal.Color.Ansi { idx: i } } else { terminal.Color.Palette { idx: i } }
         .Rgb { r, g, b } => terminal.rgb(r, g, b)
@@ -249,7 +249,7 @@ fn draw_terminal(mut g: terminal.Grid, t: vt.Terminal, s: Skin, r: Rect, typing:
             let look = if on { terminal.style_full(st.fg, st.bg, terminal.Attr { bits: st.attr.bits ^ terminal.ATTR_REVERSE.bits }) } else { st }
             let blank = false
             match c.content() {
-                .BgPalette(i) => { look = terminal.style_full(look.fg, color_of(vt.PackedColor.indexed(i), s.text.bg), look.attr); blank = true }
+                .BgPalette(i) => { look = terminal.style_full(look.fg, color_of(ui.tokens.PackedColor.indexed(i), s.text.bg), look.attr); blank = true }
                 .BgRgb { r: red, g: green, b: blue } => { look = terminal.style_full(look.fg, terminal.rgb(red, green, blue), look.attr); blank = true }
                 .Scalar(cp) => if cp < 32 || cp >= 127 && cp < 160 || look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = on || last != 0 } else { terminal.put_char(mut g, r.x + x, r.y + y, std.text.Char(cp), look) }
                 .Grapheme(_) => if look.attr.bits & vt.ATTR_HIDDEN != 0 { blank = true } else { terminal.put_grapheme(mut g, r.x + x, r.y + y, t.grapheme_at(y, x), look) }
@@ -291,7 +291,7 @@ pub fn start_shells(mut shells: Vec<Shell>, mut e: Editor) needs { pty.PtySys, s
         let line: Vec<str> = [if sh.is_empty() { "/bin/sh" } else { sh }]
         if !e.terms[i].cmd.is_empty() { line = e.opts.shell.clone(); line.push(e.terms[i].cmd.clone()) }
         let size = (e.terms[i].vt.rows(), e.terms[i].vt.cols())
-        let made = try pty.Pty.spawn(line[0], line[1..line.len()], pty.SpawnOptions { cwd: e.cwd.clone(), env: .Overlay([("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]), size: pty.WinSize.new(size.0.to_u16(), size.1.to_u16()) })
+        let made = try pty.Pty.spawn(line[0], line[1..line.len()], pty.SpawnOptions { cwd: e.cwd.clone(), env: .Overlay { set: [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")] }, size: pty.WinSize.new(size.0.to_u16(), size.1.to_u16()) })
         match move made {
             .Err(_) => { e.forget(doc); e.fail("cannot start ${line[0]}") }
             .Ok(p) => {

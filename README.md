@@ -19,4 +19,4 @@ blood build -o build/bx
 build/bx file.rs
 ```
 
-Needs Blood 0.0.19 and Clang 16 or newer. Config goes in `~/.config/bleedhix`.
+Needs Blood 0.0.28 and Clang 16 or newer. Config goes in `~/.config/bleedhix`.
